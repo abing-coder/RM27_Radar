@@ -1,0 +1,142 @@
+global:
+  state: 'B'  # 己方颜色 R/B，由手动标定窗口的“对方阵营”选项自动更新
+  camera_mode: 'test'  # 'test':测试模式,'hik':海康相机,'video':USB相机（videocapture）
+  # 多车同时识别：true=本帧所有车 ROI 拼接批量装甲板识别；false=仅对置信度最高的一辆车走装甲板与滤波
+  multi_car_recognition: true
+  use_serial: False  # 串口启用开关  保证了无串口时能正常调试，虽然没什么影响（有try）
+  save_img: False  # 是否保存图像
+  map_size: [2800, 1500]  # 战场地图尺寸
+
+  test:
+    video_path: 'raw/5.22.mp4'  # 测试视频（如果没有留空即可，可自动回退到静态图片测试）
+    loop: False  # 是否循环播放
+    start_frame: 0  # 起始帧号
+    playback_speed: 1.0  # 播放速度（1.0=正常速度）
+
+calibration:
+  points_per_layer: 6  # 每个高度层的标定点数量，至少4；大于4时使用多点拟合
+  run_after_save: true  # 手动标定保存后自动启动 main.py；直接运行 main.py 可跳过重新标定
+
+projection:
+  # 定位投影点来源：
+  # car_bottom=车体检测框底部中心，更适合地图落点定位；
+  # armor_bottom=装甲板检测框下方，保留旧逻辑，适合车框不稳定时对比。
+  point_source: 'car_bottom'
+  car_x_ratio: 0.5
+  car_y_ratio: 0.92
+  armor_x_ratio: 0.5
+  armor_y_ratio: 1.5
+
+inference:
+  car_img_size: [640, 640]  # 车辆模型输入 [高, 宽]
+  armor_img_size: [1280, 1280]  # 装甲板模型输入 [高, 宽]，需与 armor.engine 一致
+  armor_canvas_size: [640, 640]  # 保持原 ROI 画布，推理前放大到 1280，使装甲板像素实际翻倍
+
+armor_selection:
+  # 每个车框ROI内装甲板的选择方式：
+  # center=选择最靠近车框中心的装甲板；confidence=保留原逻辑，选择置信度最高的装甲板。
+  mode: 'center'
+
+armor_confirmation:
+  enabled: true
+  required_count: 3  # 同一车框连续识别到同一完整类别多少帧后才放行
+  max_center_distance: 120  # 跨帧匹配同一车框的中心点最大距离，单位像素
+  max_missed_frames: 3  # 车框短暂丢失后保留确认状态的帧数
+  allowed_numbers: [1, 2, 3, 4, 7]
+
+armor_duplicate:
+  enabled: true
+  scope: 'class'  # class=同颜色同数字去重，允许R1和B1同时存在；number=只按数字去重
+
+occlusion_hold:
+  enabled: true
+  max_hold_time: 3  # 遮挡后保持最后一次正确识别位置的最长秒数；0表示一直保持到再次正确识别
+
+temporary_death_hold:
+  enabled: true
+  max_center_distance: 80  # 车框中心偏移小于该像素值时认为还是同一辆车
+  max_size_change_ratio: 0.35  # 车框宽高变化比例小于该值时认为还是同一辆车
+  update_position_from_car_box: true  # 号码丢失但车框仍可匹配时，使用当前车框继续更新位置，避免冻结后跳变
+  box_lost_timeout: 3.0  # 号码丢失后如果车框也丢失，原地保持该秒数后取消标定
+
+referee_send:
+  correct_only: true  # 只发送已确认标定或仍在有效保持期内的车辆坐标
+
+serial: # 串口
+  port: '/dev/ttyUSB0'
+  baudrate: 115200
+  timeout: 1
+
+filter:
+  type: "sliding_window"  # 可选值：sliding_window/hybrid_gated_kalman(hybrid)
+  sliding_window:
+    window_size: 5  # 滑动窗口大小
+    max_inactive_time: 2.0 # 滤波器最大不活跃时间(秒)
+    threshold: 100000.0
+  hybrid_gated_kalman:
+    prefilter_window: 3  # 预滤波窗口，建议3-4
+    prefilter_mode: 'median'  # median/mean
+    max_inactive_time: 2.0
+    raw_jump_threshold: 120.0  # 原始观测跳变门限（像素）
+    pred_jump_threshold: 100.0  # 相对预测跳变门限（像素）
+    process_noise: 1e-5
+    measurement_noise: 1e-1
+
+filter_compare:
+  enabled: false  # true时启用影子对比滤波，不参与串口发送,仅用于调试展示
+  compare_type: 'hybrid_gated_kalman'  # auto/sliding_window/hybrid_gated_kalman
+  draw_on_map: true
+  show_delta_text: true
+
+paths:
+  # test_img: 'images/test1.jpg' # 测试图片
+  test_img: 'images/test_image.jpg' # 测试图片
+  calibration:
+    red: 'arrays_test_red.npy' # 加载标定好的仿射变换矩阵
+    blue: 'arrays_test_blue.npy'
+  map_images:
+    red: 'images-2026/red.jpg'  # 加载红方视角地图
+    blue: 'images-2026/blue.jpg'
+    mask: 'images-2026/map_mask26.jpg' # 加载落点判断掩码
+    backup: 'images-2026/image_2026.jpg'
+  models:
+    car: 'models/car.engine'
+    armor: 'models/armor.engine'
+
+camera_params:
+  exposure_time: 16000.0 # 曝光时间
+  gain: 17.9 # 增益值
+  # 多相机时填写目标相机序列号（与 MVS 枚举一致）；留空则默认使用枚举列表中的第一台（索引 0）
+  device_serial: 'DA1625557'
+
+blind_zone:
+  enabled: true  # 盲区预测开关
+  base_time: 3.0  # 基础预测时间
+  offset_time: 1.7  # 时间偏移量(根据上一帧的信道占用数动态调整单点预测时间)
+  points:
+    R1: [[1091, 1087], [1014, 375]]  # (两个吊射点) [2645, 700](对面家，防英雄偷家)
+    R2: [[890, 748], [235, 105]]  # (银矿，兑矿区) [1336, 813](金矿)
+    R7: [[670, 758], [401, 815]]
+    B1: [[1706, 402], [1792, 1131]] # [85, 750]
+    B2: [[1906, 748], [2559, 1398]] # [1460, 688]
+    B7: [[2126, 755], [2400, 671]]
+
+double_vulnerability:
+  trigger_mode: 'both'  # 触发策略: 'distance'(仅距离), 'motion'(仅运动趋势), 'both'(两种都启用)
+  stable_duration_s: 2.0  # 距离/运动条件需持续满足该时长(秒)才视为触发
+  # 运行 main 主程序（加载 config 后）起 startup_limit_window_s 秒内，双倍易伤至多请求 startup_limit_max_uses 次；0 表示不限制
+  startup_limit_window_s: 120.0
+  startup_limit_max_uses: 1
+  distance:
+    threshold: 2.5  # 距离阈值(米)
+  motion:
+    close_distance: 3.0  # 近距离阈值(米)，小于此距离直接触发
+    far_distance: 6.0  # 远距离阈值(米)，大于此距离不触发
+    approach_speed: 0.5  # 接近速度阈值(m/s)，双方相对接近速度
+    active_speed: 0.5  # 主动移动速度阈值(m/s)，己方向敌方移动的速度
+    min_speed: 0.3  # 最小移动速度(m/s)，低于此速度认为无明显运动
+
+ui:
+  info_panel_size: [420, 500]  # 信息面板尺寸
+  map_display_size: [900, 480]  # 地图显示尺寸
+  img_display_size: [980, 700] # 画面显示尺寸
