@@ -20,6 +20,7 @@ import numpy as np
 from detect_function import YOLOv5Detector
 from RM_serial_py.ser_api import build_send_packet, receive_packet, Radar_decision, \
     build_data_decision, build_data_radar_all, generate_random_password
+from runtime_status import initialize_runtime_status, update_runtime_status
 import yaml
 
 
@@ -54,6 +55,36 @@ def _load_hik_sdk():
 with open("config.yaml", "r", encoding="utf-8") as f:  # 指定 UTF-8 编码
     config = yaml.safe_load(f)
 
+_runtime_status_error_reported = False
+
+
+def report_runtime_status(**values):
+    """Report launcher status without allowing monitoring failures to stop the match."""
+    global _runtime_status_error_reported
+    try:
+        update_runtime_status(**values)
+    except OSError as error:
+        if not _runtime_status_error_reported:
+            print(f"运行状态写入失败，比赛主程序继续运行: {error}")
+            _runtime_status_error_reported = True
+
+
+serial_requested = bool(config.get('global', {}).get('use_serial', False))
+try:
+    initialize_runtime_status(
+        process_id=os.getpid(),
+        started_at=time.time(),
+        heartbeat_at=time.time(),
+        phase="starting",
+        state=config.get('global', {}).get('state'),
+        camera_mode=config.get('global', {}).get('camera_mode'),
+        serial_enabled=serial_requested,
+        serial_port=config.get('serial', {}).get('port'),
+    )
+except OSError as error:
+    print(f"运行状态初始化失败，比赛主程序继续运行: {error}")
+    _runtime_status_error_reported = True
+
 # 本脚本作为入口运行时的时间原点（用于双倍易伤「启动窗口」等）
 main_program_start_time = time.time()
 
@@ -65,7 +96,8 @@ if config['filter']['type'] == 'sliding_window':
     assert 1 <= config['filter']['sliding_window']['window_size'] <= 20, "滑动窗口大小应在1-20之间"
 # 图像测试模式
 camera_mode = config['global']['camera_mode']  # 'test':测试模式,'hik':海康相机,'video':USB相机（videocapture）
-if config['global']['use_serial']:
+serial_error = None
+if serial_requested:
     try:
         ser1 = serial.Serial(
             config['serial']['port'],
@@ -75,11 +107,17 @@ if config['global']['use_serial']:
         print(f"串口已连接：{config['serial']['port']}")
     except Exception as e:
         print(f"串口连接失败：{str(e)}")
+        serial_error = str(e)
         ser1 = None
         config['global']['use_serial'] = False  # 自动禁用串口功能
 else:
     ser1 = None
     print("串口功能已禁用")
+report_runtime_status(
+    serial_enabled=serial_requested,
+    serial_open=ser1 is not None,
+    serial_error=serial_error,
+)
 save_img = config['global']['save_img']
 SAVE_IMG_ROOT = "save_img"
 
@@ -1448,8 +1486,10 @@ def ser_receive():
                                                  info=False)  # 解析单个数据包，cmd_id为0x020C
                 vulnerability_result = receive_packet(packet_data, vulnerability_cmd_id, info=False)
                 target_result = receive_packet(packet_data, target_cmd_id, info=False)
+                received_commands = []
                 # 更新裁判系统数据，标记进度、易伤、飞镖目标
                 if progress_result is not None:
+                    received_commands.append("0x020C")
                     received_cmd_id1, received_data1, received_seq1 = progress_result
                     mark_progress = struct.unpack('H', received_data1[:2])[0]
                     vulnerability = [((mark_progress >> i) & 0x01) * 120 for i in range(6)]
@@ -1465,12 +1505,19 @@ def ser_receive():
                         guess_value_now['R2'] = vulnerability[1]
                         guess_value_now['R7'] = vulnerability[5]
                 if vulnerability_result is not None:
+                    received_commands.append("0x020E")
                     received_cmd_id2, received_data2, received_seq2 = vulnerability_result
                     received_data2 = list(received_data2)[0]
                     double_vulnerability_chance, opponent_double_vulnerability, encryption_level, key_modifiable = Radar_decision(received_data2)
                 if target_result is not None:
+                    received_commands.append("0x0105")
                     received_cmd_id3, received_data3, received_seq3 = target_result
                     target = (list(received_data3)[1] & 0b1100000) >> 5
+                if received_commands:
+                    report_runtime_status(
+                        last_referee_packet_at=time.time(),
+                        last_referee_command="/".join(received_commands),
+                    )
 
                 # 从缓冲区中移除已解析的数据包
                 buffer = buffer[sof_index + len(packet_data):]
@@ -1515,6 +1562,7 @@ detector_next = YOLOv5Detector(weights_path_next, data='yaml/armor.yaml', conf_t
 print(f"推理尺寸: 车辆={car_img_size[1]}x{car_img_size[0]}, "
       f"装甲板={armor_img_size[1]}x{armor_img_size[0]}")
 print(f"多车同时识别: {'开启' if multi_car_recognition else '关闭（仅处理置信度最高的单车 ROI）'}")
+report_runtime_status(phase="models_ready")
 
 # 串口接收线程
 if config['global']['use_serial']:
@@ -1568,6 +1616,7 @@ img0 = camera_image.copy()
 img_y = img0.shape[0]
 img_x = img0.shape[1]
 print(img0.shape)
+report_runtime_status(phase="running", camera_ready=True, heartbeat_at=time.time())
 
 # 每次新启动主程序分配 save_img/game{N}（N = 已有 game* 最大编号 + 1），并自动创建 N/1、N/2
 save_img_game_index = _max_existing_game_index() + 1
@@ -1580,6 +1629,7 @@ if save_img:
         os.path.join(SAVE_IMG_ROOT, f"game{save_img_game_index}", "2"),
     )
 
+last_runtime_status_update = 0.0
 while True:
     frame_index += 1
     # 刷新裁判系统信息UI图像
@@ -1870,6 +1920,9 @@ while True:
     te = time.time()
     t_p = te - ts
     print("fps:", 1 / t_p)  # 打印帧率
+    if te - last_runtime_status_update >= 1.0:
+        report_runtime_status(heartbeat_at=te, fps=round(1 / t_p, 1))
+        last_runtime_status_update = te
     # 绘制UI
     _ = draw_information_ui(vulnerability, state, information_ui_show)
     cv2.putText(information_ui_show, "vulnerability_chances: " + str(double_vulnerability_chance),
