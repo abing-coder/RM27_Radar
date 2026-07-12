@@ -3,9 +3,10 @@
 # 盲区预测
 # 门控卡尔曼滤波
 # config
-import datetime
+import atexit
 import os
 import re
+import signal
 import sys
 import threading
 import time
@@ -21,6 +22,7 @@ from detect_function import YOLOv5Detector
 from RM_serial_py.ser_api import build_send_packet, receive_packet, Radar_decision, \
     build_data_decision, build_data_radar_all, generate_random_password
 from runtime_status import initialize_runtime_status, update_runtime_status
+from video_recorder import MatchVideoRecorder
 import yaml
 
 
@@ -67,6 +69,19 @@ def report_runtime_status(**values):
         if not _runtime_status_error_reported:
             print(f"运行状态写入失败，比赛主程序继续运行: {error}")
             _runtime_status_error_reported = True
+
+
+stop_requested = False
+
+
+def request_stop(signum, frame):
+    global stop_requested
+    stop_requested = True
+    print(f"收到退出信号 {signum}，正在关闭录像与比赛程序...")
+
+
+for handled_signal in (signal.SIGINT, signal.SIGTERM):
+    signal.signal(handled_signal, request_stop)
 
 
 serial_requested = bool(config.get('global', {}).get('use_serial', False))
@@ -118,11 +133,15 @@ report_runtime_status(
     serial_open=ser1 is not None,
     serial_error=serial_error,
 )
-save_img = config['global']['save_img']
-SAVE_IMG_ROOT = "save_img"
+record_video = bool(config['global']['save_img'])
+RECORDING_ROOT = "save_img"
+recording_config = config.get('recording', {})
+recording_fps = float(recording_config.get('fps', 20.0))
+recording_codec = str(recording_config.get('codec', 'mp4v'))
+recording_max_catchup_seconds = float(recording_config.get('max_catchup_seconds', 2.0))
 
 
-def _max_existing_game_index(save_root=SAVE_IMG_ROOT):
+def _max_existing_game_index(save_root=RECORDING_ROOT):
     """返回 save_root 下已存在的 game{n} 目录中最大的 n，没有则为 0。"""
     if not os.path.isdir(save_root):
         return 0
@@ -134,11 +153,10 @@ def _max_existing_game_index(save_root=SAVE_IMG_ROOT):
     return best
 
 
-def ensure_save_img_subdirs(game_index, save_root=SAVE_IMG_ROOT):
-    """确保 save_root/game{n}/1 与 /2 存在。"""
+def ensure_recording_directory(game_index, save_root=RECORDING_ROOT):
+    """Create and return the directory for one match recording."""
     base = os.path.join(save_root, f"game{game_index}")
-    os.makedirs(os.path.join(base, "1"), exist_ok=True)
-    os.makedirs(os.path.join(base, "2"), exist_ok=True)
+    os.makedirs(base, exist_ok=True)
     return base
 
 
@@ -1607,9 +1625,13 @@ elif camera_mode == 'video':
     thread_camera = threading.Thread(target=video_capture_get, daemon=True)
     thread_camera.start()
 
-while camera_image is None:
+while camera_image is None and not stop_requested:
     print("等待图像。。。")
     time.sleep(0.5)
+
+if camera_image is None:
+    report_runtime_status(phase="stopped", stopped_at=time.time())
+    sys.exit(0)
 
 # 获取相机图像的画幅，限制点不超限
 img0 = camera_image.copy()
@@ -1618,19 +1640,30 @@ img_x = img0.shape[1]
 print(img0.shape)
 report_runtime_status(phase="running", camera_ready=True, heartbeat_at=time.time())
 
-# 每次新启动主程序分配 save_img/game{N}（N = 已有 game* 最大编号 + 1），并自动创建 N/1、N/2
-save_img_game_index = _max_existing_game_index() + 1
-if save_img:
-    ensure_save_img_subdirs(save_img_game_index)
-    print(
-        "内录保存目录:",
-        os.path.join(SAVE_IMG_ROOT, f"game{save_img_game_index}", "1"),
-        "与",
-        os.path.join(SAVE_IMG_ROOT, f"game{save_img_game_index}", "2"),
+# 每次新启动主程序分配 save_img/game{N}，输出地图与相机识别视频。
+recording_game_index = _max_existing_game_index() + 1
+video_recorder = None
+recording_paths_announced = False
+if record_video:
+    recording_directory = ensure_recording_directory(recording_game_index)
+    video_recorder = MatchVideoRecorder(
+        recording_directory,
+        fps=recording_fps,
+        codec=recording_codec,
+        max_catchup_seconds=recording_max_catchup_seconds,
     )
+    print(f"比赛录像目录: {recording_directory}，帧率={recording_fps:g} FPS")
+
+
+def close_video_recorder():
+    if video_recorder is not None:
+        video_recorder.release()
+
+
+atexit.register(close_video_recorder)
 
 last_runtime_status_update = 0.0
-while True:
+while not stop_requested:
     frame_index += 1
     # 刷新裁判系统信息UI图像
     information_ui_show = information_ui.copy()
@@ -1941,13 +1974,39 @@ while True:
         cv2.putText(map_compare_show, f"Compare Filter: {compare_type}", (20, 40),
                     cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 255, 255), 2)
         cv2.imshow('map_compare', map_compare_show)
-    img0 = cv2.resize(img0, tuple(config['ui']['img_display_size']))
-    cv2.imshow('img', img0)
-    if save_img:
-        base = os.path.join(SAVE_IMG_ROOT, f"game{save_img_game_index}")
-        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        img_name1 = os.path.join(base, "1", stamp + ".jpg")
-        img_name2 = os.path.join(base, "2", stamp + ".jpg")
-        cv2.imwrite(img_name1, map_show)
-        cv2.imwrite(img_name2, img0)
-    key = cv2.waitKey(1)
+    img_show = cv2.resize(img0, tuple(config['ui']['img_display_size']))
+    cv2.imshow('img', img_show)
+    if record_video and video_recorder is not None:
+        try:
+            # 录像使用完整处理画面，屏幕显示缩放不影响录像分辨率。
+            video_recorder.write(map, img0)
+            if not recording_paths_announced and video_recorder.is_open:
+                print(f"地图录像: {video_recorder.map_path}")
+                print(f"相机录像: {video_recorder.camera_path}")
+                print(
+                    f"录像分辨率: 地图={video_recorder.map_size[0]}x{video_recorder.map_size[1]}，"
+                    f"相机={video_recorder.camera_size[0]}x{video_recorder.camera_size[1]}"
+                )
+                report_runtime_status(
+                    recording=True,
+                    recording_fps=recording_fps,
+                    map_video=str(video_recorder.map_path),
+                    camera_video=str(video_recorder.camera_path),
+                    map_video_size=list(video_recorder.map_size),
+                    camera_video_size=list(video_recorder.camera_size),
+                )
+                recording_paths_announced = True
+        except Exception as error:
+            print(f"比赛录像启动失败，主程序继续运行: {error}")
+            video_recorder.release()
+            record_video = False
+            report_runtime_status(recording=False, recording_error=str(error))
+    key = cv2.waitKey(1) & 0xFF
+    if key in (27, ord('q')):
+        stop_requested = True
+
+close_video_recorder()
+if ser1 is not None and ser1.is_open:
+    ser1.close()
+cv2.destroyAllWindows()
+report_runtime_status(phase="stopped", stopped_at=time.time(), recording=False)

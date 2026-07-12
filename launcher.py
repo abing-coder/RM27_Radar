@@ -348,10 +348,10 @@ class MatchLauncher(QMainWindow):
         toggle_layout = QHBoxLayout(toggles)
         toggle_layout.setContentsMargins(0, 0, 0, 0)
         self.multi_car = QCheckBox("多车识别")
-        self.save_images = QCheckBox("比赛内录")
+        self.record_video_checkbox = QCheckBox("比赛录像（20 FPS）")
         self.blind_zone = QCheckBox("盲区预测")
         toggle_layout.addWidget(self.multi_car)
-        toggle_layout.addWidget(self.save_images)
+        toggle_layout.addWidget(self.record_video_checkbox)
         toggle_layout.addWidget(self.blind_zone)
         toggle_layout.addStretch()
         match_form.addRow("运行选项", toggles)
@@ -515,7 +515,7 @@ class MatchLauncher(QMainWindow):
         self.blue_side.setChecked(state != "R")
         self._select_combo_data(self.camera_mode, global_config.get("camera_mode", "test"))
         self.multi_car.setChecked(bool(global_config.get("multi_car_recognition", True)))
-        self.save_images.setChecked(bool(global_config.get("save_img", False)))
+        self.record_video_checkbox.setChecked(bool(global_config.get("save_img", False)))
         self.blind_zone.setChecked(bool(self.config.get("blind_zone", {}).get("enabled", True)))
         self.use_serial.setChecked(bool(global_config.get("use_serial", False)))
 
@@ -616,7 +616,7 @@ class MatchLauncher(QMainWindow):
             "global.camera_mode": str(self.camera_mode.currentData()),
             "global.multi_car_recognition": self.multi_car.isChecked(),
             "global.use_serial": self.use_serial.isChecked(),
-            "global.save_img": self.save_images.isChecked(),
+            "global.save_img": self.record_video_checkbox.isChecked(),
             "global.test.video_path": self.test_video.text().strip(),
             "blind_zone.enabled": self.blind_zone.isChecked(),
             "double_vulnerability.trigger_mode": str(self.vulnerability_mode.currentData()),
@@ -708,7 +708,7 @@ class MatchLauncher(QMainWindow):
             return
         self._append_log("正在停止当前程序...")
         self.process.terminate()
-        QTimer.singleShot(2500, self._kill_process_if_needed)
+        QTimer.singleShot(5000, self._kill_process_if_needed)
 
     def _kill_process_if_needed(self):
         if self._process_is_running():

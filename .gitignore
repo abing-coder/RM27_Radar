@@ -139,6 +139,7 @@ cython_debug/
 
 # Local recordings and generated backups
 raw/
+save_img/
 calibration_backup_*/
 models/engine_backup_*/
 .runtime/
