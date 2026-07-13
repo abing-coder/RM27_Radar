@@ -8,7 +8,7 @@ global:
   map_size: [2800, 1500]  # 战场地图尺寸
 
   test:
-    video_path: 'raw/5.22.mp4'  # 测试视频（如果没有留空即可，可自动回退到静态图片测试）
+    video_path: 'raw/国科大1.avi'  # 测试视频（如果没有留空即可，可自动回退到静态图片测试）
     loop: False  # 是否循环播放
     start_frame: 0  # 起始帧号
     playback_speed: 1.0  # 播放速度（1.0=正常速度）
@@ -41,6 +41,18 @@ armor_selection:
   # 每个车框ROI内装甲板的选择方式：
   # center=选择最靠近车框中心的装甲板；confidence=保留原逻辑，选择置信度最高的装甲板。
   mode: 'center'
+
+vehicle_color_hold:
+  enabled: true  # 灯色不明确时，沿用同一车辆最后一次可靠识别到的红/蓝阵营
+  min_saturation: 70  # HSV最低饱和度，过曝成白色的灯不会被当作可靠颜色
+  min_value: 80  # HSV最低亮度
+  min_pixels: 6  # 装甲板框内至少需要多少个有效红/蓝像素
+  dominance_ratio: 1.5  # 主色像素数至少为另一颜色的该倍数，才认为灯色明确
+  side_strip_ratio: 0.28  # 仅统计装甲板框左右各28%的灯条区域，中间数字区域完全忽略
+  max_center_distance: 120  # 跨帧匹配同一车辆的车框中心最大距离，单位像素
+  max_size_change_ratio: 0.5  # 同一车辆车框宽高允许的最大变化比例
+  min_box_iou: 0.3  # 当前框与原框的最小交并比，防止继承附近已消失车框的颜色
+  max_missed_frames: 1  # 仅允许相邻帧连续匹配；车框断帧后不再继承旧颜色
 
 armor_confirmation:
   enabled: true
@@ -109,10 +121,10 @@ paths:
     armor: 'models/armor.engine'
 
 camera_params:
-  exposure_time: 16000.0  # 曝光时间
+  exposure_time: 10000.0  # 曝光时间
   gain: 17.9  # 增益值
   # 多相机时填写目标相机序列号（与 MVS 枚举一致）；留空则默认使用枚举列表中的第一台（索引 0）
-  device_serial: 'DA1625557'
+  device_serial: 'DA7873943'
 
 blind_zone:
   enabled: true  # 盲区预测开关

@@ -23,6 +23,7 @@ from RM_serial_py.ser_api import build_send_packet, receive_packet, Radar_decisi
     build_data_decision, build_data_radar_all, generate_random_password
 from runtime_status import initialize_runtime_status, update_runtime_status
 from video_recorder import MatchVideoRecorder
+from vehicle_color import VehicleColorMemory, detect_armor_light_color
 import yaml
 
 
@@ -185,6 +186,20 @@ armor_selection_mode = str(armor_selection_cfg.get('mode', 'center')).lower()
 if armor_selection_mode not in ('center', 'confidence'):
     print(f"未知装甲板选择模式 {armor_selection_mode}，已回退到 center")
     armor_selection_mode = 'center'
+
+vehicle_color_cfg = config.get('vehicle_color_hold', {})
+vehicle_color_hold_enabled = bool(vehicle_color_cfg.get('enabled', True))
+vehicle_color_min_saturation = int(vehicle_color_cfg.get('min_saturation', 70))
+vehicle_color_min_value = int(vehicle_color_cfg.get('min_value', 80))
+vehicle_color_min_pixels = int(vehicle_color_cfg.get('min_pixels', 6))
+vehicle_color_dominance_ratio = float(vehicle_color_cfg.get('dominance_ratio', 1.5))
+vehicle_color_side_strip_ratio = float(vehicle_color_cfg.get('side_strip_ratio', 0.28))
+vehicle_color_memory = VehicleColorMemory(
+    max_center_distance=float(vehicle_color_cfg.get('max_center_distance', 120.0)),
+    max_size_change_ratio=float(vehicle_color_cfg.get('max_size_change_ratio', 0.5)),
+    min_box_iou=float(vehicle_color_cfg.get('min_box_iou', 0.3)),
+    max_missed_frames=int(vehicle_color_cfg.get('max_missed_frames', 1)),
+)
 
 armor_confirmation_cfg = config.get('armor_confirmation', {})
 armor_confirmation_enabled = bool(armor_confirmation_cfg.get('enabled', True))
@@ -1597,7 +1612,18 @@ else:
     print("跳过串口发送线程初始化")
 
 camera_image = None
+camera_error = None
 cap = None
+
+
+def run_camera_worker(target, *args):
+    global camera_error
+    try:
+        target(*args)
+    except (Exception, SystemExit) as error:
+        camera_error = str(error) or error.__class__.__name__
+        print(f"图像输入启动失败: {camera_error}")
+        report_runtime_status(camera_ready=False, camera_error=camera_error)
 
 if camera_mode == 'test':
     # 优先使用视频测试配置，其次回落到静态图片
@@ -1612,20 +1638,27 @@ if camera_mode == 'test':
             start_frame = int(test_cfg.get('start_frame', 0) or 0)
             playback_speed = float(test_cfg.get('playback_speed', 1.0) or 1.0)
             print(f"使用测试视频：{video_path}，loop={loop}, start_frame={start_frame}, speed={playback_speed}")
-            thread_camera = threading.Thread(target=test_video_capture_get, args=(video_path, loop, start_frame, playback_speed), daemon=True)
+            thread_camera = threading.Thread(
+                target=run_camera_worker,
+                args=(test_video_capture_get, video_path, loop, start_frame, playback_speed),
+                daemon=True,
+            )
             thread_camera.start()
     else:
         camera_image = cv2.imread(config['paths']['test_img'])
 elif camera_mode == 'hik':
     # 海康相机图像获取线程
-    thread_camera = threading.Thread(target=hik_camera_get, daemon=True)
+    thread_camera = threading.Thread(target=run_camera_worker, args=(hik_camera_get,), daemon=True)
     thread_camera.start()
 elif camera_mode == 'video':
     # USB相机图像获取线程
-    thread_camera = threading.Thread(target=video_capture_get, daemon=True)
+    thread_camera = threading.Thread(target=run_camera_worker, args=(video_capture_get,), daemon=True)
     thread_camera.start()
 
 while camera_image is None and not stop_requested:
+    if camera_error is not None:
+        report_runtime_status(phase="camera_error", camera_ready=False, camera_error=camera_error)
+        sys.exit(1)
     print("等待图像。。。")
     time.sleep(0.5)
 
@@ -1638,7 +1671,7 @@ img0 = camera_image.copy()
 img_y = img0.shape[0]
 img_x = img0.shape[1]
 print(img0.shape)
-report_runtime_status(phase="running", camera_ready=True, heartbeat_at=time.time())
+report_runtime_status(phase="running", camera_ready=True, camera_error=None, heartbeat_at=time.time())
 
 # 每次新启动主程序分配 save_img/game{N}，输出地图与相机识别视频。
 recording_game_index = _max_existing_game_index() + 1
@@ -1786,12 +1819,35 @@ while not stop_requested:
                     left, top, car_w, car_h = roi_pos[idx]
                     x0 = x - rx + left
                     y0 = y - ry + top
+                    color_held = False
+                    if vehicle_color_hold_enabled:
+                        crop_left = max(0, int(x))
+                        crop_top = max(0, int(y))
+                        crop_right = min(canvas.shape[1], int(x + w))
+                        crop_bottom = min(canvas.shape[0], int(y + h))
+                        armor_crop = canvas[crop_top:crop_bottom, crop_left:crop_right]
+                        detected_light_color = detect_armor_light_color(
+                            armor_crop,
+                            min_saturation=vehicle_color_min_saturation,
+                            min_value=vehicle_color_min_value,
+                            min_pixels=vehicle_color_min_pixels,
+                            dominance_ratio=vehicle_color_dominance_ratio,
+                            side_strip_ratio=vehicle_color_side_strip_ratio,
+                        )
+                        best_cls, color_held = vehicle_color_memory.resolve(
+                            best_cls,
+                            detected_light_color,
+                            (left, top, car_w, car_h),
+                            frame_index,
+                        )
                     confirmed_cls, confirm_count = confirm_armor_detection(best_cls, (left, top, car_w, car_h), frame_index)
                     if confirmed_cls is None:
                         cv2.rectangle(img0, (int(x0), int(y0)), (int(x0 + w), int(y0 + h)), (0, 165, 255), 2)
                         cv2.putText(img0, f'{best_cls} {best_conf:.2f}', (int(x0), int(y0) - 5),
                                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 165, 255), 2)
                         status = "invalid" if confirm_count == 0 else f"pending {confirm_count}/{armor_confirmation_required_count}"
+                        if color_held:
+                            status += " | color hold"
                         cv2.putText(img0, status, (int(x0), int(y0 + h + 22)), cv2.FONT_HERSHEY_SIMPLEX,
                                     0.65, (0, 165, 255), 2)
                         continue
@@ -1801,6 +1857,7 @@ while not stop_requested:
                         'armor_xywh': (x0, y0, w, h),
                         'car_box': (left, top, car_w, car_h),
                         'roi_idx': idx,
+                        'color_held': color_held,
                     })
 
     confirmed_roi_indices = {candidate['roi_idx'] for candidate in confirmed_armor_candidates}
@@ -1824,6 +1881,7 @@ while not stop_requested:
             best_conf = candidate['conf']
             x0, y0, w, h = candidate['armor_xywh']
             left, top, car_w, car_h = candidate['car_box']
+            color_held = candidate.get('color_held', False)
 
             if candidate_index not in winners:
                 cv2.rectangle(img0, (int(x0), int(y0)), (int(x0 + w), int(y0 + h)), (128, 128, 128), 2)
@@ -1836,6 +1894,9 @@ while not stop_requested:
             cv2.rectangle(img0, (int(x0), int(y0)), (int(x0 + w), int(y0 + h)), (255, 0, 255), 2)
             cv2.putText(img0, f'{best_cls} {best_conf:.2f}', (int(x0), int(y0) - 5), cv2.FONT_HERSHEY_SIMPLEX,
                         0.7, (255, 0, 255), 2)
+            if color_held:
+                cv2.putText(img0, 'color hold', (int(x0), int(y0 + h + 22)), cv2.FONT_HERSHEY_SIMPLEX,
+                            0.65, (0, 255, 255), 2)
             if projection_point_source == 'armor_bottom':
                 point_x = x0 + projection_armor_x_ratio * w
                 point_y = y0 + projection_armor_y_ratio * h

@@ -743,7 +743,10 @@ class MatchLauncher(QMainWindow):
             self.program_status.set_status("未运行", "neutral")
 
         mode_name = self.camera_mode.currentText()
-        if status.get("camera_ready") and running:
+        camera_error = status.get("camera_error")
+        if camera_error and running:
+            self.camera_status.set_status(f"相机错误 · {camera_error}", "bad")
+        elif status.get("camera_ready") and running:
             self.camera_status.set_status(f"{mode_name} · 画面就绪", "good")
         elif running:
             self.camera_status.set_status(f"{mode_name} · 等待画面", "warning")

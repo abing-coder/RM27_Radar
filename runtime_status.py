@@ -43,6 +43,7 @@ def initialize_runtime_status(status_path=STATUS_PATH, **values):
         "serial_enabled": False,
         "serial_open": False,
         "camera_ready": False,
+        "camera_error": None,
         "last_referee_packet_at": None,
         "last_referee_command": None,
     }

@@ -6,13 +6,14 @@ import ctypes
 import os
 
 from ctypes import *
+from mvs_runtime import configure_mvs_runtime
 from CameraParams_const import *
 from CameraParams_header import *
 from MvErrorDefine_const import *
 from PixelType_const import *
 from PixelType_header import *
 
-MvCamCtrldll = ctypes.cdll.LoadLibrary(os.getenv('MVCAM_COMMON_RUNENV') + "/64/libMvCameraControl.so")
+MvCamCtrldll = ctypes.cdll.LoadLibrary(str(configure_mvs_runtime()))
 
 # 用于回调函数传入相机实例
 class _MV_PY_OBJECT_(Structure):

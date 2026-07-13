@@ -27,6 +27,7 @@ class RuntimeStatusTest(unittest.TestCase):
         )
         self.assertEqual(initialized["phase"], "starting")
         self.assertFalse(initialized["serial_open"])
+        self.assertIsNone(initialized["camera_error"])
 
         updated = update_runtime_status(
             self.status_path,
