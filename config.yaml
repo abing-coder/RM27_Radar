@@ -8,7 +8,7 @@ global:
   map_size: [2800, 1500]  # 战场地图尺寸
 
   test:
-    video_path: 'raw/国科大1.avi'  # 测试视频（如果没有留空即可，可自动回退到静态图片测试）
+    video_path: 'raw/合工业1.avi'  # 测试视频（如果没有留空即可，可自动回退到静态图片测试）
     loop: False  # 是否循环播放
     start_frame: 0  # 起始帧号
     playback_speed: 1.0  # 播放速度（1.0=正常速度）
@@ -36,6 +36,7 @@ inference:
   car_img_size: [640, 640]  # 车辆模型输入 [高, 宽]
   armor_img_size: [1280, 1280]  # 装甲板模型输入 [高, 宽]，需与 armor.engine 一致
   armor_canvas_size: [640, 640]  # 保持原 ROI 画布，推理前放大到 1280，使装甲板像素实际翻倍
+  armor_conf_threshold: 0.4  # 适度提高远距离/暗装甲板召回，后续仍需连续帧与颜色确认
 
 armor_selection:
   # 每个车框ROI内装甲板的选择方式：
@@ -44,11 +45,35 @@ armor_selection:
 
 vehicle_color_hold:
   enabled: true  # 灯色不明确时，沿用同一车辆最后一次可靠识别到的红/蓝阵营
+  confirmation_count: 3  # 同一灯条颜色连续出现该帧数后才确认；反色未达次数时保持原颜色
+  switch_confirmation_count: 5  # 已确认阵营切换为相反颜色所需的连续一致帧数
+  single_bar_confirmation_count: 5  # 仅识别到单侧灯条时需连续更多帧才确认
+  compact_pair_confirmation_count: 5  # 远距离双光点需连续更多帧才确认
+  model_only_confirmation_count: 5  # 灯不亮时高置信度模型颜色的连续确认帧数
+  model_only_min_confidence: 0.75  # 仅模型判断阵营时的最低置信度
+  model_only_max_conflicting_light_confidence: 0.4  # 更强的相反灯色会阻止模型兜底
+  require_model_agreement: true  # 装甲板模型与几何灯条颜色一致时才累计确认
   min_saturation: 70  # HSV最低饱和度，过曝成白色的灯不会被当作可靠颜色
-  min_value: 80  # HSV最低亮度
-  min_pixels: 6  # 装甲板框内至少需要多少个有效红/蓝像素
+  min_value: 55  # 兼容曝光较暗的灯条，仍需通过几何和连续帧检查
+  min_pixels: 4  # 适当放宽远距离小灯条的最少有效红/蓝像素数
   dominance_ratio: 1.5  # 主色像素数至少为另一颜色的该倍数，才认为灯色明确
-  side_strip_ratio: 0.28  # 仅统计装甲板框左右各28%的灯条区域，中间数字区域完全忽略
+  side_strip_ratio: 0.4  # 仅保留左右各40%灯区，中间20%数字区域在提取轮廓前清除
+  yellow_as_red: true  # 黄色灯条按红方处理
+  yellow_hue_min: 16  # 黄色在OpenCV HSV中的最小色相
+  yellow_hue_max: 40  # 黄色在OpenCV HSV中的最大色相
+  require_light_bar_pair: true  # 使用灯条几何约束；是否允许单灯条由下一项控制
+  allow_single_light_bar: true  # 遮挡或远距离时允许单侧细灯条作为弱证据
+  single_bar_confidence_scale: 0.55  # 单灯条置信度折减，避免弱证据压过完整双灯条
+  allow_compact_light_pair: true  # 极小装甲板允许左右对称光点代替细长灯条
+  compact_pair_max_armor_height: 16  # 仅在装甲板框高度不超过该像素时启用双光点规则
+  compact_pair_min_aspect_ratio: 1.0  # 小尺寸光点允许接近正方形
+  compact_pair_confidence_scale: 0.7  # 双光点证据相对正常双灯条的置信度折减
+  bar_min_aspect_ratio: 1.3  # 灯条最小长宽比
+  bar_min_height_ratio: 0.12  # 灯条长度至少占装甲板框高度的比例
+  bar_min_height_similarity: 0.4  # 左右灯条长度相似度下限
+  bar_max_y_offset_ratio: 0.8  # 左右灯条中心纵向偏差相对灯条长度的上限
+  bar_max_angle_difference: 35  # 左右灯条长轴方向允许的最大角度差
+  debug_overlay: false  # 调试时显示模型色、灯条色、置信度和有效灯条数量
   max_center_distance: 120  # 跨帧匹配同一车辆的车框中心最大距离，单位像素
   max_size_change_ratio: 0.5  # 同一车辆车框宽高允许的最大变化比例
   min_box_iou: 0.3  # 当前框与原框的最小交并比，防止继承附近已消失车框的颜色
@@ -157,3 +182,4 @@ ui:
   info_panel_size: [420, 500]  # 信息面板尺寸
   map_display_size: [900, 480]  # 地图显示尺寸
   img_display_size: [980, 700] # 画面显示尺寸
+  show_armor_canvas: false  # 调试用ROI拼接画布；关闭可减少每帧复制、绘制和窗口刷新

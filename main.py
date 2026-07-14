@@ -23,7 +23,7 @@ from RM_serial_py.ser_api import build_send_packet, receive_packet, Radar_decisi
     build_data_decision, build_data_radar_all, generate_random_password
 from runtime_status import initialize_runtime_status, update_runtime_status
 from video_recorder import MatchVideoRecorder
-from vehicle_color import VehicleColorMemory, detect_armor_light_color
+from vehicle_color import VehicleColorMemory, analyze_armor_light_color
 import yaml
 
 
@@ -167,6 +167,9 @@ compare_draw = bool(compare_cfg.get('draw_on_map', True))
 compare_text = bool(compare_cfg.get('show_delta_text', True))
 compare_type = str(compare_cfg.get('compare_type', 'hybrid_gated_kalman'))
 
+ui_cfg = config.get('ui', {})
+show_armor_canvas = bool(ui_cfg.get('show_armor_canvas', False))
+
 projection_cfg = config.get('projection', {})
 projection_point_source = str(projection_cfg.get('point_source', 'car_bottom'))
 projection_car_x_ratio = float(projection_cfg.get('car_x_ratio', 0.5))
@@ -178,6 +181,7 @@ inference_cfg = config.get('inference', {})
 car_img_size = tuple(int(value) for value in inference_cfg.get('car_img_size', [640, 640]))
 armor_img_size = tuple(int(value) for value in inference_cfg.get('armor_img_size', [640, 640]))
 armor_canvas_size = tuple(int(value) for value in inference_cfg.get('armor_canvas_size', armor_img_size[::-1]))
+armor_conf_threshold = min(max(float(inference_cfg.get('armor_conf_threshold', 0.4)), 0.0), 1.0)
 if len(car_img_size) != 2 or len(armor_img_size) != 2 or len(armor_canvas_size) != 2:
     raise ValueError('inference 中的图像尺寸必须是由两个整数组成的 [高, 宽] 或 [宽, 高]')
 
@@ -190,15 +194,45 @@ if armor_selection_mode not in ('center', 'confidence'):
 vehicle_color_cfg = config.get('vehicle_color_hold', {})
 vehicle_color_hold_enabled = bool(vehicle_color_cfg.get('enabled', True))
 vehicle_color_min_saturation = int(vehicle_color_cfg.get('min_saturation', 70))
-vehicle_color_min_value = int(vehicle_color_cfg.get('min_value', 80))
-vehicle_color_min_pixels = int(vehicle_color_cfg.get('min_pixels', 6))
+vehicle_color_min_value = int(vehicle_color_cfg.get('min_value', 55))
+vehicle_color_min_pixels = int(vehicle_color_cfg.get('min_pixels', 4))
 vehicle_color_dominance_ratio = float(vehicle_color_cfg.get('dominance_ratio', 1.5))
 vehicle_color_side_strip_ratio = float(vehicle_color_cfg.get('side_strip_ratio', 0.28))
+vehicle_color_yellow_as_red = bool(vehicle_color_cfg.get('yellow_as_red', True))
+vehicle_color_yellow_hue_min = int(vehicle_color_cfg.get('yellow_hue_min', 16))
+vehicle_color_yellow_hue_max = int(vehicle_color_cfg.get('yellow_hue_max', 40))
+vehicle_color_require_pair = bool(vehicle_color_cfg.get('require_light_bar_pair', True))
+vehicle_color_bar_min_aspect = float(vehicle_color_cfg.get('bar_min_aspect_ratio', 1.3))
+vehicle_color_bar_min_height = float(vehicle_color_cfg.get('bar_min_height_ratio', 0.12))
+vehicle_color_bar_min_similarity = float(vehicle_color_cfg.get('bar_min_height_similarity', 0.4))
+vehicle_color_bar_max_y_offset = float(vehicle_color_cfg.get('bar_max_y_offset_ratio', 0.8))
+vehicle_color_bar_max_angle_diff = float(vehicle_color_cfg.get('bar_max_angle_difference', 35.0))
+vehicle_color_allow_single_bar = bool(vehicle_color_cfg.get('allow_single_light_bar', True))
+vehicle_color_single_bar_confidence_scale = float(
+    vehicle_color_cfg.get('single_bar_confidence_scale', 0.55)
+)
+vehicle_color_allow_compact_pair = bool(vehicle_color_cfg.get('allow_compact_light_pair', True))
+vehicle_color_compact_pair_max_height = int(vehicle_color_cfg.get('compact_pair_max_armor_height', 16))
+vehicle_color_compact_pair_min_aspect = float(vehicle_color_cfg.get('compact_pair_min_aspect_ratio', 1.0))
+vehicle_color_compact_pair_confidence_scale = float(
+    vehicle_color_cfg.get('compact_pair_confidence_scale', 0.7)
+)
+vehicle_color_debug_overlay = bool(vehicle_color_cfg.get('debug_overlay', False))
 vehicle_color_memory = VehicleColorMemory(
     max_center_distance=float(vehicle_color_cfg.get('max_center_distance', 120.0)),
     max_size_change_ratio=float(vehicle_color_cfg.get('max_size_change_ratio', 0.5)),
     min_box_iou=float(vehicle_color_cfg.get('min_box_iou', 0.3)),
     max_missed_frames=int(vehicle_color_cfg.get('max_missed_frames', 1)),
+    confirmation_count=int(vehicle_color_cfg.get('confirmation_count', 3)),
+    switch_confirmation_count=int(vehicle_color_cfg.get('switch_confirmation_count', 5)),
+    single_bar_confirmation_count=int(vehicle_color_cfg.get('single_bar_confirmation_count', 5)),
+    compact_pair_confirmation_count=int(vehicle_color_cfg.get('compact_pair_confirmation_count', 5)),
+    model_only_confirmation_count=int(vehicle_color_cfg.get('model_only_confirmation_count', 5)),
+    model_only_min_confidence=float(vehicle_color_cfg.get('model_only_min_confidence', 0.75)),
+    model_only_max_conflicting_light_confidence=float(
+        vehicle_color_cfg.get('model_only_max_conflicting_light_confidence', 0.4)
+    ),
+    require_model_agreement=bool(vehicle_color_cfg.get('require_model_agreement', True)),
 )
 
 armor_confirmation_cfg = config.get('armor_confirmation', {})
@@ -1588,12 +1622,14 @@ weights_path = config['paths']['models']['car']
 weights_path_next = config['paths']['models']['armor']
 detector = YOLOv5Detector(weights_path, img_size=car_img_size, data='yaml/car.yaml', conf_thres=0.1,
                           iou_thres=0.5, max_det=14, ui=True)
-detector_next = YOLOv5Detector(weights_path_next, data='yaml/armor.yaml', conf_thres=0.50, iou_thres=0.2,
+detector_next = YOLOv5Detector(weights_path_next, data='yaml/armor.yaml',
+                               conf_thres=armor_conf_threshold, iou_thres=0.2,
                                img_size=armor_img_size,
                                max_det=10,
                                ui=True)
 print(f"推理尺寸: 车辆={car_img_size[1]}x{car_img_size[0]}, "
       f"装甲板={armor_img_size[1]}x{armor_img_size[0]}")
+print(f"装甲板检测置信度阈值: {armor_conf_threshold:.2f}")
 print(f"多车同时识别: {'开启' if multi_car_recognition else '关闭（仅处理置信度最高的单车 ROI）'}")
 report_runtime_status(phase="models_ready")
 
@@ -1701,12 +1737,10 @@ while not stop_requested:
     # 刷新裁判系统信息UI图像
     information_ui_show = information_ui.copy()
     map = map_backup.copy()
-    det_time = 0
     img0 = camera_image.copy()
     ts = time.time()
     # 第一层神经网络识别
     result0 = detector.predict(img0)
-    det_time += 1
     roi_list = []
     roi_pos = []
     car_entries = []
@@ -1766,23 +1800,13 @@ while not stop_requested:
 
     if roi_list:
         canvases, canvas_rois = pack_rois_to_canvas(roi_list, roi_pos, padding=10)
-        # 显示所有拼接画布
-        # for i, canvas in enumerate(canvases):
-        #     cv2.imshow(f'canvas_{i}', canvas)
-        all_results = []
         for i, (canvas, rois) in enumerate(zip(canvases, canvas_rois)):
             result_n = detector_next.predict(canvas)
-            canvas_show = canvas.copy()
-            # 画出所有ROI内容区域
-            for idx, rx, ry, rw, rh, ox, oy in rois:
-                cv2.rectangle(canvas_show, (rx, ry), (rx + rw, ry + rh), (0, 0, 255), 2)  # 红色框表示ROI内容
-            # 画出所有检测框
-            # for detection1 in result_n:
-            #     cls, xywh, conf = detection1
-            #     x, y, w, h = xywh
-            #     cv2.rectangle(canvas_show, (int(x), int(y)), (int(x + w), int(y + h)), (0, 255, 0), 2)
-            #     cv2.putText(canvas_show, f'{cls} {conf:.2f}', (int(x), int(y) - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
-            cv2.imshow(f'canvas_result_{i}', canvas_show)
+            if show_armor_canvas:
+                canvas_show = canvas.copy()
+                for _, rx, ry, rw, rh, _, _ in rois:
+                    cv2.rectangle(canvas_show, (rx, ry), (rx + rw, ry + rh), (0, 0, 255), 2)
+                cv2.imshow(f'canvas_result_{i}', canvas_show)
 
             # 复原检测框并画到img0上（每个ROI只保留一个装甲板）
             for idx, rx, ry, rw, rh, ox, oy in rois:
@@ -1820,27 +1844,80 @@ while not stop_requested:
                     x0 = x - rx + left
                     y0 = y - ry + top
                     color_held = False
+                    color_committed = True
+                    color_debug_text = None
                     if vehicle_color_hold_enabled:
                         crop_left = max(0, int(x))
                         crop_top = max(0, int(y))
                         crop_right = min(canvas.shape[1], int(x + w))
                         crop_bottom = min(canvas.shape[0], int(y + h))
                         armor_crop = canvas[crop_top:crop_bottom, crop_left:crop_right]
-                        detected_light_color = detect_armor_light_color(
+                        model_cls = best_cls
+                        color_evidence = analyze_armor_light_color(
                             armor_crop,
                             min_saturation=vehicle_color_min_saturation,
                             min_value=vehicle_color_min_value,
                             min_pixels=vehicle_color_min_pixels,
                             dominance_ratio=vehicle_color_dominance_ratio,
                             side_strip_ratio=vehicle_color_side_strip_ratio,
+                            yellow_as_red=vehicle_color_yellow_as_red,
+                            yellow_hue_min=vehicle_color_yellow_hue_min,
+                            yellow_hue_max=vehicle_color_yellow_hue_max,
+                            require_light_bar_pair=vehicle_color_require_pair,
+                            bar_min_aspect_ratio=vehicle_color_bar_min_aspect,
+                            bar_min_height_ratio=vehicle_color_bar_min_height,
+                            bar_min_height_similarity=vehicle_color_bar_min_similarity,
+                            bar_max_y_offset_ratio=vehicle_color_bar_max_y_offset,
+                            bar_max_angle_difference=vehicle_color_bar_max_angle_diff,
+                            allow_single_light_bar=vehicle_color_allow_single_bar,
+                            single_bar_confidence_scale=vehicle_color_single_bar_confidence_scale,
+                            allow_compact_light_pair=vehicle_color_allow_compact_pair,
+                            compact_pair_max_armor_height=vehicle_color_compact_pair_max_height,
+                            compact_pair_min_aspect_ratio=vehicle_color_compact_pair_min_aspect,
+                            compact_pair_confidence_scale=vehicle_color_compact_pair_confidence_scale,
                         )
-                        best_cls, color_held = vehicle_color_memory.resolve(
+                        detected_light_color = color_evidence['color']
+                        detected_light_confidence = color_evidence['confidence']
+                        detected_light_bars = (
+                            color_evidence['red_bars']
+                            if detected_light_color == 'R'
+                            else color_evidence['blue_bars'] if detected_light_color == 'B' else 0
+                        )
+                        best_cls, color_held, color_committed = vehicle_color_memory.resolve(
                             best_cls,
                             detected_light_color,
                             (left, top, car_w, car_h),
                             frame_index,
+                            model_confidence=best_conf,
+                            detected_confidence=detected_light_confidence,
+                            detected_bars=detected_light_bars,
+                            detected_kind=color_evidence['kind'],
+                            return_state=True,
                         )
-                    confirmed_cls, confirm_count = confirm_armor_detection(best_cls, (left, top, car_w, car_h), frame_index)
+                        if vehicle_color_debug_overlay:
+                            color_debug_text = (
+                                f"M={model_cls[0]}:{best_conf:.2f} "
+                                f"L={detected_light_color or '?'}:{detected_light_confidence:.2f} "
+                                f"bars={color_evidence['red_bars']}/{color_evidence['blue_bars']} "
+                                f"kind={color_evidence['kind'] or '-'}"
+                            )
+                    # Color and class are independent gates; mature both streaks
+                    # in parallel, but release only after both have confirmed.
+                    confirmed_cls, confirm_count = confirm_armor_detection(
+                        best_cls, (left, top, car_w, car_h), frame_index
+                    )
+                    if not color_committed:
+                        cv2.rectangle(img0, (int(x0), int(y0)), (int(x0 + w), int(y0 + h)),
+                                      (0, 165, 255), 2)
+                        cv2.putText(img0, f'{best_cls} {best_conf:.2f}', (int(x0), int(y0) - 5),
+                                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 165, 255), 2)
+                        status = f'color pending | class {confirm_count}/{armor_confirmation_required_count}'
+                        cv2.putText(img0, status, (int(x0), int(y0 + h + 22)),
+                                    cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 165, 255), 2)
+                        if color_debug_text:
+                            cv2.putText(img0, color_debug_text, (int(x0), int(y0 + h + 44)),
+                                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
+                        continue
                     if confirmed_cls is None:
                         cv2.rectangle(img0, (int(x0), int(y0)), (int(x0 + w), int(y0 + h)), (0, 165, 255), 2)
                         cv2.putText(img0, f'{best_cls} {best_conf:.2f}', (int(x0), int(y0) - 5),
@@ -1850,6 +1927,9 @@ while not stop_requested:
                             status += " | color hold"
                         cv2.putText(img0, status, (int(x0), int(y0 + h + 22)), cv2.FONT_HERSHEY_SIMPLEX,
                                     0.65, (0, 165, 255), 2)
+                        if color_debug_text:
+                            cv2.putText(img0, color_debug_text, (int(x0), int(y0 + h + 44)),
+                                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
                         continue
                     confirmed_armor_candidates.append({
                         'cls': confirmed_cls,
@@ -1858,6 +1938,7 @@ while not stop_requested:
                         'car_box': (left, top, car_w, car_h),
                         'roi_idx': idx,
                         'color_held': color_held,
+                        'color_debug_text': color_debug_text,
                     })
 
     confirmed_roi_indices = {candidate['roi_idx'] for candidate in confirmed_armor_candidates}
@@ -1882,6 +1963,7 @@ while not stop_requested:
             x0, y0, w, h = candidate['armor_xywh']
             left, top, car_w, car_h = candidate['car_box']
             color_held = candidate.get('color_held', False)
+            color_debug_text = candidate.get('color_debug_text')
 
             if candidate_index not in winners:
                 cv2.rectangle(img0, (int(x0), int(y0)), (int(x0 + w), int(y0 + h)), (128, 128, 128), 2)
@@ -1897,6 +1979,9 @@ while not stop_requested:
             if color_held:
                 cv2.putText(img0, 'color hold', (int(x0), int(y0 + h + 22)), cv2.FONT_HERSHEY_SIMPLEX,
                             0.65, (0, 255, 255), 2)
+            if color_debug_text:
+                cv2.putText(img0, color_debug_text, (int(x0), int(y0 + h + 44)), cv2.FONT_HERSHEY_SIMPLEX,
+                            0.5, (0, 255, 255), 1)
             if projection_point_source == 'armor_bottom':
                 point_x = x0 + projection_armor_x_ratio * w
                 point_y = y0 + projection_armor_y_ratio * h
@@ -2013,8 +2098,8 @@ while not stop_requested:
 
     te = time.time()
     t_p = te - ts
-    print("fps:", 1 / t_p)  # 打印帧率
     if te - last_runtime_status_update >= 1.0:
+        print("fps:", 1 / t_p)
         report_runtime_status(heartbeat_at=te, fps=round(1 / t_p, 1))
         last_runtime_status_update = te
     # 绘制UI
