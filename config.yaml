@@ -3,7 +3,7 @@ global:
   camera_mode: 'test'  # 'test':测试模式,'hik':海康相机,'video':USB相机（videocapture）
   # 多车同时识别：true=本帧所有车 ROI 拼接批量装甲板识别；false=仅对置信度最高的一辆车走装甲板与滤波
   multi_car_recognition: true
-  use_serial: false  # 串口启用开关  保证了无串口时能正常调试，虽然没什么影响（有try）
+  use_serial: false  # 兼容旧配置；实际通信方式由 referee.transport 决定
   save_img: false  # 是否录制地图与相机识别视频（保留旧配置名）
   map_size: [2800, 1500]  # 战场地图尺寸
 
@@ -108,6 +108,11 @@ serial: # 串口
   port: '/dev/ttyUSB0'
   baudrate: 115200
   timeout: 1
+
+referee:
+  # 比赛默认通过同机 ROS2 与 shark-radar-radio 通信；仅显式选择 legacy_serial 才打开本项目串口。
+  transport: 'radio_ros'  # radio_ros / legacy_serial
+  telemetry_rate_hz: 20.0  # ROS2 内部同步；裁判 0x0305 仍由无线电侧独立限为 4.8 Hz
 
 filter:
   type: 'sliding_window'  # 可选值：sliding_window/hybrid_gated_kalman(hybrid)

@@ -4,6 +4,13 @@ set -eu
 PROJECT_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 PYTHON_BIN="$PROJECT_ROOT/.venv/bin/python"
 
+# radio_ros 是比赛默认裁判通信方式。桌面启动不会读取交互式 shell，
+# 因此在启动台及其 QProcess 子进程继承环境前显式加载 ROS2 Humble。
+if [ -r /opt/ros/humble/setup.sh ]; then
+    # shellcheck disable=SC1091
+    . /opt/ros/humble/setup.sh
+fi
+
 # Desktop autostart does not source an interactive shell. Discover the common
 # Hikrobot MVS install location before Python imports the vendor binding.
 if [ -z "${MVCAM_COMMON_RUNENV:-}" ]; then

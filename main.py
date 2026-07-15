@@ -22,6 +22,8 @@ from detect_function import YOLOv5Detector
 from RM_serial_py.ser_api import build_send_packet, receive_packet, Radar_decision, \
     build_data_decision, build_data_radar_all, generate_random_password
 from runtime_status import initialize_runtime_status, update_runtime_status
+from referee_transport import RefereeTransport, normalize_transport_mode
+from vision_telemetry import build_vision_telemetry
 from video_recorder import MatchVideoRecorder
 from vehicle_color import VehicleColorMemory, analyze_armor_light_color
 import yaml
@@ -85,7 +87,10 @@ for handled_signal in (signal.SIGINT, signal.SIGTERM):
     signal.signal(handled_signal, request_stop)
 
 
-serial_requested = bool(config.get('global', {}).get('use_serial', False))
+referee_mode = normalize_transport_mode(config.get('referee', {}).get('transport', 'radio_ros'))
+telemetry_rate_hz = min(max(float(config.get('referee', {}).get('telemetry_rate_hz', 20.0)), 1.0), 30.0)
+serial_requested = referee_mode == 'legacy_serial'
+referee_transport = None
 try:
     initialize_runtime_status(
         process_id=os.getpid(),
@@ -96,6 +101,7 @@ try:
         camera_mode=config.get('global', {}).get('camera_mode'),
         serial_enabled=serial_requested,
         serial_port=config.get('serial', {}).get('port'),
+        referee_transport=referee_mode,
     )
 except OSError as error:
     print(f"运行状态初始化失败，比赛主程序继续运行: {error}")
@@ -113,7 +119,7 @@ if config['filter']['type'] == 'sliding_window':
 # 图像测试模式
 camera_mode = config['global']['camera_mode']  # 'test':测试模式,'hik':海康相机,'video':USB相机（videocapture）
 serial_error = None
-if serial_requested:
+if referee_mode == 'legacy_serial':
     try:
         ser1 = serial.Serial(
             config['serial']['port'],
@@ -125,14 +131,15 @@ if serial_requested:
         print(f"串口连接失败：{str(e)}")
         serial_error = str(e)
         ser1 = None
-        config['global']['use_serial'] = False  # 自动禁用串口功能
+        config['global']['use_serial'] = False  # 自动禁用旧串口功能
 else:
     ser1 = None
-    print("串口功能已禁用")
+    print("裁判通信模式: radio_ros（本项目不会打开裁判串口）")
 report_runtime_status(
     serial_enabled=serial_requested,
     serial_open=ser1 is not None,
     serial_error=serial_error,
+    referee_transport=referee_mode,
 )
 record_video = bool(config['global']['save_img'])
 RECORDING_ROOT = "save_img"
@@ -493,7 +500,7 @@ target = -1  # 飞镖当前瞄准目标（用于触发双倍易伤）
 # 己方加密等级（即对方干扰波难度等级），开局为1，最高为3；来自0x020E 的 bit3～4，仅解析不入决策
 encryption_level = 1
 key_modifiable = -1  # 密钥是否可修改
-chances_flag = 0  # radar_cmd当前值，开局为0，每小局重置需重启程序，触发后循环递0→1→2→0→...
+chances_flag = 0  # radar_cmd 当前值；只允许单调递增，禁止旧版 0→1→2→0 循环
 vulnerability = [-1, -1, -1, -1, -1, -1]  # 易伤情况
 mark_progress_bit_cache = {i: -1 for i in range(6)}
 
@@ -502,6 +509,8 @@ current_password = generate_random_password()  # 开局生成随机密钥
 password_sent = False  # 开局密钥是否已发送
 # 上一帧 0x020E bit5（key_modifiable），用于边沿检测；-1 表示尚未收到有效报文
 last_key_modifiable = -1
+latest_vision_fps = 0.0
+latest_inference_ms = 0.0
 
 # 双倍易伤触发策略配置
 _dv_cfg = config['double_vulnerability']
@@ -917,6 +926,7 @@ def hik_camera_get():
 
     memset(byref(stFrameInfo), 0, sizeof(stFrameInfo))
     while True:
+        cycle_started_at = time.monotonic()
         ret = cam.MV_CC_GetOneFrameTimeout(pData, nDataSize, stFrameInfo, 1000)
         if ret == 0:
             image = np.asarray(pData)
@@ -1035,7 +1045,7 @@ def test_video_capture_get(video_path, loop=True, start_frame=0, playback_speed=
 
 # 串口发送线程
 def ser_send():
-    if not ser1:  # 检查串口是否可用
+    if referee_mode == 'legacy_serial' and not ser1:  # 旧串口模式必须有可用端口
         print("串口未启用，发送线程退出")
         return
     print(
@@ -1293,6 +1303,7 @@ def ser_send():
     target_last = 0  # 上一帧的飞镖目标
     update_time = 0  # 上次预测点更新时间
     send_count = 0  # 信道占用数，上限为4
+    last_telemetry_log = 0.0
     send_map = {
         "R1": (0, 0),
         "R2": (0, 0),
@@ -1325,6 +1336,17 @@ def ser_send():
 
     while True:
 
+        if referee_mode == 'radio_ros' and referee_transport is not None:
+            for ack in referee_transport.consume_successful_requests():
+                chances_flag = max(chances_flag, int(ack.get('radar_cmd', chances_flag)))
+                time_s = time.time()
+                note_double_vuln_startup_use()
+                print(
+                    f"双倍易伤串口 ACK 成功: request_id={ack.get('request_id')} "
+                    f"radar_cmd={chances_flag}"
+                )
+                report_runtime_status(last_double_vulnerability_ack=ack)
+
         guess_time_limit = config['blind_zone']['base_time'] + config['blind_zone'][
             'offset_time']  # 单位：秒，根据上一帧的信道占用数动态调整单点预测时间
         # print(guess_time_limit)
@@ -1333,12 +1355,13 @@ def ser_send():
         # 0x0121 雷达自主决策：双倍易伤 + 密钥更新 整合发送
         # 每帧先分别判断各自触发条件，最后合并成一个数据包发送
         need_send_decision = False       # 本帧是否需要发送0x0121
+        decision_triggers_vulnerability = False
         decision_radar_cmd = chances_flag  # radar_cmd: 默认为当前值（不触发双倍易伤时保持不变）
         decision_password_cmd = 0        # password_cmd: 0=无密钥操作, 1=更新己方密钥
         decision_password = [0] * 6      # 密钥值：默认全0，仅password_cmd=1时填充实际密钥
 
         # 开局发送初始密钥
-        if not password_sent:
+        if referee_mode == 'legacy_serial' and not password_sent:
             if key_modifiable == 1 or key_modifiable == -1:
                 print(f"开局发送初始密钥: {[chr(c) for c in current_password]}")
                 decision_password_cmd = 1
@@ -1346,7 +1369,7 @@ def ser_send():
                 need_send_decision = True
                 password_sent = True
                 last_key_modifiable = key_modifiable  # 与本帧边沿逻辑对齐，避免同帧再发更新
-        elif password_sent and key_modifiable == 1 and last_key_modifiable != 1:
+        elif referee_mode == 'legacy_serial' and password_sent and key_modifiable == 1 and last_key_modifiable != 1:
             current_password = generate_random_password()
             print(f"bit5=1 更新密钥: {[chr(c) for c in current_password]}")
             decision_password_cmd = 1
@@ -1398,11 +1421,27 @@ def ser_send():
                 )
                 update_send_map_entry(ally_name, allow_guess=False)
 
-            ser_data = build_data_radar_all(send_map, state)
-            packet, seq = build_send_packet(ser_data, seq, [0x03, 0x05])
-            ser1.write(packet)
-            time.sleep(0.2)
-            print(send_map, seq)
+            if referee_mode == 'radio_ros':
+                if referee_transport is not None and referee_transport.snapshot().get('connected'):
+                    telemetry = build_vision_telemetry(
+                        side=state,
+                        send_map=send_map,
+                        valid_names=set(valid_send_names),
+                        guess_list=guess_list,
+                        occlusion_names=set(occlusion_hold_cache.keys()),
+                        camera_ready=globals().get('camera_image') is not None,
+                        fps=latest_vision_fps,
+                        inference_ms=latest_inference_ms,
+                        filter_type=config['filter']['type'],
+                    )
+                    referee_transport.publish_telemetry(telemetry)
+            else:
+                ser_data = build_data_radar_all(send_map, state)
+                packet, seq = build_send_packet(ser_data, seq, [0x03, 0x05])
+                ser1.write(packet)
+            if time.time() - last_telemetry_log >= 1.0:
+                print(f"坐标遥测 {telemetry_rate_hz:g}Hz" if referee_mode == 'radio_ros' else send_map, seq)
+                last_telemetry_log = time.time()
             # 超过单点预测时间上限，更新上次预测的进度
             if time.time() - update_time > guess_time_limit:
                 update_time = time.time()
@@ -1423,14 +1462,18 @@ def ser_send():
                     time_e = time.time()
                     # 发送时间间隔为10秒；启动窗口内双倍次数上限
                     if time_e - time_s > 10 and double_vuln_startup_gate_ok():
-                        print("飞镖触发：请求双倍易伤")
-                        note_double_vuln_startup_use()
-                        chances_flag += 1
-                        if chances_flag > 2:
-                            chances_flag = 0
-                        decision_radar_cmd = chances_flag  # radar_cmd设为递增后的新值
-                        need_send_decision = True
-                        time_s = time.time()
+                        if referee_mode == 'radio_ros':
+                            request_id = referee_transport.request_double_vulnerability() if referee_transport else None
+                            if request_id:
+                                print(f"飞镖触发：请求双倍易伤 request_id={request_id}，等待串口 ACK")
+                                report_runtime_status(last_double_vulnerability_request={
+                                    'request_id': request_id, 'reason': 'dart', 'requested_at': time.time()
+                                })
+                        elif chances_flag < 0xFF:
+                            print("飞镖触发：请求双倍易伤")
+                            decision_radar_cmd = chances_flag + 1
+                            decision_triggers_vulnerability = True
+                            need_send_decision = True
             
             # 双倍易伤判断：自动触发逻辑
             trigger_now = False
@@ -1480,21 +1523,32 @@ def ser_send():
                     # 共享10秒防抖
                     if time_e - time_s > 10:
                         if decision_radar_cmd == chances_flag and double_vuln_startup_gate_ok():
-                            print(f"[{trigger_method}] 请求双倍易伤")
-                            note_double_vuln_startup_use()
-                            chances_flag += 1
-                            if chances_flag > 2:
-                                chances_flag = 0
-                            decision_radar_cmd = chances_flag  # radar_cmd设为递增后的新值
-                            need_send_decision = True
-                            time_s = time.time()
+                            if referee_mode == 'radio_ros':
+                                request_id = referee_transport.request_double_vulnerability() if referee_transport else None
+                                if request_id:
+                                    print(f"[{trigger_method}] 请求双倍易伤 request_id={request_id}，等待串口 ACK")
+                                    report_runtime_status(last_double_vulnerability_request={
+                                        'request_id': request_id,
+                                        'reason': trigger_method,
+                                        'requested_at': time.time(),
+                                    })
+                            elif chances_flag < 0xFF:
+                                print(f"[{trigger_method}] 请求双倍易伤")
+                                decision_radar_cmd = chances_flag + 1
+                                decision_triggers_vulnerability = True
+                                need_send_decision = True
 
-            if need_send_decision:
+            if referee_mode == 'legacy_serial' and need_send_decision:
                 data = build_data_decision(decision_radar_cmd, state,
                                            password_cmd=decision_password_cmd,
                                            password=decision_password)
                 packet, seq = build_send_packet(data, seq, [0x03, 0x01])
                 ser1.write(packet)
+                if decision_radar_cmd > chances_flag:
+                    chances_flag = decision_radar_cmd
+                if decision_triggers_vulnerability:
+                    note_double_vuln_startup_use()
+                    time_s = time.time()
                 parts = []
                 if decision_radar_cmd > 0:
                     parts.append(f"双倍易伤(radar_cmd={decision_radar_cmd})")
@@ -1505,6 +1559,8 @@ def ser_send():
             print('未知错误 %s' % (r))
 
         last_key_modifiable = key_modifiable
+        cycle_period = 1.0 / telemetry_rate_hz if referee_mode == 'radio_ros' else 0.2
+        time.sleep(max(0.0, cycle_period - (time.monotonic() - cycle_started_at)))
 
 # 裁判系统串口接收线程
 def ser_receive():
@@ -1598,6 +1654,54 @@ def ser_receive():
         time.sleep(0.5)
 
 
+def handle_radio_referee_message(message_type, payload):
+    """Apply radio-owned referee parsing to the existing visual strategy state."""
+    global vulnerability
+    global double_vulnerability_chance
+    global opponent_double_vulnerability
+    global encryption_level
+    global key_modifiable
+    global target
+    if message_type == 'RadarMarkProgress':
+        enemy = payload.get('enemy') or {}
+        names = (
+            'opponent_hero', 'opponent_engineer', 'opponent_infantry_3',
+            'opponent_infantry_4', 'opponent_aerial', 'opponent_sentry',
+        )
+        vulnerability = [120 if bool(enemy.get(name)) else 0 for name in names]
+        for bit_idx, value in enumerate(vulnerability):
+            mark_progress_bit_cache[bit_idx] = value
+        opponent_prefix = 'B' if state == 'R' else 'R'
+        guess_value_now[f'{opponent_prefix}1'] = vulnerability[0]
+        guess_value_now[f'{opponent_prefix}2'] = vulnerability[1]
+        guess_value_now[f'{opponent_prefix}7'] = vulnerability[5]
+    elif message_type == 'RadarDecisionSync':
+        double_vulnerability_chance = int(payload.get('double_vulnerability_count', -1))
+        opponent_double_vulnerability = int(bool(payload.get('is_double_vulnerability', False)))
+        encryption_level = int(payload.get('own_encryption_level', 0))
+        key_modifiable = int(bool(payload.get('can_change_password', False)))
+    elif message_type == 'DartStatus':
+        target = int(payload.get('selected_target', 0))
+    report_runtime_status(
+        last_referee_packet_at=time.time(),
+        last_referee_command=message_type or 'unknown',
+        referee_transport='radio_ros',
+    )
+
+
+if referee_mode == 'radio_ros':
+    referee_transport = RefereeTransport.create(
+        referee_mode, state, on_referee_message=handle_radio_referee_message
+    )
+    try:
+        referee_transport.start()
+        print('radio_ros 本地桥接已启动，等待 shark-radar-radio 状态心跳；裁判串口由无线电侧独占')
+        report_runtime_status(radio_ros_connected=False, radio_ros_error=None)
+    except Exception as error:
+        print(f'radio_ros 裁判通信降级，视觉推理继续运行: {error}')
+        report_runtime_status(radio_ros_connected=False, radio_ros_error=str(error))
+
+
 # 创建机器人坐标滤波器
 filter = create_filter(config)
 print(f"已启用滤波器类型: {config['filter']['type']}")
@@ -1633,19 +1737,19 @@ print(f"装甲板检测置信度阈值: {armor_conf_threshold:.2f}")
 print(f"多车同时识别: {'开启' if multi_car_recognition else '关闭（仅处理置信度最高的单车 ROI）'}")
 report_runtime_status(phase="models_ready")
 
-# 串口接收线程
-if config['global']['use_serial']:
+# 仅 legacy_serial 自己读取裁判串口；radio_ros 的裁判状态由回调更新。
+if referee_mode == 'legacy_serial' and ser1 is not None:
     thread_receive = threading.Thread(target=ser_receive, daemon=True)
     thread_receive.start()
 else:
-    print("跳过串口接收线程初始化")
+    print("跳过视觉项目串口接收线程")
 
-# 串口发送线程
-if config['global']['use_serial']:
+# 两种模式都运行坐标/策略线程；radio_ros 只发布结构化遥测与语义请求。
+if referee_mode == 'radio_ros' or ser1 is not None:
     thread_list = threading.Thread(target=ser_send, daemon=True)
     thread_list.start()
 else:
-    print("跳过串口发送线程初始化")
+    print("裁判通信不可用；视觉推理继续运行")
 
 camera_image = None
 camera_error = None
@@ -2098,9 +2202,21 @@ while not stop_requested:
 
     te = time.time()
     t_p = te - ts
+    latest_vision_fps = 1 / t_p if t_p > 0 else 0.0
+    latest_inference_ms = max(t_p, 0.0) * 1000.0
     if te - last_runtime_status_update >= 1.0:
-        print("fps:", 1 / t_p)
-        report_runtime_status(heartbeat_at=te, fps=round(1 / t_p, 1))
+        print("fps:", latest_vision_fps)
+        transport_status = referee_transport.snapshot() if referee_transport is not None else {
+            'mode': referee_mode, 'connected': ser1 is not None
+        }
+        report_runtime_status(
+            heartbeat_at=te,
+            fps=round(latest_vision_fps, 1),
+            inference_ms=round(latest_inference_ms, 1),
+            referee_transport=referee_mode,
+            referee_communication=transport_status,
+            radio_ros_connected=bool(transport_status.get('radio_online', False)),
+        )
         last_runtime_status_update = te
     # 绘制UI
     _ = draw_information_ui(vulnerability, state, information_ui_show)
@@ -2154,5 +2270,7 @@ while not stop_requested:
 close_video_recorder()
 if ser1 is not None and ser1.is_open:
     ser1.close()
+if referee_transport is not None:
+    referee_transport.close()
 cv2.destroyAllWindows()
 report_runtime_status(phase="stopped", stopped_at=time.time(), recording=False)

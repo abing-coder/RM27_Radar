@@ -368,8 +368,10 @@ class MatchLauncher(QMainWindow):
         settings_layout.addWidget(match_section)
 
         serial_section, serial_form = self._make_section("裁判系统与设备")
-        self.use_serial = QCheckBox("启用裁判系统串口")
-        serial_form.addRow("通信", self.use_serial)
+        self.referee_mode = QComboBox()
+        self.referee_mode.addItem("无线电 ROS2（比赛默认）", "radio_ros")
+        self.referee_mode.addItem("视觉直连串口（legacy）", "legacy_serial")
+        serial_form.addRow("裁判通信模式", self.referee_mode)
 
         self.serial_port = QComboBox()
         self.serial_port.setEditable(True)
@@ -386,6 +388,8 @@ class MatchLauncher(QMainWindow):
         port_layout.addWidget(self.serial_port, 1)
         port_layout.addWidget(self.refresh_ports_button)
         serial_form.addRow("串口端口", port_row)
+        self.serial_port_row = port_row
+        self.serial_port_label = serial_form.labelForField(port_row)
 
         self.camera_serial = QLineEdit()
         self.camera_serial.setPlaceholderText("留空则使用第一台海康相机")
@@ -506,7 +510,7 @@ class MatchLauncher(QMainWindow):
         self.refresh_ports_button.clicked.connect(lambda: self._refresh_serial_ports())
         self.browse_video_button.clicked.connect(self._browse_test_video)
         self.camera_mode.currentIndexChanged.connect(self._update_mode_fields)
-        self.use_serial.toggled.connect(self._update_serial_fields)
+        self.referee_mode.currentIndexChanged.connect(self._update_serial_fields)
 
     def _load_settings(self):
         global_config = self.config.get("global", {})
@@ -517,7 +521,10 @@ class MatchLauncher(QMainWindow):
         self.multi_car.setChecked(bool(global_config.get("multi_car_recognition", True)))
         self.record_video_checkbox.setChecked(bool(global_config.get("save_img", False)))
         self.blind_zone.setChecked(bool(self.config.get("blind_zone", {}).get("enabled", True)))
-        self.use_serial.setChecked(bool(global_config.get("use_serial", False)))
+        configured_transport = self.config.get("referee", {}).get("transport")
+        if configured_transport not in ("radio_ros", "legacy_serial"):
+            configured_transport = "legacy_serial" if global_config.get("use_serial", False) else "radio_ros"
+        self._select_combo_data(self.referee_mode, configured_transport)
 
         filter_type = self.config.get("filter", {}).get("type", "sliding_window")
         if filter_type == "hybrid":
@@ -584,9 +591,11 @@ class MatchLauncher(QMainWindow):
         self.browse_video_button.setEnabled(mode == "test")
 
     def _update_serial_fields(self):
-        enabled = self.use_serial.isChecked()
+        enabled = self.referee_mode.currentData() == "legacy_serial"
         self.serial_port.setEnabled(enabled)
         self.refresh_ports_button.setEnabled(enabled)
+        self.serial_port_row.setVisible(enabled)
+        self.serial_port_label.setVisible(enabled)
         self._poll_status()
 
     def _browse_test_video(self):
@@ -607,7 +616,8 @@ class MatchLauncher(QMainWindow):
 
     def _save_configuration(self, show_message=False):
         port = self._selected_serial_port()
-        if self.use_serial.isChecked() and not port:
+        mode = str(self.referee_mode.currentData())
+        if mode == "legacy_serial" and not port:
             QMessageBox.warning(self, "配置未保存", "启用裁判系统时必须填写串口端口。")
             return False
 
@@ -615,7 +625,8 @@ class MatchLauncher(QMainWindow):
             "global.state": "R" if self.red_side.isChecked() else "B",
             "global.camera_mode": str(self.camera_mode.currentData()),
             "global.multi_car_recognition": self.multi_car.isChecked(),
-            "global.use_serial": self.use_serial.isChecked(),
+            "global.use_serial": mode == "legacy_serial",
+            "referee.transport": mode,
             "global.save_img": self.record_video_checkbox.isChecked(),
             "global.test.video_path": self.test_video.text().strip(),
             "blind_zone.enabled": self.blind_zone.isChecked(),
@@ -636,7 +647,10 @@ class MatchLauncher(QMainWindow):
             return False
 
         side_name = "红方" if updates["global.state"] == "R" else "蓝方"
-        self._append_log(f"配置已保存：己方{side_name}，输入={updates['global.camera_mode']}，串口={port}")
+        communication_name = "无线电 ROS2" if mode == "radio_ros" else f"视觉串口 {port}"
+        self._append_log(
+            f"配置已保存：己方{side_name}，输入={updates['global.camera_mode']}，裁判通信={communication_name}"
+        )
         if show_message:
             QMessageBox.information(self, "配置已保存", "比赛配置已写入 config.yaml。")
         self._poll_status()
@@ -753,8 +767,18 @@ class MatchLauncher(QMainWindow):
         else:
             self.camera_status.set_status(f"{mode_name} · 待启动", "neutral")
 
-        if not self.use_serial.isChecked():
-            self.referee_status.set_status("未启用", "neutral")
+        if self.referee_mode.currentData() == "radio_ros":
+            if not running:
+                self.referee_status.set_status("无线电 ROS2 · 待启动", "neutral")
+                return
+            if status.get("radio_ros_connected"):
+                last_packet = status.get("last_referee_packet_at")
+                if last_packet and time.time() - float(last_packet) <= REFEREE_FRESH_SECONDS:
+                    self.referee_status.set_status("无线电 ROS2 · 裁判在线", "good")
+                else:
+                    self.referee_status.set_status("无线电 ROS2 · 等待裁判数据", "warning")
+            else:
+                self.referee_status.set_status("无线电未运行 · 推理降级", "bad")
             return
 
         port = self._selected_serial_port()
