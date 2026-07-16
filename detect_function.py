@@ -92,6 +92,18 @@ class YOLOv5Detector:
         # 开始预测
         self.model.warmup(imgsz=(1 if pt or self.model.triton else bs, 3, *self.img_size))  # warmup
 
+    @property
+    def supports_dynamic_batch(self):
+        """Return whether this backend accepts a runtime batch larger than one."""
+        if self.model.pt or self.model.jit:
+            return True
+        if self.model.engine:
+            return bool(getattr(self.model, 'dynamic', False))
+        if self.model.onnx and hasattr(self.model, 'session'):
+            batch_dimension = self.model.session.get_inputs()[0].shape[0]
+            return isinstance(batch_dimension, str) or batch_dimension in (None, -1)
+        return False
+
     def predict(self, img):
         # 对图片进行处理
 
@@ -150,3 +162,60 @@ class YOLOv5Detector:
         # LOGGER.info(f'({t3 - t2:.3f}s)')
 
         return detections
+
+    def predict_batch(self, images):
+        """Run one model call for a list of equally sized logical images.
+
+        Results use the same ``(class_name, xywh, confidence)`` format as
+        :meth:`predict`, grouped by input image. Dynamic TensorRT, PyTorch and
+        dynamic ONNX backends are supported. Static TensorRT callers should use
+        the normalized-tile fallback instead.
+        """
+        images = list(images)
+        if not images:
+            return []
+        if len(images) > 1 and not self.supports_dynamic_batch:
+            raise RuntimeError('当前装甲模型后端不支持动态 batch')
+
+        prepared = []
+        originals = []
+        for image in images:
+            if image is None or image.size == 0:
+                raise ValueError('batch 中存在空图像')
+            original = np.ascontiguousarray(image)
+            resized = letterbox(original, self.img_size, self.model.stride, auto=False)[0]
+            resized = resized.transpose((2, 0, 1))[::-1]
+            prepared.append(np.ascontiguousarray(resized))
+            originals.append(original)
+
+        tensor = torch.from_numpy(np.stack(prepared, axis=0)).to(self.device)
+        tensor = tensor.float() / 255.0
+        predictions = self.model(tensor, augment=self.augment, visualize=self.visualize)
+        predictions = non_max_suppression(
+            predictions,
+            self.conf_thres,
+            self.iou_thres,
+            self.classes,
+            self.agnostic_nms,
+            max_det=self.max_det,
+        )
+
+        grouped = []
+        for original, detections_tensor in zip(originals, predictions):
+            detections = []
+            if len(detections_tensor):
+                detections_tensor[:, :4] = scale_boxes(
+                    tensor.shape[2:], detections_tensor[:, :4], original.shape
+                ).round()
+                for *xyxy, conf, cls in reversed(detections_tensor):
+                    xywh = xyxy2xywh(torch.tensor(xyxy).view(1, 4)).view(-1).tolist()
+                    xywh = [round(value) for value in xywh]
+                    xywh = [
+                        xywh[0] - xywh[2] // 2,
+                        xywh[1] - xywh[3] // 2,
+                        xywh[2],
+                        xywh[3],
+                    ]
+                    detections.append((self.names[int(cls)], xywh, float(conf)))
+            grouped.append(detections)
+        return grouped

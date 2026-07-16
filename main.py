@@ -26,6 +26,8 @@ from referee_transport import RefereeTransport, normalize_transport_mode
 from vision_telemetry import build_vision_telemetry
 from video_recorder import MatchVideoRecorder
 from vehicle_color import VehicleColorMemory, analyze_armor_light_color
+from tracking import TrackedRadarPipeline
+from tracking.types import TargetState
 import yaml
 
 
@@ -111,6 +113,12 @@ except OSError as error:
 main_program_start_time = time.time()
 
 state = config['global']['state']  # R:红方/B:蓝方
+algorithm_mode = str(config.get('algorithm', {}).get('mode', 'hkust_tracker')).lower()
+if algorithm_mode not in ('hkust_tracker', 'legacy'):
+    print(f"未知算法模式 {algorithm_mode}，已回退到 hkust_tracker")
+    algorithm_mode = 'hkust_tracker'
+tracked_targets_lock = threading.Lock()
+tracked_targets = {}
 multi_car_recognition = bool(config.get('global', {}).get('multi_car_recognition', True))
 assert config['filter']['type'] in ['sliding_window', 'hybrid_gated_kalman', 'hybrid'], \
     "滤波器类型必须为sliding_window/hybrid_gated_kalman/hybrid"
@@ -399,6 +407,16 @@ def project_image_point_to_map(point_x, point_y):
     x_c = min(x_c, width)
     y_c = min(y_c, height)
     return x_c, y_c
+
+
+def convert_projected_map_point(xy):
+    """Convert the internal projected point to display and referee coordinates."""
+    if state == 'R':
+        display_xy = (2800.0 - float(xy[1]), float(xy[0]))
+    else:
+        display_xy = (float(xy[1]), 1500.0 - float(xy[0]))
+    referee_xy = (display_xy[0], 1500.0 - display_xy[1])
+    return display_xy, referee_xy
 
 
 def add_position_measurement(name, x, y, car_box=None, temporary_dead=False):
@@ -1382,49 +1400,75 @@ def ser_send():
             need_send_decision = True
 
         try:
-            all_filter_data = apply_occlusion_hold(filter.get_all_data())
-            valid_send_names = get_referee_valid_names()
             if state == 'R':
                 opponent_prefix = 'B'
                 ally_prefix = 'R'
             else:
                 opponent_prefix = 'R'
                 ally_prefix = 'B'
-
-            def update_send_map_entry(robot_name, allow_guess=False):
-                if referee_send_correct_only and robot_name not in valid_send_names:
-                    send_map[robot_name] = (0, 0)
-                    return
-
-                # 仅敌方哨兵保留盲区预测，其他机器人无识别时统一置0
-                if allow_guess and guess_list.get(robot_name):
-                    send_map[robot_name] = send_point_guess(robot_name, guess_time_limit)
-                    return
-
-                if guess_list.get(robot_name):
-                    send_map[robot_name] = (0, 0)
-                    return
-
-                if all_filter_data.get(robot_name, False):
-                    if robot_name[0] == 'B':
-                        send_map[robot_name] = send_point_B(robot_name, all_filter_data)
-                    else:
-                        send_map[robot_name] = send_point_R(robot_name, all_filter_data)
-                else:
-                    send_map[robot_name] = (0, 0)
-
-            for role in ['1', '2', '3', '4', '5', '6', '7']:
-                enemy_name = f"{opponent_prefix}{role}"
-                ally_name = f"{ally_prefix}{role}"
-                update_send_map_entry(
-                    enemy_name,
-                    allow_guess=(
-                        blind_zone_enabled
-                        and role in blind_zone_roles
-                        and enemy_name in guess_table
+            if algorithm_mode == 'hkust_tracker':
+                with tracked_targets_lock:
+                    target_snapshot = dict(tracked_targets)
+                valid_send_names = {
+                    name for name, target_output in target_snapshot.items()
+                    if target_output.valid
+                }
+                occlusion_names = {
+                    name for name, target_output in target_snapshot.items()
+                    if target_output.state == TargetState.OCCLUSION_HOLD
+                }
+                for robot_name in send_map:
+                    target_output = target_snapshot.get(robot_name)
+                    if target_output is None or not target_output.valid:
+                        send_map[robot_name] = (0, 0)
+                        guess_list[robot_name] = False
+                        continue
+                    send_map[robot_name] = (
+                        int(target_output.position_cm[0]),
+                        int(target_output.position_cm[1]),
                     )
-                )
-                update_send_map_entry(ally_name, allow_guess=False)
+                    guess_list[robot_name] = (
+                        target_output.state == TargetState.BLIND_PREDICTION
+                    )
+            else:
+                all_filter_data = apply_occlusion_hold(filter.get_all_data())
+                valid_send_names = get_referee_valid_names()
+                occlusion_names = set(occlusion_hold_cache.keys())
+
+                def update_send_map_entry(robot_name, allow_guess=False):
+                    if referee_send_correct_only and robot_name not in valid_send_names:
+                        send_map[robot_name] = (0, 0)
+                        return
+
+                    # 仅敌方哨兵保留盲区预测，其他机器人无识别时统一置0
+                    if allow_guess and guess_list.get(robot_name):
+                        send_map[robot_name] = send_point_guess(robot_name, guess_time_limit)
+                        return
+
+                    if guess_list.get(robot_name):
+                        send_map[robot_name] = (0, 0)
+                        return
+
+                    if all_filter_data.get(robot_name, False):
+                        if robot_name[0] == 'B':
+                            send_map[robot_name] = send_point_B(robot_name, all_filter_data)
+                        else:
+                            send_map[robot_name] = send_point_R(robot_name, all_filter_data)
+                    else:
+                        send_map[robot_name] = (0, 0)
+
+                for role in ['1', '2', '3', '4', '5', '6', '7']:
+                    enemy_name = f"{opponent_prefix}{role}"
+                    ally_name = f"{ally_prefix}{role}"
+                    update_send_map_entry(
+                        enemy_name,
+                        allow_guess=(
+                            blind_zone_enabled
+                            and role in blind_zone_roles
+                            and enemy_name in guess_table
+                        )
+                    )
+                    update_send_map_entry(ally_name, allow_guess=False)
 
             if referee_mode == 'radio_ros':
                 if referee_transport is not None and referee_transport.snapshot().get('connected'):
@@ -1433,11 +1477,12 @@ def ser_send():
                         send_map=send_map,
                         valid_names=set(valid_send_names),
                         guess_list=guess_list,
-                        occlusion_names=set(occlusion_hold_cache.keys()),
+                        occlusion_names=occlusion_names,
                         camera_ready=globals().get('camera_image') is not None,
                         fps=latest_vision_fps,
                         inference_ms=latest_inference_ms,
-                        filter_type=config['filter']['type'],
+                        filter_type=(algorithm_mode if algorithm_mode == 'hkust_tracker'
+                                     else config['filter']['type']),
                     )
                     referee_transport.publish_telemetry(telemetry)
             else:
@@ -1731,15 +1776,50 @@ weights_path = config['paths']['models']['car']
 weights_path_next = config['paths']['models']['armor']
 detector = YOLOv5Detector(weights_path, img_size=car_img_size, data='yaml/car.yaml', conf_thres=0.1,
                           iou_thres=0.5, max_det=14, ui=True)
-detector_next = YOLOv5Detector(weights_path_next, data='yaml/armor.yaml',
-                               conf_thres=armor_conf_threshold, iou_thres=0.2,
-                               img_size=armor_img_size,
-                               max_det=10,
-                               ui=True)
+detector_next = None
+armor_batch_active = False
+armor_batch_path = config.get('paths', {}).get('models', {}).get('armor_batch')
+if algorithm_mode == 'hkust_tracker' and armor_batch_path and os.path.isfile(armor_batch_path):
+    try:
+        detector_next = YOLOv5Detector(
+            armor_batch_path,
+            data='yaml/armor.yaml',
+            conf_thres=armor_conf_threshold,
+            iou_thres=0.2,
+            img_size=(320, 320),
+            max_det=8,
+            ui=False,
+        )
+        if not detector_next.supports_dynamic_batch:
+            raise RuntimeError('engine 没有动态 batch profile')
+        armor_batch_active = True
+        print(f"动态装甲板 batch 引擎已加载: {armor_batch_path} (1..16, 320x320)")
+    except Exception as error:
+        detector_next = None
+        print(f"动态装甲板 batch 引擎加载失败，使用静态 4x4 拼图: {error}")
+if detector_next is None:
+    detector_next = YOLOv5Detector(weights_path_next, data='yaml/armor.yaml',
+                                   conf_thres=armor_conf_threshold, iou_thres=0.2,
+                                   img_size=armor_img_size,
+                                   max_det=16 if algorithm_mode == 'hkust_tracker' else 10,
+                                   ui=algorithm_mode == 'legacy')
 print(f"推理尺寸: 车辆={car_img_size[1]}x{car_img_size[0]}, "
-      f"装甲板={armor_img_size[1]}x{armor_img_size[0]}")
+      f"装甲板={'320x320 dynamic batch' if armor_batch_active else f'{armor_img_size[1]}x{armor_img_size[0]} static tile'}")
 print(f"装甲板检测置信度阈值: {armor_conf_threshold:.2f}")
-print(f"多车同时识别: {'开启' if multi_car_recognition else '关闭（仅处理置信度最高的单车 ROI）'}")
+print(f"算法模式: {algorithm_mode}")
+if algorithm_mode == 'legacy':
+    print(f"多车同时识别: {'开启' if multi_car_recognition else '关闭（仅处理置信度最高的单车 ROI）'}")
+
+tracked_pipeline = None
+if algorithm_mode == 'hkust_tracker':
+    tracked_pipeline = TrackedRadarPipeline(
+        config=config,
+        car_detector=detector,
+        armor_detector=detector_next,
+        project_point=lambda point: project_image_point_to_map(point[0], point[1]),
+        convert_map_point=convert_projected_map_point,
+        side=state,
+    )
 report_runtime_status(phase="models_ready")
 
 # 仅 legacy_serial 自己读取裁判串口；radio_ros 的裁判状态由回调更新。
@@ -1840,6 +1920,74 @@ def close_video_recorder():
 
 atexit.register(close_video_recorder)
 
+
+def present_tracked_frame(map_frame, camera_frame, information_frame, started_at, diagnostics):
+    """Present and record one frame from the track-centric pipeline."""
+    global latest_vision_fps, latest_inference_ms, last_runtime_status_update
+    global recording_paths_announced, record_video, stop_requested
+
+    finished_at = time.time()
+    elapsed = finished_at - started_at
+    latest_vision_fps = 1 / elapsed if elapsed > 0 else 0.0
+    latest_inference_ms = max(elapsed, 0.0) * 1000.0
+    if finished_at - last_runtime_status_update >= 1.0:
+        print(
+            f"fps: {latest_vision_fps:.1f} | tracks={diagnostics.get('active_tracks', 0)} "
+            f"armor={diagnostics.get('armor_detections', 0)}"
+        )
+        transport_status = referee_transport.snapshot() if referee_transport is not None else {
+            'mode': referee_mode, 'connected': ser1 is not None
+        }
+        report_runtime_status(
+            heartbeat_at=finished_at,
+            fps=round(latest_vision_fps, 1),
+            inference_ms=round(latest_inference_ms, 1),
+            algorithm_mode=algorithm_mode,
+            active_tracks=int(diagnostics.get('active_tracks', 0)),
+            armor_batch=bool(diagnostics.get('dynamic_armor_batch', False)),
+            referee_transport=referee_mode,
+            referee_communication=transport_status,
+            radio_ros_connected=bool(transport_status.get('radio_online', False)),
+        )
+        last_runtime_status_update = finished_at
+
+    _ = draw_information_ui(vulnerability, state, information_frame)
+    cv2.putText(information_frame, "algorithm: hkust_tracker", (10, 330),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 255), 2)
+    cv2.putText(information_frame, "vulnerability_chances: " + str(double_vulnerability_chance),
+                (10, 370), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+    cv2.putText(information_frame, "vulnerability_Triggering: " + str(opponent_double_vulnerability),
+                (10, 410), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+    cv2.imshow('information_ui', information_frame)
+    cv2.imshow('map_main', cv2.resize(map_frame, tuple(config['ui']['map_display_size'])))
+    cv2.imshow('img', cv2.resize(camera_frame, tuple(config['ui']['img_display_size'])))
+
+    if record_video and video_recorder is not None:
+        try:
+            video_recorder.write(map_frame, camera_frame)
+            if not recording_paths_announced and video_recorder.is_open:
+                print(f"地图录像: {video_recorder.map_path}")
+                print(f"相机录像: {video_recorder.camera_path}")
+                report_runtime_status(
+                    recording=True,
+                    recording_fps=recording_fps,
+                    map_video=str(video_recorder.map_path),
+                    camera_video=str(video_recorder.camera_path),
+                    map_video_size=list(video_recorder.map_size),
+                    camera_video_size=list(video_recorder.camera_size),
+                )
+                recording_paths_announced = True
+        except Exception as error:
+            print(f"比赛录像启动失败，主程序继续运行: {error}")
+            video_recorder.release()
+            record_video = False
+            report_runtime_status(recording=False, recording_error=str(error))
+
+    key = cv2.waitKey(1) & 0xFF
+    if key in (27, ord('q')):
+        stop_requested = True
+
+
 last_runtime_status_update = 0.0
 while not stop_requested:
     frame_index += 1
@@ -1848,6 +1996,44 @@ while not stop_requested:
     map = map_backup.copy()
     img0 = camera_image.copy()
     ts = time.time()
+    if tracked_pipeline is not None:
+        tracked_pipeline.set_blind_progress(guess_value_now)
+        tracked_result = tracked_pipeline.process(img0, ts)
+        img0 = tracked_result.annotated_image
+        with tracked_targets_lock:
+            tracked_targets = dict(tracked_result.targets)
+        valid_names = {
+            name for name, target_output in tracked_result.targets.items()
+            if target_output.valid
+        }
+        publish_referee_valid_names(valid_names)
+        for name, target_output in tracked_result.targets.items():
+            if not target_output.valid or target_output.display_xy is None:
+                continue
+            color_m = (0, 0, 255) if name.startswith('R') else (255, 0, 0)
+            point = (int(target_output.display_xy[0]), int(target_output.display_xy[1]))
+            thickness = -1 if name[0] != state else 3
+            if target_output.state == TargetState.BLIND_PREDICTION:
+                color_m = (0, 215, 255)
+            elif target_output.state == TargetState.OCCLUSION_HOLD:
+                color_m = (255, 255, 0)
+            cv2.circle(map, point, 15, color_m, thickness)
+            cv2.putText(map, name, (point[0] - 5, point[1] + 5),
+                        cv2.FONT_HERSHEY_SIMPLEX, 2.5, (255, 255, 255), 5)
+            position = target_output.position_cm
+            cv2.putText(
+                map,
+                f"({int(position[0])},{int(position[1])}) {target_output.state.value}",
+                (point[0] - 100, point[1] + 60),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                1.2,
+                (255, 255, 255),
+                3,
+            )
+        present_tracked_frame(
+            map, img0, information_ui_show, ts, tracked_result.diagnostics
+        )
+        continue
     # 第一层神经网络识别
     result0 = detector.predict(img0)
     roi_list = []

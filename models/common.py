@@ -413,7 +413,14 @@ class DetectMultiBackend(nn.Module):
                     shape = tuple(model.get_tensor_shape(name))
                     if is_input and -1 in shape:
                         dynamic = True
-                        shape = tuple(model.get_tensor_profile_shape(0, name)[2])
+                        # TensorRT 10 uses (name, profile_index); TensorRT 8
+                        # Python bindings exposed the arguments in the reverse
+                        # order on some releases.
+                        try:
+                            profile_shapes = model.get_tensor_profile_shape(name, 0)
+                        except TypeError:
+                            profile_shapes = model.get_tensor_profile_shape(0, name)
+                        shape = tuple(profile_shapes[2])
                         context.set_input_shape(name, shape)
                     if is_input and dtype == np.float16:
                         fp16 = True

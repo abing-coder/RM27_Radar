@@ -344,6 +344,12 @@ class MatchLauncher(QMainWindow):
         self.camera_mode.addItem("测试视频 / 图片", "test")
         match_form.addRow("图像输入", self.camera_mode)
 
+        self.algorithm_mode = QComboBox()
+        self.algorithm_mode.addItem("车辆跟踪 + 批量装甲板（新）", "hkust_tracker")
+        self.algorithm_mode.addItem("传统逐帧预测（legacy）", "legacy")
+        self.algorithm_mode.setToolTip("新算法失败时可切回原完整处理链路")
+        match_form.addRow("识别算法", self.algorithm_mode)
+
         toggles = QWidget()
         toggle_layout = QHBoxLayout(toggles)
         toggle_layout.setContentsMargins(0, 0, 0, 0)
@@ -510,6 +516,7 @@ class MatchLauncher(QMainWindow):
         self.refresh_ports_button.clicked.connect(lambda: self._refresh_serial_ports())
         self.browse_video_button.clicked.connect(self._browse_test_video)
         self.camera_mode.currentIndexChanged.connect(self._update_mode_fields)
+        self.algorithm_mode.currentIndexChanged.connect(self._update_algorithm_fields)
         self.referee_mode.currentIndexChanged.connect(self._update_serial_fields)
 
     def _load_settings(self):
@@ -518,6 +525,10 @@ class MatchLauncher(QMainWindow):
         self.red_side.setChecked(state == "R")
         self.blue_side.setChecked(state != "R")
         self._select_combo_data(self.camera_mode, global_config.get("camera_mode", "test"))
+        self._select_combo_data(
+            self.algorithm_mode,
+            self.config.get("algorithm", {}).get("mode", "hkust_tracker"),
+        )
         self.multi_car.setChecked(bool(global_config.get("multi_car_recognition", True)))
         self.record_video_checkbox.setChecked(bool(global_config.get("save_img", False)))
         self.blind_zone.setChecked(bool(self.config.get("blind_zone", {}).get("enabled", True)))
@@ -548,6 +559,7 @@ class MatchLauncher(QMainWindow):
         test_config = global_config.get("test", {})
         self.test_video.setText(str(test_config.get("video_path", "") or ""))
         self._update_mode_fields()
+        self._update_algorithm_fields()
         self._update_serial_fields()
 
     @staticmethod
@@ -598,6 +610,18 @@ class MatchLauncher(QMainWindow):
         self.serial_port_label.setVisible(enabled)
         self._poll_status()
 
+    def _update_algorithm_fields(self):
+        legacy = self.algorithm_mode.currentData() == "legacy"
+        self.multi_car.setEnabled(legacy)
+        self.filter_type.setEnabled(legacy)
+        if legacy:
+            self.multi_car.setToolTip("")
+            self.filter_type.setToolTip("")
+        else:
+            hint = "新算法始终按车辆轨迹批量处理，并使用独立的真实 dt 卡尔曼滤波"
+            self.multi_car.setToolTip(hint)
+            self.filter_type.setToolTip(hint)
+
     def _browse_test_video(self):
         filename, _ = QFileDialog.getOpenFileName(
             self,
@@ -624,6 +648,7 @@ class MatchLauncher(QMainWindow):
         updates = {
             "global.state": "R" if self.red_side.isChecked() else "B",
             "global.camera_mode": str(self.camera_mode.currentData()),
+            "algorithm.mode": str(self.algorithm_mode.currentData()),
             "global.multi_car_recognition": self.multi_car.isChecked(),
             "global.use_serial": mode == "legacy_serial",
             "referee.transport": mode,
@@ -650,7 +675,8 @@ class MatchLauncher(QMainWindow):
         side_name = "红方" if updates["global.state"] == "R" else "蓝方"
         communication_name = "无线电 ROS2" if mode == "radio_ros" else f"视觉串口 {port}"
         self._append_log(
-            f"配置已保存：己方{side_name}，输入={updates['global.camera_mode']}，裁判通信={communication_name}"
+            f"配置已保存：己方{side_name}，输入={updates['global.camera_mode']}，"
+            f"算法={updates['algorithm.mode']}，裁判通信={communication_name}"
         )
         if show_message:
             QMessageBox.information(self, "配置已保存", "比赛配置已写入 config.yaml。")

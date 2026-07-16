@@ -13,6 +13,28 @@ global:
     start_frame: 0  # 起始帧号
     playback_speed: 0.5  # 播放速度（1.0=正常速度）
 
+# 算法总开关：hkust_tracker=车辆优先跟踪、批量装甲板识别和身份槽位；legacy=原完整链路
+algorithm:
+  mode: 'hkust_tracker'
+  vehicle_tracker:
+    high_confidence: 0.25  # 第一轮关联的高置信度车辆阈值
+    low_confidence: 0.10  # 第二轮关联用于找回遮挡车辆的低置信度阈值
+    confirm_hits: 2  # 连续命中后确认车辆轨迹
+    remove_seconds: 3.0  # 车辆框彻底丢失后保留轨迹的时间
+  armor_roi:
+    size: 320  # 每辆车归一化后的独立装甲板输入尺寸
+    margin_ratio: 0.08  # 车辆 ROI 外扩比例
+    top_k: 2  # 每辆车最多保留的装甲板候选数
+    fallback_canvas_size: 1280  # 静态 armor.engine 回退为 4x4 的 320 方格画布
+  identity:
+    decay: 0.85  # 历史类别证据逐帧衰减
+    min_confidence: 0.60
+    min_margin: 0.15  # 第一名相对第二名的最小概率优势
+    confirm_hits: 3
+    switch_hits: 5  # 已确认身份切换所需的连续帧数
+  lost_target:
+    predict_seconds: 0.8  # 短时丢失使用真实 dt 卡尔曼外推，之后才进入盲区点
+
 calibration:
   points_per_layer: 6  # 每个高度层的标定点数量，至少4；大于4时使用多点拟合
   run_after_save: true  # 手动标定保存后自动启动 main.py；直接运行 main.py 可跳过重新标定
@@ -149,6 +171,7 @@ paths:
   models:
     car: 'models/car.engine'
     armor: 'models/armor.engine'
+    armor_batch: 'models/armor_batch.engine'  # 动态 batch 1..16；不存在时自动使用 4x4 静态拼图
 
 camera_params:
   exposure_time: 10000.0  # 曝光时间
@@ -158,6 +181,7 @@ camera_params:
 
 blind_zone:
   enabled: true  # 盲区预测开关
+  roles: [1, 2, 7]  # 仅这些对方角色允许进入盲区预报
   base_time: 3.0  # 基础预测时间
   offset_time: 1.7  # 时间偏移量(根据上一帧的信道占用数动态调整单点预测时间)
   points:
