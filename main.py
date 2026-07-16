@@ -514,15 +514,19 @@ latest_inference_ms = 0.0
 
 # 双倍易伤触发策略配置
 _dv_cfg = config['double_vulnerability']
-trigger_mode = _dv_cfg['trigger_mode']  # 'distance', 'motion', 'both'
+double_vulnerability_enabled = bool(_dv_cfg.get('enabled', False))
+trigger_mode = _dv_cfg['trigger_mode']  # 视觉端关闭时为 'disabled'
 double_vuln_stable_duration_s = float(_dv_cfg.get('stable_duration_s', 2.0))
 double_vuln_startup_window_s = float(_dv_cfg.get('startup_limit_window_s', 120.0))
 double_vuln_startup_max_uses = int(_dv_cfg.get('startup_limit_max_uses', 1))
 double_vuln_startup_uses = 0  # main 启动窗口内已成功请求双倍易伤的次数
-print(
-    f"双倍易伤触发模式: {trigger_mode}，条件稳定时长: {double_vuln_stable_duration_s}s，"
-    f"主程序启动后 {double_vuln_startup_window_s}s 内至多 {double_vuln_startup_max_uses} 次双倍易伤"
-)
+if double_vulnerability_enabled:
+    print(
+        f"双倍易伤触发模式: {trigger_mode}，条件稳定时长: {double_vuln_stable_duration_s}s，"
+        f"主程序启动后 {double_vuln_startup_window_s}s 内至多 {double_vuln_startup_max_uses} 次双倍易伤"
+    )
+else:
+    print("视觉端双倍易伤自主决策已关闭，由无线电程序负责")
 
 # 盲区预测配置
 blind_zone_enabled = bool(config.get('blind_zone', {}).get('enabled', True))
@@ -533,11 +537,11 @@ distance_condition_true_since = None
 motion_condition_true_since = None
 
 # 距离触发相关
-if trigger_mode in ['distance', 'both']:
+if double_vulnerability_enabled and trigger_mode in ['distance', 'both']:
     distance_threshold = _dv_cfg['distance']['threshold']
 
 # 运动趋势触发相关
-if trigger_mode in ['motion', 'both']:
+if double_vulnerability_enabled and trigger_mode in ['motion', 'both']:
     # 记录每个机器人的位置历史（time, (x, y)）
     robot_position_history = {}
     for robot in ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7']:
@@ -925,7 +929,7 @@ def hik_camera_get():
     stFrameInfo = MV_FRAME_OUT_INFO_EX()
 
     memset(byref(stFrameInfo), 0, sizeof(stFrameInfo))
-    while True:
+    while not stop_requested:
         cycle_started_at = time.monotonic()
         ret = cam.MV_CC_GetOneFrameTimeout(pData, nDataSize, stFrameInfo, 1000)
         if ret == 0:
@@ -944,7 +948,7 @@ def video_capture_get():
         if not cam.isOpened():
             print("摄像头打开失败")
             return
-        while True:
+        while not stop_requested:
             ret, img = cam.read()
             if not ret:
                 print("摄像头读取失败，尝试重新连接...")
@@ -980,7 +984,7 @@ def _test_video_capture_get_opencv(video_path, loop=True, start_frame=0, playbac
     delay = max(1.0 / fps / max(playback_speed, 1e-6), 0.0)
 
     try:
-        while True:
+        while not stop_requested:
             ret, img = cap.read()
             if not ret:
                 if loop:
@@ -1016,7 +1020,7 @@ def test_video_capture_get(video_path, loop=True, start_frame=0, playback_speed=
         # 延时以接近原始帧率
         fps = float(stream.average_rate) if stream and stream.average_rate else 30.0
         delay = max(1.0 / fps / max(playback_speed, 1e-6), 0.0)
-        while True:
+        while not stop_requested:
             got_frame = False
             for packet in container.demux(stream):
                 for frame in packet.decode():
@@ -1334,7 +1338,8 @@ def ser_send():
         if double_vuln_startup_window_s > 0 and time.time() - main_program_start_time < double_vuln_startup_window_s:
             double_vuln_startup_uses += 1
 
-    while True:
+    while not stop_requested:
+        cycle_started_at = time.monotonic()
 
         if referee_mode == 'radio_ros' and referee_transport is not None:
             for ack in referee_transport.consume_successful_requests():
@@ -1455,7 +1460,7 @@ def ser_send():
                     guess_value['R7'] = guess_value_now.get('R7')
 
             # 双倍易伤判断：飞镖目标切换触发 
-            if target != target_last and target != 0:
+            if double_vulnerability_enabled and target != target_last and target != 0:
                 target_last = target
                 # 有双倍易伤机会，并且当前没有在双倍易伤
                 if double_vulnerability_chance > 0 and opponent_double_vulnerability == 0:
@@ -1480,7 +1485,7 @@ def ser_send():
             trigger_method = ""
             
             # 策略1：基于距离的触发
-            if trigger_mode in ['distance', 'both']:
+            if double_vulnerability_enabled and trigger_mode in ['distance', 'both']:
                 distance_trigger_now = check_distance_trigger()
                 now_stable = time.time()
                 if distance_trigger_now:
@@ -1494,7 +1499,7 @@ def ser_send():
                     distance_condition_true_since = None
             
             # 策略2：基于运动趋势的触发
-            if trigger_mode in ['motion', 'both']:
+            if double_vulnerability_enabled and trigger_mode in ['motion', 'both']:
                 # 更新机器人位置历史（用于运动趋势分析）
                 current_time = time.time()
                 for robot_id in send_map:

@@ -49,6 +49,17 @@ class RadioRosTransport:
 
     mode = 'radio_ros'
 
+    @staticmethod
+    def _spin_node(node) -> None:
+        """Run the executor without printing expected shutdown tracebacks."""
+        try:
+            import rclpy
+            from rclpy.executors import ExternalShutdownException
+
+            rclpy.spin(node)
+        except (ExternalShutdownException, KeyboardInterrupt):
+            pass
+
     def __init__(self, side: str, on_referee_message: Optional[Callable] = None):
         self.side = str(side)
         self.on_referee_message = on_referee_message
@@ -98,7 +109,7 @@ class RadioRosTransport:
             )
             self._node = node
             self._spin_thread = threading.Thread(
-                target=rclpy.spin, args=(node,), name='radar-radio-ros', daemon=True
+                target=self._spin_node, args=(node,), name='radar-radio-ros', daemon=True
             )
             self._spin_thread.start()
             self._last_error = ''
@@ -202,6 +213,7 @@ class RadioRosTransport:
                 if self._last_status_received_at is not None
                 else None
             )
+            referee_status_error = str((status or {}).get('last_error') or '').strip()
             return {
                 'mode': self.mode,
                 'connected': self._node is not None,
@@ -212,17 +224,12 @@ class RadioRosTransport:
                 'last_ack': deepcopy(self._last_ack),
                 'referee_status': status,
                 'strategy': deepcopy(self._strategy),
-                'last_error': self._last_error,
+                'last_error': self._last_error or referee_status_error,
             }
 
     def close(self) -> None:
         node = self._node
         self._node = None
-        if node is not None:
-            try:
-                node.destroy_node()
-            except Exception:
-                pass
         try:
             import rclpy
 
@@ -230,6 +237,11 @@ class RadioRosTransport:
                 rclpy.shutdown()
         except Exception:
             pass
+        if node is not None:
+            try:
+                node.destroy_node()
+            except Exception:
+                pass
         thread = self._spin_thread
         self._spin_thread = None
         if thread is not None and thread.is_alive():

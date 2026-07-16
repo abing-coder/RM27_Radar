@@ -8,7 +8,12 @@ PYTHON_BIN="$PROJECT_ROOT/.venv/bin/python"
 # 因此在启动台及其 QProcess 子进程继承环境前显式加载 ROS2 Humble。
 if [ -r /opt/ros/humble/setup.sh ]; then
     # shellcheck disable=SC1091
+    # ROS Humble's generated setup scripts read AMENT_TRACE_SETUP_FILES and
+    # several other optional variables without nounset-safe expansion.
+    # Temporarily relax `set -u` only while importing that external script.
+    set +u
     . /opt/ros/humble/setup.sh
+    set -u
 fi
 
 # Desktop autostart does not source an interactive shell. Discover the common

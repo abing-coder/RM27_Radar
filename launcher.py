@@ -54,7 +54,7 @@ from runtime_status import clear_runtime_status, read_runtime_status
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = PROJECT_ROOT / "config.yaml"
-REFEREE_FRESH_SECONDS = 5.0
+REFEREE_FRESH_SECONDS = 2.0
 
 
 APP_STYLE = """
@@ -361,9 +361,9 @@ class MatchLauncher(QMainWindow):
         self.filter_type.addItem("混合门控卡尔曼", "hybrid_gated_kalman")
         match_form.addRow("位置滤波", self.filter_type)
         self.vulnerability_mode = QComboBox()
-        self.vulnerability_mode.addItem("距离 + 运动趋势", "both")
-        self.vulnerability_mode.addItem("仅距离", "distance")
-        self.vulnerability_mode.addItem("仅运动趋势", "motion")
+        self.vulnerability_mode.addItem("视觉端已关闭（无线电负责）", "disabled")
+        self.vulnerability_mode.setEnabled(False)
+        self.vulnerability_mode.setToolTip("视觉端双倍易伤决策已关闭，后续由无线电程序负责")
         match_form.addRow("双倍易伤", self.vulnerability_mode)
         settings_layout.addWidget(match_section)
 
@@ -532,7 +532,7 @@ class MatchLauncher(QMainWindow):
         self._select_combo_data(self.filter_type, filter_type)
         self._select_combo_data(
             self.vulnerability_mode,
-            self.config.get("double_vulnerability", {}).get("trigger_mode", "both"),
+            "disabled",
         )
 
         serial_config = self.config.get("serial", {})
@@ -630,6 +630,7 @@ class MatchLauncher(QMainWindow):
             "global.save_img": self.record_video_checkbox.isChecked(),
             "global.test.video_path": self.test_video.text().strip(),
             "blind_zone.enabled": self.blind_zone.isChecked(),
+            "double_vulnerability.enabled": False,
             "double_vulnerability.trigger_mode": str(self.vulnerability_mode.currentData()),
             "calibration.points_per_layer": self.points_per_layer.value(),
             "calibration.run_after_save": self.run_after_save.isChecked(),
@@ -771,12 +772,27 @@ class MatchLauncher(QMainWindow):
             if not running:
                 self.referee_status.set_status("无线电 ROS2 · 待启动", "neutral")
                 return
+            communication = status.get("referee_communication") or {}
+            referee_status = communication.get("referee_status") or {}
+            if referee_status.get("frame_timed_out"):
+                timeout = float(referee_status.get("frame_timeout_sec", REFEREE_FRESH_SECONDS))
+                self.referee_status.set_status(f"裁判错误 · {timeout:g} 秒未收到有效帧", "bad")
+                return
+            communication_error = str(communication.get("last_error") or "").strip()
+            if communication_error:
+                self.referee_status.set_status(f"裁判错误 · {communication_error}", "bad")
+                return
             if status.get("radio_ros_connected"):
                 last_packet = status.get("last_referee_packet_at")
                 if last_packet and time.time() - float(last_packet) <= REFEREE_FRESH_SECONDS:
                     self.referee_status.set_status("无线电 ROS2 · 裁判在线", "good")
                 else:
-                    self.referee_status.set_status("无线电 ROS2 · 等待裁判数据", "warning")
+                    started_at = status.get("started_at")
+                    waiting_age = time.time() - float(started_at) if started_at else 0.0
+                    if waiting_age >= REFEREE_FRESH_SECONDS:
+                        self.referee_status.set_status("裁判错误 · 2 秒未收到有效帧", "bad")
+                    else:
+                        self.referee_status.set_status("无线电 ROS2 · 等待裁判数据", "warning")
             else:
                 self.referee_status.set_status("无线电未运行 · 推理降级", "bad")
             return
@@ -807,7 +823,12 @@ class MatchLauncher(QMainWindow):
             else:
                 self.referee_status.set_status(f"数据中断 {int(age)} 秒", "bad")
         else:
-            self.referee_status.set_status("串口已打开 · 等待裁判数据", "warning")
+            started_at = status.get("started_at")
+            waiting_age = time.time() - float(started_at) if started_at else 0.0
+            if waiting_age >= REFEREE_FRESH_SECONDS:
+                self.referee_status.set_status("裁判错误 · 2 秒未收到有效帧", "bad")
+            else:
+                self.referee_status.set_status("串口已打开 · 等待裁判数据", "warning")
 
     def _append_log(self, message, include_time=True):
         if not message:

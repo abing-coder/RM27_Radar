@@ -8,10 +8,10 @@ global:
   map_size: [2800, 1500]  # 战场地图尺寸
 
   test:
-    video_path: 'raw/合工业1.avi'  # 测试视频（如果没有留空即可，可自动回退到静态图片测试）
-    loop: False  # 是否循环播放
+    video_path: 'raw/5.21成都.mp4'  # 测试视频（如果没有留空即可，可自动回退到静态图片测试）
+    loop: True  # 是否循环播放
     start_frame: 0  # 起始帧号
-    playback_speed: 1.0  # 播放速度（1.0=正常速度）
+    playback_speed: 0.5  # 播放速度（1.0=正常速度）
 
 calibration:
   points_per_layer: 6  # 每个高度层的标定点数量，至少4；大于4时使用多点拟合
@@ -169,7 +169,8 @@ blind_zone:
     B7: [[2126, 755], [2400, 671]]
 
 double_vulnerability:
-  trigger_mode: 'both'  # 触发策略: 'distance'(仅距离), 'motion'(仅运动趋势), 'both'(两种都启用)
+  enabled: false  # 视觉端不再自主触发；后续双倍易伤决策统一由无线电程序负责
+  trigger_mode: 'disabled'  # 旧视觉策略保留仅供历史参考，不再参与比赛决策
   stable_duration_s: 2.0  # 距离/运动条件需持续满足该时长(秒)才视为触发
   # 运行 main 主程序（加载 config 后）起 startup_limit_window_s 秒内，双倍易伤至多请求 startup_limit_max_uses 次；0 表示不限制
   startup_limit_window_s: 120.0

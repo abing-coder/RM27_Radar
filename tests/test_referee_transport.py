@@ -72,6 +72,23 @@ class RefereeTransportTests(unittest.TestCase):
         transport._last_status_received_at = time.time() - 2.01
         self.assertFalse(transport.snapshot()['radio_online'])
 
+    def test_snapshot_surfaces_referee_frame_watchdog_error(self):
+        transport = RadioRosTransport('R')
+        transport._last_status = {
+            'serial_open': True,
+            'frame_timed_out': True,
+            'last_error': 'referee frame timeout: no valid frame received for 2s',
+        }
+        transport._last_status_received_at = time.time()
+
+        snapshot = transport.snapshot()
+
+        self.assertTrue(snapshot['radio_online'])
+        self.assertEqual(
+            snapshot['last_error'],
+            'referee frame timeout: no valid frame received for 2s',
+        )
+
     def test_telemetry_uses_only_protocol_robot_roles_and_fixed_states(self):
         telemetry = build_vision_telemetry(
             side='R',
