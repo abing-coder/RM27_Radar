@@ -38,6 +38,10 @@ class RoiBatchTests(unittest.TestCase):
 
 
 class TrackerTests(unittest.TestCase):
+    def test_low_confidence_cannot_exceed_new_track_threshold(self):
+        with self.assertRaises(ValueError):
+            VehicleTracker(high_confidence=0.2, low_confidence=0.3)
+
     def test_low_confidence_second_pass_recovers_confirmed_track(self):
         tracker = VehicleTracker(confirm_hits=1)
         first = tracker.update([CarDetection((10, 10, 110, 80), 0.9)], 0.0)
@@ -46,6 +50,14 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(second[0].track_id, track_id)
         self.assertTrue(second[0].observed)
         self.assertEqual(second[0].state, TrackState.CONFIRMED)
+
+    def test_observed_track_exposes_current_detection_without_filter_lag(self):
+        tracker = VehicleTracker(confirm_hits=1)
+        tracker.update([CarDetection((10, 10, 110, 80), 0.9)], 0.0)
+        current_box = (20, 12, 120, 82)
+        track = tracker.update([CarDetection(current_box, 0.9)], 0.1)[0]
+        self.assertEqual(track.measurement_box, current_box)
+        self.assertNotEqual(track.box, current_box)
 
     def test_identity_assignment_is_unique_and_requires_committed_color(self):
         tracks = [
@@ -114,6 +126,43 @@ class _FakeStaticArmorDetector:
 
 
 class PipelineStateTests(unittest.TestCase):
+    def test_camera_overlay_hides_unconfirmed_and_lost_tracks(self):
+        car_detector = _FakeCarDetector()
+        config = {
+            "algorithm": {
+                "vehicle_tracker": {
+                    "high_confidence": 0.3,
+                    "low_confidence": 0.1,
+                    "confirm_hits": 2,
+                },
+                "identity": {"confirm_hits": 1},
+                "armor_roi": {"size": 320, "fallback_canvas_size": 1280},
+            },
+            "vehicle_color_hold": {"enabled": False},
+            "blind_zone": {"enabled": False},
+        }
+        pipeline = TrackedRadarPipeline(
+            config,
+            car_detector,
+            _FakeStaticArmorDetector(),
+            project_point=lambda _point: (200.0, 300.0),
+            convert_map_point=lambda _point: ((400.0, 500.0), (400.0, 1000.0)),
+            side="R",
+        )
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+
+        first = pipeline.process(frame, 0.0)
+        self.assertFalse(first.annotated_image.any())
+
+        confirmed = pipeline.process(frame, 0.1)
+        self.assertTrue(confirmed.annotated_image.any())
+        self.assertEqual(confirmed.diagnostics["visible_tracks"], 1)
+
+        car_detector.detections = []
+        lost = pipeline.process(frame, 0.2)
+        self.assertFalse(lost.annotated_image.any())
+        self.assertEqual(lost.diagnostics["visible_tracks"], 0)
+
     def test_measured_then_occlusion_then_blind_prediction(self):
         car_detector = _FakeCarDetector()
         config = {

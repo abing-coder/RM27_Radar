@@ -48,7 +48,14 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from calibration_presets import (
+    DEFAULT_PRESET_PATH,
+    PRESET_ENVIRONMENT_VARIABLE,
+    CalibrationPresetError,
+    list_presets,
+)
 from config_editor import load_config, update_config_values
+from recording_storage import suggest_recording_storage
 from runtime_status import clear_runtime_status, read_runtime_status
 
 
@@ -345,22 +352,42 @@ class MatchLauncher(QMainWindow):
         match_form.addRow("图像输入", self.camera_mode)
 
         self.algorithm_mode = QComboBox()
-        self.algorithm_mode.addItem("车辆跟踪 + 批量装甲板（新）", "hkust_tracker")
-        self.algorithm_mode.addItem("传统逐帧预测（legacy）", "legacy")
-        self.algorithm_mode.setToolTip("新算法失败时可切回原完整处理链路")
+        self.algorithm_mode.addItem("2131aef 视觉识别链路（默认）", "legacy")
+        self.algorithm_mode.addItem("车辆跟踪 + 批量装甲板（可选）", "hkust_tracker")
+        self.algorithm_mode.setToolTip("默认使用 2131aef 的完整视觉识别链路")
         match_form.addRow("识别算法", self.algorithm_mode)
 
         toggles = QWidget()
         toggle_layout = QHBoxLayout(toggles)
         toggle_layout.setContentsMargins(0, 0, 0, 0)
         self.multi_car = QCheckBox("多车识别")
-        self.record_video_checkbox = QCheckBox("比赛录像（20 FPS）")
+        self.record_video_checkbox = QCheckBox("录制视觉画面 + 标定地图")
+        self.record_video_checkbox.setToolTip(
+            "启动比赛后自动录制；优先写入已挂载外接硬盘，未检测到时写入默认目录"
+        )
         self.blind_zone = QCheckBox("盲区预测")
         toggle_layout.addWidget(self.multi_car)
         toggle_layout.addWidget(self.record_video_checkbox)
         toggle_layout.addWidget(self.blind_zone)
         toggle_layout.addStretch()
         match_form.addRow("运行选项", toggles)
+
+        self.recording_path = QLineEdit()
+        self.recording_path.setPlaceholderText("请选择录像存储目录")
+        self.recording_path.setToolTip("每场录像会保存到此目录下自动创建的 gameN 子目录")
+        self.browse_recording_button = QPushButton("选择…")
+        self.browse_recording_button.setIcon(
+            self.style().standardIcon(QStyle.SP_DirOpenIcon)
+        )
+        self.browse_recording_button.setIconSize(QSize(18, 18))
+        self.browse_recording_button.setToolTip("选择录像存储目录")
+        recording_path_row = QWidget()
+        recording_path_layout = QHBoxLayout(recording_path_row)
+        recording_path_layout.setContentsMargins(0, 0, 0, 0)
+        recording_path_layout.setSpacing(6)
+        recording_path_layout.addWidget(self.recording_path, 1)
+        recording_path_layout.addWidget(self.browse_recording_button)
+        match_form.addRow("录像目录", recording_path_row)
 
         self.filter_type = QComboBox()
         self.filter_type.addItem("滑动窗口", "sliding_window")
@@ -421,6 +448,22 @@ class MatchLauncher(QMainWindow):
         settings_layout.addWidget(serial_section)
 
         calibration_section, calibration_form = self._make_section("标定与测试")
+        self.calibration_preset = QComboBox()
+        self.refresh_presets_button = QPushButton()
+        self.refresh_presets_button.setIcon(
+            self.style().standardIcon(QStyle.SP_BrowserReload)
+        )
+        self.refresh_presets_button.setIconSize(QSize(18, 18))
+        self.refresh_presets_button.setFixedWidth(42)
+        self.refresh_presets_button.setToolTip("刷新地图预制方案")
+        preset_row = QWidget()
+        preset_layout = QHBoxLayout(preset_row)
+        preset_layout.setContentsMargins(0, 0, 0, 0)
+        preset_layout.setSpacing(6)
+        preset_layout.addWidget(self.calibration_preset, 1)
+        preset_layout.addWidget(self.refresh_presets_button)
+        calibration_form.addRow("地图预制", preset_row)
+
         self.points_per_layer = QSpinBox()
         self.points_per_layer.setRange(4, 12)
         self.points_per_layer.setSuffix(" 点 / 层")
@@ -515,6 +558,15 @@ class MatchLauncher(QMainWindow):
         self.stop_button.clicked.connect(self._stop_process)
         self.refresh_ports_button.clicked.connect(lambda: self._refresh_serial_ports())
         self.browse_video_button.clicked.connect(self._browse_test_video)
+        self.browse_recording_button.clicked.connect(self._browse_recording_directory)
+        self.refresh_presets_button.clicked.connect(self._refresh_calibration_presets)
+        self.red_side.toggled.connect(
+            lambda checked: self._refresh_calibration_presets() if checked else None
+        )
+        self.blue_side.toggled.connect(
+            lambda checked: self._refresh_calibration_presets() if checked else None
+        )
+        self.points_per_layer.valueChanged.connect(self._refresh_calibration_presets)
         self.camera_mode.currentIndexChanged.connect(self._update_mode_fields)
         self.algorithm_mode.currentIndexChanged.connect(self._update_algorithm_fields)
         self.referee_mode.currentIndexChanged.connect(self._update_serial_fields)
@@ -527,10 +579,11 @@ class MatchLauncher(QMainWindow):
         self._select_combo_data(self.camera_mode, global_config.get("camera_mode", "test"))
         self._select_combo_data(
             self.algorithm_mode,
-            self.config.get("algorithm", {}).get("mode", "hkust_tracker"),
+            self.config.get("algorithm", {}).get("mode", "legacy"),
         )
         self.multi_car.setChecked(bool(global_config.get("multi_car_recognition", True)))
         self.record_video_checkbox.setChecked(bool(global_config.get("save_img", False)))
+        self._initialize_recording_path()
         self.blind_zone.setChecked(bool(self.config.get("blind_zone", {}).get("enabled", True)))
         configured_transport = self.config.get("referee", {}).get("transport")
         if configured_transport not in ("radio_ros", "legacy_serial"):
@@ -556,6 +609,7 @@ class MatchLauncher(QMainWindow):
         calibration_config = self.config.get("calibration", {})
         self.points_per_layer.setValue(int(calibration_config.get("points_per_layer", 4)))
         self.run_after_save.setChecked(bool(calibration_config.get("run_after_save", True)))
+        self._refresh_calibration_presets()
         test_config = global_config.get("test", {})
         self.test_video.setText(str(test_config.get("video_path", "") or ""))
         self._update_mode_fields()
@@ -593,6 +647,37 @@ class MatchLauncher(QMainWindow):
 
     def _selected_serial_port(self):
         return self.serial_port.currentText().split(" · ", 1)[0].strip()
+
+    def _refresh_calibration_presets(self):
+        selected_name = self.calibration_preset.currentData()
+        side = "R" if self.red_side.isChecked() else "B"
+        point_count = self.points_per_layer.value()
+        self.calibration_preset.blockSignals(True)
+        self.calibration_preset.clear()
+        self.calibration_preset.addItem("不使用地图预制", "")
+        try:
+            presets = list_presets(
+                DEFAULT_PRESET_PATH,
+                side=side,
+                points_per_layer=point_count,
+            )
+        except CalibrationPresetError as error:
+            self.calibration_preset.setToolTip(str(error))
+            self.calibration_preset.blockSignals(False)
+            if hasattr(self, "log_output"):
+                self._append_log(f"地图预制方案读取失败: {error}")
+            return
+
+        for preset in presets:
+            self.calibration_preset.addItem(preset["name"], preset["name"])
+        selected_index = self.calibration_preset.findData(selected_name)
+        self.calibration_preset.setCurrentIndex(max(0, selected_index))
+        own_name = "红方" if side == "R" else "蓝方"
+        self.calibration_preset.setToolTip(
+            f"仅显示己方{own_name}、每层 {point_count} 点的地图方案；"
+            "视频/相机图像点仍需手动标定，方案可在标定窗口的“地图预制”菜单中管理"
+        )
+        self.calibration_preset.blockSignals(False)
 
     def _update_mode_fields(self):
         mode = self.camera_mode.currentData()
@@ -638,11 +723,82 @@ class MatchLauncher(QMainWindow):
             pass
         self.test_video.setText(str(selected))
 
+    def _configured_default_recording_root(self):
+        configured = self.config.get("recording", {}).get("default_root", "save_img")
+        default_root = Path(str(configured)).expanduser()
+        if not default_root.is_absolute():
+            default_root = PROJECT_ROOT / default_root
+        return default_root.resolve()
+
+    def _initialize_recording_path(self):
+        recording_config = self.config.get("recording", {})
+        default_root = self._configured_default_recording_root()
+        try:
+            storage = suggest_recording_storage(
+                default_root,
+                prefer_external=True,
+                external_directory=recording_config.get(
+                    "external_directory", "SHARK-radar-recordings"
+                ),
+            )
+        except Exception as error:
+            storage = suggest_recording_storage(default_root, prefer_external=False)
+            self._append_log(f"外接硬盘扫描失败，已使用默认录像目录: {error}")
+
+        self.recording_path.setText(str(storage.root))
+        if storage.is_external:
+            self.recording_path.setToolTip(
+                f"已检测到外接硬盘 {storage.mount_point}；"
+                "每场录像会保存到此目录下自动创建的 gameN 子目录"
+            )
+            self._append_log(f"录像目录已初始化为外接硬盘: {storage.root}")
+        else:
+            self.recording_path.setToolTip(
+                "未检测到可写外接硬盘，当前为默认目录；"
+                "每场录像会保存到此目录下自动创建的 gameN 子目录"
+            )
+            self._append_log(f"未检测到可写外接硬盘，录像目录使用默认路径: {storage.root}")
+
+    def _normalized_recording_path(self):
+        text = self.recording_path.text().strip()
+        if not text:
+            return None
+        selected = Path(text).expanduser()
+        if not selected.is_absolute():
+            selected = PROJECT_ROOT / selected
+        return selected.resolve()
+
+    def _browse_recording_directory(self):
+        initial = self._normalized_recording_path() or self._configured_default_recording_root()
+        directory = QFileDialog.getExistingDirectory(
+            self,
+            "选择录像存储目录",
+            str(initial),
+            QFileDialog.ShowDirsOnly,
+        )
+        if directory:
+            self.recording_path.setText(str(Path(directory).resolve()))
+            self.recording_path.setToolTip(
+                "操作者选择的录像目录；每场录像会保存到其下自动创建的 gameN 子目录"
+            )
+
     def _save_configuration(self, show_message=False):
         port = self._selected_serial_port()
         mode = str(self.referee_mode.currentData())
         if mode == "legacy_serial" and not port:
             QMessageBox.warning(self, "配置未保存", "启用裁判系统时必须填写串口端口。")
+            return False
+
+        recording_path = self._normalized_recording_path()
+        if recording_path is None:
+            QMessageBox.warning(self, "配置未保存", "请选择录像存储目录。")
+            return False
+        if recording_path.exists() and not recording_path.is_dir():
+            QMessageBox.warning(
+                self,
+                "配置未保存",
+                f"录像存储路径不是目录：\n{recording_path}",
+            )
             return False
 
         updates = {
@@ -653,6 +809,7 @@ class MatchLauncher(QMainWindow):
             "global.use_serial": mode == "legacy_serial",
             "referee.transport": mode,
             "global.save_img": self.record_video_checkbox.isChecked(),
+            "recording.selected_root": str(recording_path),
             "global.test.video_path": self.test_video.text().strip(),
             "blind_zone.enabled": self.blind_zone.isChecked(),
             "double_vulnerability.enabled": False,
@@ -676,7 +833,10 @@ class MatchLauncher(QMainWindow):
         communication_name = "无线电 ROS2" if mode == "radio_ros" else f"视觉串口 {port}"
         self._append_log(
             f"配置已保存：己方{side_name}，输入={updates['global.camera_mode']}，"
-            f"算法={updates['algorithm.mode']}，裁判通信={communication_name}"
+            f"算法={updates['algorithm.mode']}，"
+            f"录像={'开' if updates['global.save_img'] else '关'}，"
+            f"录像目录={updates['recording.selected_root']}，"
+            f"裁判通信={communication_name}"
         )
         if show_message:
             QMessageBox.information(self, "配置已保存", "比赛配置已写入 config.yaml。")
@@ -698,6 +858,10 @@ class MatchLauncher(QMainWindow):
         self.process.setProcessChannelMode(QProcess.MergedChannels)
         environment = QProcessEnvironment.systemEnvironment()
         environment.insert("PYTHONUNBUFFERED", "1")
+        if kind == "calibration":
+            preset_name = str(self.calibration_preset.currentData() or "").strip()
+            if preset_name:
+                environment.insert(PRESET_ENVIRONMENT_VARIABLE, preset_name)
         self.process.setProcessEnvironment(environment)
         self.process.readyReadStandardOutput.connect(self._read_process_output)
         self.process.started.connect(self._process_started)
@@ -729,6 +893,7 @@ class MatchLauncher(QMainWindow):
         self.process = None
         self.process_kind = None
         self._set_action_state(False)
+        self._refresh_calibration_presets()
         self._poll_status()
 
     def _process_error(self, error):
@@ -788,7 +953,25 @@ class MatchLauncher(QMainWindow):
         if camera_error and running:
             self.camera_status.set_status(f"相机错误 · {camera_error}", "bad")
         elif status.get("camera_ready") and running:
-            self.camera_status.set_status(f"{mode_name} · 画面就绪", "good")
+            camera_fps = status.get("camera_fps")
+            processing_fps = status.get("processing_fps", status.get("fps"))
+            if camera_fps is None:
+                text = f"{mode_name} · 采集待测"
+                if processing_fps is not None:
+                    text += f" / 处理 {float(processing_fps):.1f} FPS"
+                self.camera_status.set_status(text, "warning")
+            else:
+                camera_fps = max(float(camera_fps), 0.0)
+                processing_fps = max(float(processing_fps or 0.0), 0.0)
+                level = "good"
+                if camera_fps < 5.0 or processing_fps < 5.0:
+                    level = "bad"
+                elif camera_fps < 10.0 or processing_fps < 10.0:
+                    level = "warning"
+                self.camera_status.set_status(
+                    f"{mode_name} · 采集 {camera_fps:.1f} / 处理 {processing_fps:.1f} FPS",
+                    level,
+                )
         elif running:
             self.camera_status.set_status(f"{mode_name} · 等待画面", "warning")
         else:

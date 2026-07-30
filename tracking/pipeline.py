@@ -101,8 +101,10 @@ class TrackedRadarPipeline:
                 "algorithm.armor_roi.fallback_canvas_size 必须能被 ROI size 整除"
             )
         self.lost_predict_seconds = max(0.0, float(lost_cfg.get("predict_seconds", 0.8)))
+        self.draw_tentative_tracks = bool(vehicle_cfg.get("draw_tentative", False))
+        self.draw_lost_tracks = bool(vehicle_cfg.get("draw_lost", False))
         self.tracker = VehicleTracker(
-            high_confidence=float(vehicle_cfg.get("high_confidence", 0.25)),
+            high_confidence=float(vehicle_cfg.get("high_confidence", 0.30)),
             low_confidence=float(vehicle_cfg.get("low_confidence", 0.10)),
             confirm_hits=int(vehicle_cfg.get("confirm_hits", 2)),
             remove_seconds=float(vehicle_cfg.get("remove_seconds", 3.0)),
@@ -176,7 +178,11 @@ class TrackedRadarPipeline:
                 continue
             try:
                 tile, transform = make_letterboxed_roi(
-                    frame, track.track_id, track.box, self.roi_size, self.roi_margin
+                    frame,
+                    track.track_id,
+                    track.measurement_box,
+                    self.roi_size,
+                    self.roi_margin,
                 )
             except ValueError:
                 continue
@@ -234,7 +240,7 @@ class TrackedRadarPipeline:
                 resolved, _, committed = memory.resolve(
                     model_label,
                     light.get("color"),
-                    _box_to_xywh(track.box),
+                    _box_to_xywh(track.measurement_box),
                     self.frame_index,
                     model_confidence=confidence,
                     detected_confidence=light.get("confidence", 0.0),
@@ -261,7 +267,7 @@ class TrackedRadarPipeline:
         return evidence_items
 
     def _update_measurement(self, track: VehicleTrack) -> None:
-        x1, y1, x2, y2 = track.box
+        x1, y1, x2, y2 = track.measurement_box
         projected = self.project_point(((x1 + x2) * 0.5, y1 + (y2 - y1) * 0.92))
         if projected is None:
             return
@@ -360,7 +366,7 @@ class TrackedRadarPipeline:
                 display_xy=display,
                 confidence=slot.confidence,
                 track_id=slot.track_id,
-                car_box=track.box if track is not None else None,
+                car_box=track.measurement_box if track is not None else None,
                 armor_box=track.last_armor_box if track is not None else None,
             )
         return targets
@@ -374,11 +380,18 @@ class TrackedRadarPipeline:
         output = frame.copy()
         names_by_track = {track.track_id: name for name, track in assignments.items()}
         for track in tracks:
-            x1, y1, x2, y2 = map(int, track.box)
+            if track.state == TrackState.TENTATIVE and not self.draw_tentative_tracks:
+                continue
+            if track.state == TrackState.LOST and not self.draw_lost_tracks:
+                continue
+            x1, y1, x2, y2 = map(int, track.measurement_box)
             color = (30, 210, 30) if track.observed else (0, 170, 255)
             cv2.rectangle(output, (x1, y1), (x2, y2), color, 2)
             identity = names_by_track.get(track.track_id, "UNKNOWN")
-            text = f"T{track.track_id} {identity} {track.state.value}"
+            text = (
+                f"T{track.track_id} {identity} {track.state.value} "
+                f"{track.confidence:.2f}"
+            )
             cv2.putText(output, text, (x1, max(18, y1 - 7)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
             if track.last_armor_box is not None and track.observed:
                 ax1, ay1, ax2, ay2 = map(int, track.last_armor_box)
@@ -416,12 +429,16 @@ class TrackedRadarPipeline:
         assignments = self.identity.assign(tracks, world_positions)
         targets = self._build_targets(assignments, timestamp)
         annotated = self._annotate(frame, tracks, assignments)
+        visible_tracks = sum(
+            track.state == TrackState.CONFIRMED and track.observed for track in tracks
+        )
         return AlgorithmFrameResult(
             targets=targets,
             annotated_image=annotated,
             diagnostics={
                 "vehicle_detections": len(car_detections),
                 "active_tracks": len(tracks),
+                "visible_tracks": visible_tracks,
                 "armor_detections": armor_count,
                 "dynamic_armor_batch": bool(
                     getattr(self.armor_detector, "supports_dynamic_batch", False)

@@ -3,7 +3,7 @@ import time
 import unittest
 
 from referee_transport import RadioRosTransport, normalize_transport_mode
-from vision_telemetry import build_vision_telemetry
+from vision_telemetry import build_vision_telemetry, classify_legacy_target_names
 
 
 class FakeString:
@@ -98,6 +98,7 @@ class RefereeTransportTests(unittest.TestCase):
             occlusion_names={'R1'},
             camera_ready=True,
             fps=18.5,
+            camera_fps=29.2,
             inference_ms=42.0,
             filter_type='sliding_window',
             source_time=100.0,
@@ -107,6 +108,18 @@ class RefereeTransportTests(unittest.TestCase):
         self.assertNotIn('B5', telemetry['robots'])
         self.assertEqual(telemetry['robots']['B1']['state'], 'measured')
         self.assertEqual(telemetry['robots']['R1']['state'], 'occlusion_hold')
+        self.assertEqual(telemetry['vision']['camera_fps'], 29.2)
+        self.assertEqual(telemetry['vision']['processing_fps'], 18.5)
+        self.assertEqual(telemetry['vision']['fps'], 18.5)
+
+    def test_legacy_fresh_measurement_is_not_labeled_as_occlusion_hold(self):
+        valid_names, occlusion_names = classify_legacy_target_names(
+            measured_names={'B1'},
+            hold_cache_names={'B1', 'R1'},
+        )
+
+        self.assertEqual(valid_names, {'B1', 'R1'})
+        self.assertEqual(occlusion_names, {'R1'})
 
 
 if __name__ == '__main__':

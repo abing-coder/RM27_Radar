@@ -47,10 +47,18 @@ class VehicleTrack:
     world_measurement: Optional[Point] = None
     display_measurement: Optional[Point] = None
     last_armor_box: Optional[Box] = None
+    last_detection_box: Optional[Box] = None
 
     @property
     def box(self) -> Box:
         return self.filter.box
+
+    @property
+    def measurement_box(self) -> Box:
+        """Use the current detector box when observed, without Kalman display lag."""
+        if self.observed and self.last_detection_box is not None:
+            return self.last_detection_box
+        return self.box
 
 
 class VehicleTracker:
@@ -58,13 +66,15 @@ class VehicleTracker:
 
     def __init__(
         self,
-        high_confidence: float = 0.25,
+        high_confidence: float = 0.30,
         low_confidence: float = 0.10,
         confirm_hits: int = 2,
         remove_seconds: float = 3.0,
     ):
         self.high_confidence = float(high_confidence)
         self.low_confidence = float(low_confidence)
+        if self.low_confidence > self.high_confidence:
+            raise ValueError("low_confidence cannot exceed high_confidence")
         self.confirm_hits = max(1, int(confirm_hits))
         self.remove_seconds = max(float(remove_seconds), 0.1)
         self.tracks: Dict[int, VehicleTrack] = {}
@@ -112,6 +122,7 @@ class VehicleTracker:
         )
 
     def _apply_match(self, track: VehicleTrack, detection: CarDetection, timestamp: float) -> None:
+        track.last_detection_box = detection.box
         track.filter.update(detection.box)
         track.last_seen_time = float(timestamp)
         track.last_update_time = float(timestamp)
@@ -136,6 +147,7 @@ class VehicleTracker:
             last_seen_time=float(timestamp),
             last_update_time=float(timestamp),
             confidence=float(detection.confidence),
+            last_detection_box=detection.box,
         )
 
     def update(self, detections: Iterable[CarDetection], timestamp: float) -> List[VehicleTrack]:
