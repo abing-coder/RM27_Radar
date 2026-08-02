@@ -1,10 +1,10 @@
 global:
   state: 'R'  # 己方颜色 R/B，由手动标定窗口的“对方阵营”选项自动更新
-  camera_mode: 'test'  # 'test':测试模式,'hik':海康相机,'video':USB相机（videocapture）
+  camera_mode: 'hik'  # 'test':测试模式,'hik':海康相机,'video':USB相机（videocapture）
   # 多车同时识别：true=本帧所有车 ROI 拼接批量装甲板识别；false=仅对置信度最高的一辆车走装甲板与滤波
   multi_car_recognition: true
   use_serial: false  # 兼容旧配置；实际通信方式由 referee.transport 决定
-  save_img: false  # 是否录制地图与相机识别视频（保留旧配置名）
+  save_img: true  # 是否录制地图与相机识别视频（保留旧配置名）
   map_size: [2800, 1500]  # 战场地图尺寸
 
   test:
@@ -13,14 +13,45 @@ global:
     start_frame: 0  # 起始帧号
     playback_speed: 0.5  # 播放速度（1.0=正常速度）
 
+# 算法总开关：legacy=2131aef 视觉识别链路；hkust_tracker=可选的新车辆跟踪链路
+algorithm:
+  mode: 'legacy'
+  vehicle_tracker:
+    high_confidence: 0.30  # 只有达到该阈值的检测才能新建车辆轨迹，抑制背景误检
+    low_confidence: 0.10  # 仅用于找回已经确认的遮挡车辆，不会据此新建车辆轨迹
+    confirm_hits: 2  # 连续2帧后显示车辆；单帧误检仍会被过滤，同时降低新车出现延迟
+    remove_seconds: 3.0  # 车辆框彻底丢失后保留轨迹的时间
+    draw_tentative: false  # 不显示尚未连续确认的候选框
+    draw_lost: false  # 不在相机画面显示已经丢失的预测框（地图预测不受影响）
+  armor_roi:
+    size: 320  # 每辆车归一化后的独立装甲板输入尺寸
+    margin_ratio: 0.08  # 车辆 ROI 外扩比例
+    top_k: 2  # 每辆车最多保留的装甲板候选数
+    fallback_canvas_size: 1280  # 静态 armor.engine 回退为 4x4 的 320 方格画布
+  identity:
+    decay: 0.85  # 历史类别证据逐帧衰减
+    min_confidence: 0.60
+    min_margin: 0.15  # 第一名相对第二名的最小概率优势
+    confirm_hits: 3
+    switch_hits: 5  # 已确认身份切换所需的连续帧数
+  lost_target:
+    predict_seconds: 0.8  # 短时丢失使用真实 dt 卡尔曼外推，之后才进入盲区点
+
 calibration:
   points_per_layer: 6  # 每个高度层的标定点数量，至少4；大于4时使用多点拟合
   run_after_save: true  # 手动标定保存后自动启动 main.py；直接运行 main.py 可跳过重新标定
 
 recording:
-  fps: 20.0  # 使用原始处理分辨率录像
-  codec: 'mp4v'  # 优先写入MP4；不可用时自动回退MJPG/AVI
-  max_catchup_seconds: 2.0  # 主循环卡顿时最多补写多少秒的重复帧
+  fps: 20.0  # 录像时间轴与目标帧率
+  codec: 'h264_nvenc'  # 优先使用RTX硬件H.264；不可用时自动回退libx264/mp4v/MJPG
+  camera_max_width: 2560  # 4024x3036输入按比例录成2560x1932，给20 FPS保留编码余量
+  map_max_width: 1920  # 2800x1500地图按比例录成1920x1028
+  queue_size: 4  # 约0.2秒短缓冲，吸收编码抖动；满队列才计为真正的录像丢帧
+  max_catchup_seconds: 1.0  # 主循环偶发停顿时允许补齐时间轴，避免成片时长被压缩
+  prefer_external: true  # 优先写入已挂载、可写的外接块设备
+  external_directory: 'SHARK-radar-recordings'  # 外接硬盘中的录像根目录
+  default_root: 'save_img'  # 未检测到外接硬盘时使用的项目内默认目录
+  selected_root: '/media/shark/Resources/SHARK-radar-recordings'  # 启动台中操作者确认的实际录像根目录；留空时仍按外接硬盘优先自动选择
 
 projection:
   # 定位投影点来源：
@@ -149,15 +180,17 @@ paths:
   models:
     car: 'models/car.engine'
     armor: 'models/armor.engine'
+    armor_batch: 'models/armor_batch.engine'  # 动态 batch 1..16；不存在时自动使用 4x4 静态拼图
 
 camera_params:
-  exposure_time: 10000.0  # 曝光时间
+  exposure_time: 11000.0  # 30ms，不限制满幅模式约29.26 FPS
   gain: 17.9  # 增益值
   # 多相机时填写目标相机序列号（与 MVS 枚举一致）；留空则默认使用枚举列表中的第一台（索引 0）
   device_serial: 'DA7873943'
 
 blind_zone:
   enabled: true  # 盲区预测开关
+  roles: [1, 2, 7]  # 仅这些对方角色允许进入盲区预报
   base_time: 3.0  # 基础预测时间
   offset_time: 1.7  # 时间偏移量(根据上一帧的信道占用数动态调整单点预测时间)
   points:

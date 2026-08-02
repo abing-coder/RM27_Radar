@@ -37,8 +37,18 @@ import numpy as np
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QPixmap, QImage, QTextCursor
 from PyQt5.QtWidgets import (
-    QApplication, QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QPushButton,
-    QRadioButton, QTextEdit, QVBoxLayout, QWidget,
+    QApplication, QButtonGroup, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
+    QMenu, QMessageBox, QPushButton, QRadioButton, QTextEdit, QVBoxLayout, QWidget,
+)
+
+from calibration_presets import (
+    DEFAULT_PRESET_PATH,
+    PRESET_ENVIRONMENT_VARIABLE,
+    CalibrationPresetError,
+    delete_preset,
+    get_preset,
+    list_presets,
+    save_preset,
 )
 
 import yaml
@@ -272,7 +282,12 @@ class MyUI(QWidget):
         super().__init__()
         self.capturing = True
         self.points_per_layer = max(4, int(config.get('calibration', {}).get('points_per_layer', 4)))
+        self.preset_path = DEFAULT_PRESET_PATH
+        self.dragging_point = None
         self.initUI()
+        requested_preset = os.environ.get(PRESET_ENVIRONMENT_VARIABLE, '').strip()
+        if requested_preset:
+            QTimer.singleShot(0, lambda: self.import_preset(requested_preset, confirm=False))
 
     def initUI(self):
         # 左上角部分
@@ -281,6 +296,8 @@ class MyUI(QWidget):
         self.left_top_label.setFixedSize(1350, 1000)
         self.left_top_label.setStyleSheet("border: 2px solid black;")
         self.left_top_label.mousePressEvent = self.left_top_clicked
+        self.left_top_label.mouseMoveEvent = self.left_top_dragged
+        self.left_top_label.mouseReleaseEvent = self.left_top_released
         self.image_points = [[None for _ in range(self.points_per_layer)] for _ in range(2)]
         self.map_points = [[None for _ in range(self.points_per_layer)] for _ in range(2)]
         self.image_counts = [0, 0]
@@ -291,6 +308,8 @@ class MyUI(QWidget):
         self.right_top_label.setFixedSize(550, 900)
         self.right_top_label.setStyleSheet("border: 2px solid black;")
         self.right_top_label.mousePressEvent = self.right_top_clicked
+        self.right_top_label.mouseMoveEvent = self.right_top_dragged
+        self.right_top_label.mouseReleaseEvent = self.right_top_released
 
         # 左下角部分
         self.left_bottom_text = QTextEdit(self)
@@ -305,9 +324,16 @@ class MyUI(QWidget):
         self.button2.setFixedSize(100, 30)
         self.button2.clicked.connect(self.button2_clicked)
 
-        self.button3 = QPushButton('加载坐标', self)
+        self.button3 = QPushButton('地图预制', self)
         self.button3.setFixedSize(100, 30)
-        self.button3.clicked.connect(self.button3_clicked)
+        self.preset_menu = QMenu(self.button3)
+        self.import_preset_action = self.preset_menu.addAction('导入地图预制方案')
+        self.save_preset_action = self.preset_menu.addAction('保存当前地图点为预制')
+        self.delete_preset_action = self.preset_menu.addAction('删除地图预制方案')
+        self.import_preset_action.triggered.connect(self.choose_and_import_preset)
+        self.save_preset_action.triggered.connect(self.save_current_preset)
+        self.delete_preset_action.triggered.connect(self.choose_and_delete_preset)
+        self.button3.setMenu(self.preset_menu)
 
         self.button4 = QPushButton('保存计算', self)
         self.button4.setFixedSize(100, 30)
@@ -476,61 +502,162 @@ class MyUI(QWidget):
                 cv2.putText(self.right_image, str(index), (px, py), cv2.FONT_HERSHEY_SIMPLEX, 1, color[height], 2)
         self.update_images()
 
+    def _point_storage(self, kind):
+        if kind == 'image':
+            return self.image_points, self.image_counts
+        return self.map_points, self.map_counts
+
+    def _record_point(self, kind, height, index, point):
+        points, counts = self._point_storage(kind)
+        previous_point = points[height][index]
+        points[height][index] = point
+        if previous_point is None:
+            counts[height] += 1
+        self.click_history.append((kind, height, index, previous_point))
+        return previous_point
+
+    def _nearest_point_index(self, kind, height, display_x, display_y, threshold=20):
+        points, _ = self._point_storage(kind)
+        scale_x = self.left_scale_x if kind == 'image' else self.right_scale_x
+        scale_y = self.left_scale_y if kind == 'image' else self.right_scale_y
+        candidates = []
+        for index, point in enumerate(points[height]):
+            if point is None:
+                continue
+            point_x = point[0] / scale_x
+            point_y = point[1] / scale_y
+            distance_squared = (point_x - display_x) ** 2 + (point_y - display_y) ** 2
+            candidates.append((distance_squared, index))
+        if not candidates:
+            return None
+        distance_squared, index = min(candidates)
+        return index if distance_squared <= threshold ** 2 else None
+
+    def _begin_point_drag(self, kind, event):
+        if self.capturing or event.button() != Qt.LeftButton:
+            return False
+        index = self._nearest_point_index(
+            kind,
+            self.height,
+            event.pos().x(),
+            event.pos().y(),
+        )
+        if index is None:
+            return False
+        points, _ = self._point_storage(kind)
+        self.dragging_point = (
+            kind,
+            self.height,
+            index,
+            tuple(points[self.height][index]),
+        )
+        return True
+
+    def _drag_point(self, kind, event):
+        if self.dragging_point is None or self.dragging_point[0] != kind:
+            return
+        if hasattr(event, 'buttons') and not (event.buttons() & Qt.LeftButton):
+            return
+        _, height, index, _ = self.dragging_point
+        scale_x = self.left_scale_x if kind == 'image' else self.right_scale_x
+        scale_y = self.left_scale_y if kind == 'image' else self.right_scale_y
+        label = self.left_top_label if kind == 'image' else self.right_top_label
+        display_x = min(max(0, event.pos().x()), label.width() - 1)
+        display_y = min(max(0, event.pos().y()), label.height() - 1)
+        point = (
+            int(display_x * scale_x),
+            int(display_y * scale_y),
+        )
+        points, _ = self._point_storage(kind)
+        points[height][index] = point
+        self.redraw_points()
+
+    def _finish_point_drag(self, kind, event):
+        if self.dragging_point is None or self.dragging_point[0] != kind:
+            return
+        drag = self.dragging_point
+        self._drag_point(kind, event)
+        self.dragging_point = None
+        _, height, index, original_point = drag
+        points, _ = self._point_storage(kind)
+        current_point = tuple(points[height][index])
+        if current_point == original_point:
+            return
+        self.click_history.append((kind, height, index, original_point))
+        point_name = '图像点' if kind == 'image' else '地图点'
+        self.append_text(
+            f'修改{point_name} {height}-{index}：'
+            f'({current_point[0]}, {current_point[1]})'
+        )
+
     def undo_last_point(self):
         if self.capturing:
             return
         if not self.click_history:
             self.append_text('没有可撤回的标定点')
             return
-        kind, height, index = self.click_history.pop()
-        if kind == 'image':
-            self.image_points[height][index] = None
-            self.image_counts[height] = max(0, self.image_counts[height] - 1)
-            self.append_text(f'撤回图像点 {height}-{index}')
+        kind, height, index, previous_point = self.click_history.pop()
+        points, counts = self._point_storage(kind)
+        if previous_point is None:
+            points[height][index] = None
+            counts[height] = max(0, counts[height] - 1)
         else:
-            self.map_points[height][index] = None
-            self.map_counts[height] = max(0, self.map_counts[height] - 1)
-            self.append_text(f'撤回地图点 {height}-{index}')
+            points[height][index] = previous_point
+        point_name = '图像点' if kind == 'image' else '地图点'
+        action_name = '撤回' if previous_point is None else '还原'
+        self.append_text(f'{action_name}{point_name} {height}-{index}')
         self.height = height
         self.redraw_points()
 
     def left_top_clicked(self, event):
         # 图像点击事件
         if not self.capturing:
+            if self._begin_point_drag('image', event):
+                return
             if self.image_counts[self.height] >= self.points_per_layer:
-                self.append_text(f'当前高度图像点已满：{self.points_per_layer}')
+                self.append_text('图像点已满；可拖动已有编号点进行修改')
                 return
             x = int(event.pos().x() * self.left_scale_x)
             y = int(event.pos().y() * self.left_scale_y)
-            index = self.image_counts[self.height]
-
-            self.image_points[self.height][index] = (x, y)
-            self.click_history.append(('image', self.height, index))
-
-            self.image_counts[self.height] += 1
+            index = self.image_points[self.height].index(None)
+            self._record_point('image', self.height, index, (x, y))
             self.redraw_points()
             self.append_text(f'图像点 {self.height}-{index}：({x}, {y})')
+
+    def left_top_dragged(self, event):
+        self._drag_point('image', event)
+
+    def left_top_released(self, event):
+        self._finish_point_drag('image', event)
 
     def right_top_clicked(self, event):
         # 地图点击事件
         if not self.capturing:
+            if self._begin_point_drag('map', event):
+                return
             if self.map_counts[self.height] >= self.points_per_layer:
-                self.append_text(f'当前高度地图点已满：{self.points_per_layer}')
+                self.append_text('地图点已满；可拖动已有编号点进行修改')
                 return
             x = int(event.pos().x() * self.right_scale_x)
             y = int(event.pos().y() * self.right_scale_y)
-            index = self.map_counts[self.height]
-            self.map_points[self.height][index] = (x, y)
-            self.click_history.append(('map', self.height, index))
-
-            self.map_counts[self.height] += 1
+            index = self.map_points[self.height].index(None)
+            self._record_point('map', self.height, index, (x, y))
             self.redraw_points()
             self.append_text(f'地图点 {self.height}-{index}：({x}, {y})')
 
+    def right_top_dragged(self, event):
+        self._drag_point('map', event)
+
+    def right_top_released(self, event):
+        self._finish_point_drag('map', event)
+
     def button1_clicked(self):
         # 按钮1点击事件
+        if not self.capturing:
+            return
         self.append_text('开始标定')
         self.capturing = False
+        self.button1.setEnabled(False)
         for button in self.opponent_group.buttons():
             button.setEnabled(False)
 
@@ -543,10 +670,191 @@ class MyUI(QWidget):
         print('切换高度')
 
     def button3_clicked(self):
-        # 按钮3点击事件
-        self.append_text('加载坐标')  # 该功能还未制作
+        self.choose_and_import_preset()
 
-        print('加载坐标')
+    def _matching_presets(self, require_current_point_count=True):
+        point_count = self.points_per_layer if require_current_point_count else None
+        return list_presets(
+            self.preset_path,
+            side=self.state,
+            points_per_layer=point_count,
+        )
+
+    def _choose_preset(self, title, require_current_point_count=True):
+        try:
+            presets = self._matching_presets(require_current_point_count)
+        except CalibrationPresetError as error:
+            QMessageBox.critical(self, '地图预制方案读取失败', str(error))
+            return None
+        if not presets:
+            own_name = '红方' if self.state == 'R' else '蓝方'
+            count_hint = (
+                f'、每层 {self.points_per_layer} 点'
+                if require_current_point_count else ''
+            )
+            QMessageBox.information(
+                self,
+                title,
+                f'暂无适用于己方{own_name}{count_hint}的地图预制方案。',
+            )
+            return None
+
+        labels = [
+            (
+                preset['name']
+                if require_current_point_count
+                else f"{preset['name']}（{preset['points_per_layer']} 点/层）"
+            )
+            for preset in presets
+        ]
+        selected_label, accepted = QInputDialog.getItem(
+            self,
+            title,
+            '选择方案：',
+            labels,
+            0,
+            False,
+        )
+        if not accepted:
+            return None
+        return presets[labels.index(selected_label)]
+
+    def choose_and_import_preset(self):
+        preset = self._choose_preset('导入地图预制方案')
+        if preset is not None:
+            self.import_preset(preset['name'])
+
+    def import_preset(self, name, confirm=True):
+        try:
+            preset = get_preset(name, self.state, self.preset_path)
+        except CalibrationPresetError as error:
+            QMessageBox.critical(self, '导入地图预制方案失败', str(error))
+            self.append_text(f'导入地图预制方案失败：{error}')
+            return False
+        if preset['points_per_layer'] != self.points_per_layer:
+            message = (
+                f"方案“{preset['name']}”为每层 {preset['points_per_layer']} 点，"
+                f'当前设置为每层 {self.points_per_layer} 点，不能导入。'
+            )
+            QMessageBox.warning(self, '导入地图预制方案失败', message)
+            self.append_text(message)
+            return False
+
+        has_current_map_points = any(self.map_counts)
+        if confirm and has_current_map_points:
+            choice = QMessageBox.question(
+                self,
+                '替换当前地图点',
+                f"导入“{preset['name']}”会替换当前已选地图点，是否继续？",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if choice != QMessageBox.Yes:
+                return False
+
+        self.map_points = [
+            [tuple(point) for point in layer]
+            for layer in preset['map_points']
+        ]
+        self.map_counts = [len(layer) for layer in self.map_points]
+        self.click_history = [
+            action for action in self.click_history if action[0] != 'map'
+        ]
+        for height in range(2):
+            for index in range(self.points_per_layer):
+                self.click_history.append(('map', height, index, None))
+        self.dragging_point = None
+        self.height = 0
+        if self.capturing:
+            self.button1_clicked()
+        self.redraw_points()
+        message = (
+            f"已导入地图预制方案“{preset['name']}”；"
+            '图像点仍需手动标定，地图点可拖动修改或按原方式撤回重选'
+        )
+        self.append_text(message)
+        print(message)
+        return True
+
+    def save_current_preset(self):
+        for height in range(2):
+            if self.map_counts[height] != self.points_per_layer:
+                QMessageBox.warning(
+                    self,
+                    '无法保存地图预制方案',
+                    (
+                        '请先完成两个高度层的全部地图点。\n'
+                        f'高度 {height}：地图点 '
+                        f'{self.map_counts[height]}/{self.points_per_layer}'
+                    ),
+                )
+                return
+
+        name, accepted = QInputDialog.getText(
+            self,
+            '保存地图预制方案',
+            '方案名称：',
+        )
+        if not accepted:
+            return
+        normalized_name = name.strip()
+        try:
+            existing_names = {
+                preset['name']
+                for preset in self._matching_presets(require_current_point_count=False)
+            }
+        except CalibrationPresetError as error:
+            QMessageBox.critical(self, '地图预制方案读取失败', str(error))
+            return
+
+        overwrite = normalized_name in existing_names
+        if overwrite:
+            choice = QMessageBox.question(
+                self,
+                '覆盖地图预制方案',
+                f'己方当前阵营已存在“{normalized_name}”，是否覆盖？',
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if choice != QMessageBox.Yes:
+                return
+        try:
+            preset = save_preset(
+                normalized_name,
+                self.state,
+                self.map_points,
+                path=self.preset_path,
+                overwrite=overwrite,
+            )
+        except (CalibrationPresetError, OSError) as error:
+            QMessageBox.critical(self, '保存地图预制方案失败', str(error))
+            return
+        message = f"已保存地图预制方案“{preset['name']}”"
+        self.append_text(message)
+        QMessageBox.information(self, '地图预制方案已保存', message)
+
+    def choose_and_delete_preset(self):
+        preset = self._choose_preset(
+            '删除地图预制方案',
+            require_current_point_count=False,
+        )
+        if preset is None:
+            return
+        choice = QMessageBox.question(
+            self,
+            '删除地图预制方案',
+            f"确定删除“{preset['name']}”吗？此操作无法撤回。",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if choice != QMessageBox.Yes:
+            return
+        try:
+            delete_preset(preset['name'], self.state, self.preset_path)
+        except (CalibrationPresetError, OSError) as error:
+            QMessageBox.critical(self, '删除地图预制方案失败', str(error))
+            return
+        self.append_text(f"已删除地图预制方案“{preset['name']}”")
 
     def button4_clicked(self):
         # 按钮4点击事件

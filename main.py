@@ -4,6 +4,7 @@
 # 门控卡尔曼滤波
 # config
 import atexit
+import json
 import os
 import re
 import signal
@@ -14,17 +15,21 @@ import struct
 import random
 import string
 from collections import deque
+from pathlib import Path
 import serial
+from camera_availability import wait_for_initial_camera_frame
 from information_ui import draw_information_ui
 import cv2
 import numpy as np
 from detect_function import YOLOv5Detector
+from frame_rate import RecentFrameRate
 from RM_serial_py.ser_api import build_send_packet, receive_packet, Radar_decision, \
     build_data_decision, build_data_radar_all, generate_random_password
 from runtime_status import initialize_runtime_status, update_runtime_status
 from referee_transport import RefereeTransport, normalize_transport_mode
-from vision_telemetry import build_vision_telemetry
-from video_recorder import MatchVideoRecorder
+from recording_storage import prepare_match_recording_directory
+from vision_telemetry import build_vision_telemetry, classify_legacy_target_names
+from video_recorder import AsyncMatchVideoRecorder
 from vehicle_color import VehicleColorMemory, analyze_armor_light_color
 import yaml
 
@@ -91,9 +96,13 @@ referee_mode = normalize_transport_mode(config.get('referee', {}).get('transport
 telemetry_rate_hz = min(max(float(config.get('referee', {}).get('telemetry_rate_hz', 20.0)), 1.0), 30.0)
 serial_requested = referee_mode == 'legacy_serial'
 referee_transport = None
+match_run_id = str(os.environ.get('SHARK_MATCH_RUN_ID', '') or '').strip()
+if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,87}', match_run_id):
+    match_run_id = f"vision_{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
 try:
     initialize_runtime_status(
         process_id=os.getpid(),
+        match_run_id=match_run_id,
         started_at=time.time(),
         heartbeat_at=time.time(),
         phase="starting",
@@ -111,6 +120,15 @@ except OSError as error:
 main_program_start_time = time.time()
 
 state = config['global']['state']  # R:红方/B:蓝方
+algorithm_mode = str(config.get('algorithm', {}).get('mode', 'legacy')).lower()
+if algorithm_mode not in ('hkust_tracker', 'legacy'):
+    print(f"未知算法模式 {algorithm_mode}，已回退到 legacy（2131aef 视觉链路）")
+    algorithm_mode = 'legacy'
+if algorithm_mode == 'hkust_tracker':
+    from tracking import TrackedRadarPipeline
+    from tracking.types import TargetState
+tracked_targets_lock = threading.Lock()
+tracked_targets = {}
 multi_car_recognition = bool(config.get('global', {}).get('multi_car_recognition', True))
 assert config['filter']['type'] in ['sliding_window', 'hybrid_gated_kalman', 'hybrid'], \
     "滤波器类型必须为sliding_window/hybrid_gated_kalman/hybrid"
@@ -141,31 +159,26 @@ report_runtime_status(
     serial_error=serial_error,
     referee_transport=referee_mode,
 )
-record_video = bool(config['global']['save_img'])
-RECORDING_ROOT = "save_img"
+record_video = bool(config.get('global', {}).get('save_img', False))
 recording_config = config.get('recording', {})
 recording_fps = float(recording_config.get('fps', 20.0))
-recording_codec = str(recording_config.get('codec', 'mp4v'))
-recording_max_catchup_seconds = float(recording_config.get('max_catchup_seconds', 2.0))
-
-
-def _max_existing_game_index(save_root=RECORDING_ROOT):
-    """返回 save_root 下已存在的 game{n} 目录中最大的 n，没有则为 0。"""
-    if not os.path.isdir(save_root):
-        return 0
-    best = 0
-    for name in os.listdir(save_root):
-        m = re.fullmatch(r"game(\d+)", name)
-        if m and os.path.isdir(os.path.join(save_root, name)):
-            best = max(best, int(m.group(1)))
-    return best
-
-
-def ensure_recording_directory(game_index, save_root=RECORDING_ROOT):
-    """Create and return the directory for one match recording."""
-    base = os.path.join(save_root, f"game{game_index}")
-    os.makedirs(base, exist_ok=True)
-    return base
+recording_codec = str(recording_config.get('codec', 'h264_nvenc'))
+recording_max_catchup_seconds = float(recording_config.get('max_catchup_seconds', 1.0))
+recording_queue_size = int(recording_config.get('queue_size', 4))
+recording_map_max_width = int(recording_config.get('map_max_width', 1920))
+recording_camera_max_width = int(recording_config.get('camera_max_width', 2560))
+recording_default_root = Path(recording_config.get('default_root', 'save_img'))
+if not recording_default_root.is_absolute():
+    recording_default_root = Path(__file__).resolve().parent / recording_default_root
+recording_selected_root_text = str(recording_config.get('selected_root', '') or '').strip()
+recording_selected_root = Path(recording_selected_root_text) if recording_selected_root_text else None
+if recording_selected_root is not None and not recording_selected_root.is_absolute():
+    recording_selected_root = Path(__file__).resolve().parent / recording_selected_root
+recording_prefer_external = bool(recording_config.get('prefer_external', True))
+recording_external_directory = str(
+    recording_config.get('external_directory', 'SHARK-radar-recordings')
+)
+report_runtime_status(recording_requested=record_video, recording=False)
 
 
 compare_cfg = config.get('filter_compare', {})
@@ -189,6 +202,19 @@ car_img_size = tuple(int(value) for value in inference_cfg.get('car_img_size', [
 armor_img_size = tuple(int(value) for value in inference_cfg.get('armor_img_size', [640, 640]))
 armor_canvas_size = tuple(int(value) for value in inference_cfg.get('armor_canvas_size', armor_img_size[::-1]))
 armor_conf_threshold = min(max(float(inference_cfg.get('armor_conf_threshold', 0.4)), 0.0), 1.0)
+vehicle_tracker_cfg = config.get('algorithm', {}).get('vehicle_tracker', {})
+vehicle_low_confidence = min(
+    max(float(vehicle_tracker_cfg.get('low_confidence', 0.10)), 0.0),
+    1.0,
+)
+vehicle_high_confidence = min(
+    max(float(vehicle_tracker_cfg.get('high_confidence', 0.30)), 0.0),
+    1.0,
+)
+if vehicle_low_confidence > vehicle_high_confidence:
+    raise ValueError(
+        'algorithm.vehicle_tracker.low_confidence 不能高于 high_confidence'
+    )
 if len(car_img_size) != 2 or len(armor_img_size) != 2 or len(armor_canvas_size) != 2:
     raise ValueError('inference 中的图像尺寸必须是由两个整数组成的 [高, 宽] 或 [宽, 高]')
 
@@ -275,18 +301,20 @@ temporary_death_box_lost_timeout = float(temporary_death_cfg.get('box_lost_timeo
 referee_send_cfg = config.get('referee_send', {})
 referee_send_correct_only = bool(referee_send_cfg.get('correct_only', True))
 referee_valid_names = set()
+referee_occlusion_names = set()
 referee_valid_names_lock = threading.Lock()
 
 
-def publish_referee_valid_names(names):
-    global referee_valid_names
+def publish_referee_target_states(valid_names, occlusion_names):
+    global referee_valid_names, referee_occlusion_names
     with referee_valid_names_lock:
-        referee_valid_names = set(names)
+        referee_valid_names = set(valid_names)
+        referee_occlusion_names = set(occlusion_names)
 
 
-def get_referee_valid_names():
+def get_referee_target_states():
     with referee_valid_names_lock:
-        return set(referee_valid_names)
+        return set(referee_valid_names), set(referee_occlusion_names)
 
 
 def _armor_number(armor_cls):
@@ -401,6 +429,16 @@ def project_image_point_to_map(point_x, point_y):
     return x_c, y_c
 
 
+def convert_projected_map_point(xy):
+    """Convert the internal projected point to display and referee coordinates."""
+    if state == 'R':
+        display_xy = (2800.0 - float(xy[1]), float(xy[0]))
+    else:
+        display_xy = (float(xy[1]), 1500.0 - float(xy[0]))
+    referee_xy = (display_xy[0], 1500.0 - display_xy[1])
+    return display_xy, referee_xy
+
+
 def add_position_measurement(name, x, y, car_box=None, temporary_dead=False):
     update_occlusion_hold(name, x, y, car_box, temporary_dead)
     if isinstance(filter, SlidingWindowFilter):
@@ -511,6 +549,30 @@ password_sent = False  # 开局密钥是否已发送
 last_key_modifiable = -1
 latest_vision_fps = 0.0
 latest_inference_ms = 0.0
+camera_frame_rate = RecentFrameRate(window_seconds=2.0)
+
+
+def set_camera_error(message):
+    """Publish a changed camera error without making camera hardware mandatory."""
+    global camera_error
+    normalized = None if message is None else str(message)
+    if globals().get('camera_error') == normalized:
+        return
+    camera_error = normalized
+    if normalized:
+        print(normalized)
+    report_runtime_status(camera_ready=False, camera_error=normalized)
+
+
+def publish_camera_frame(image):
+    """Publish one newly delivered frame and count it exactly once."""
+    global camera_image
+    if image is None:
+        return False
+    set_camera_error(None)
+    camera_image = image
+    camera_frame_rate.mark()
+    return True
 
 # 双倍易伤触发策略配置
 _dv_cfg = config['double_vulnerability']
@@ -845,13 +907,15 @@ def hik_camera_get():
     while 1:
         ret = MvCamera.MV_CC_EnumDevices(tlayerType, deviceList)
         if ret != 0:
-            print("enum devices fail! ret[0x%x]" % ret)
-            # sys.exit()
+            set_camera_error("海康相机枚举失败 ret[0x%x]，等待重试" % ret)
+            time.sleep(1.0)
+            continue
 
         if deviceList.nDeviceNum == 0:
-            print("find no device!")
-            # sys.exit()
+            set_camera_error("未发现海康相机，等待设备连接")
+            time.sleep(1.0)
         else:
+            set_camera_error(None)
             print("Find %d devices!" % deviceList.nDeviceNum)
             break
 
@@ -935,7 +999,7 @@ def hik_camera_get():
         if ret == 0:
             image = np.asarray(pData)
             # 处理海康相机的图像格式为OPENCV处理的格式
-            camera_image = image_control(data=image, stFrameInfo=stFrameInfo)
+            publish_camera_frame(image_control(data=image, stFrameInfo=stFrameInfo))
         else:
             print("no data[0x%x]" % ret)
 
@@ -944,24 +1008,31 @@ def video_capture_get():
     global camera_image
     cam = None
     try:
-        cam = cv2.VideoCapture(0)
-        if not cam.isOpened():
-            print("摄像头打开失败")
-            return
         while not stop_requested:
-            ret, img = cam.read()
-            if not ret:
-                print("摄像头读取失败，尝试重新连接...")
+            cam = cv2.VideoCapture(0)
+            if not cam.isOpened():
+                set_camera_error("未发现可用的 USB 相机，等待设备连接")
                 cam.release()
-                time.sleep(1)  # 等待1秒后重试
-                cam = cv2.VideoCapture(0)
-                if not cam.isOpened():
-                    print("重连失败，退出...")
+                cam = None
+                time.sleep(1.0)
+                continue
+
+            set_camera_error(None)
+            print("USB 相机已连接")
+            while not stop_requested:
+                ret, img = cam.read()
+                if not ret:
+                    set_camera_error("USB 相机读取失败，等待重新连接")
                     break
-            camera_image = img
-            time.sleep(0.016)  # 60fps
+                publish_camera_frame(img)
+                time.sleep(0.016)  # 60fps
+
+            cam.release()
+            cam = None
+            if not stop_requested:
+                time.sleep(1.0)
     except Exception as e:
-        print(f"摄像头捕获异常：{e}")
+        set_camera_error(f"USB 相机捕获异常：{e}")
     finally:
         if cam is not None and cam.isOpened():
             cam.release()
@@ -991,7 +1062,7 @@ def _test_video_capture_get_opencv(video_path, loop=True, start_frame=0, playbac
                     cap.set(cv2.CAP_PROP_POS_FRAMES, int(start_frame or 0))
                     continue
                 break
-            camera_image = img
+            publish_camera_frame(img)
             if delay > 0:
                 time.sleep(delay)
     finally:
@@ -1025,7 +1096,7 @@ def test_video_capture_get(video_path, loop=True, start_frame=0, playback_speed=
             for packet in container.demux(stream):
                 for frame in packet.decode():
                     img = frame.to_ndarray(format='bgr24')
-                    camera_image = img
+                    publish_camera_frame(img)
                     got_frame = True
                     if delay > 0:
                         time.sleep(delay)
@@ -1382,49 +1453,74 @@ def ser_send():
             need_send_decision = True
 
         try:
-            all_filter_data = apply_occlusion_hold(filter.get_all_data())
-            valid_send_names = get_referee_valid_names()
             if state == 'R':
                 opponent_prefix = 'B'
                 ally_prefix = 'R'
             else:
                 opponent_prefix = 'R'
                 ally_prefix = 'B'
-
-            def update_send_map_entry(robot_name, allow_guess=False):
-                if referee_send_correct_only and robot_name not in valid_send_names:
-                    send_map[robot_name] = (0, 0)
-                    return
-
-                # 仅敌方哨兵保留盲区预测，其他机器人无识别时统一置0
-                if allow_guess and guess_list.get(robot_name):
-                    send_map[robot_name] = send_point_guess(robot_name, guess_time_limit)
-                    return
-
-                if guess_list.get(robot_name):
-                    send_map[robot_name] = (0, 0)
-                    return
-
-                if all_filter_data.get(robot_name, False):
-                    if robot_name[0] == 'B':
-                        send_map[robot_name] = send_point_B(robot_name, all_filter_data)
-                    else:
-                        send_map[robot_name] = send_point_R(robot_name, all_filter_data)
-                else:
-                    send_map[robot_name] = (0, 0)
-
-            for role in ['1', '2', '3', '4', '5', '6', '7']:
-                enemy_name = f"{opponent_prefix}{role}"
-                ally_name = f"{ally_prefix}{role}"
-                update_send_map_entry(
-                    enemy_name,
-                    allow_guess=(
-                        blind_zone_enabled
-                        and role in blind_zone_roles
-                        and enemy_name in guess_table
+            if algorithm_mode == 'hkust_tracker':
+                with tracked_targets_lock:
+                    target_snapshot = dict(tracked_targets)
+                valid_send_names = {
+                    name for name, target_output in target_snapshot.items()
+                    if target_output.valid
+                }
+                occlusion_names = {
+                    name for name, target_output in target_snapshot.items()
+                    if target_output.state == TargetState.OCCLUSION_HOLD
+                }
+                for robot_name in send_map:
+                    target_output = target_snapshot.get(robot_name)
+                    if target_output is None or not target_output.valid:
+                        send_map[robot_name] = (0, 0)
+                        guess_list[robot_name] = False
+                        continue
+                    send_map[robot_name] = (
+                        int(target_output.position_cm[0]),
+                        int(target_output.position_cm[1]),
                     )
-                )
-                update_send_map_entry(ally_name, allow_guess=False)
+                    guess_list[robot_name] = (
+                        target_output.state == TargetState.BLIND_PREDICTION
+                    )
+            else:
+                all_filter_data = apply_occlusion_hold(filter.get_all_data())
+                valid_send_names, occlusion_names = get_referee_target_states()
+
+                def update_send_map_entry(robot_name, allow_guess=False):
+                    if referee_send_correct_only and robot_name not in valid_send_names:
+                        send_map[robot_name] = (0, 0)
+                        return
+
+                    # 仅敌方哨兵保留盲区预测，其他机器人无识别时统一置0
+                    if allow_guess and guess_list.get(robot_name):
+                        send_map[robot_name] = send_point_guess(robot_name, guess_time_limit)
+                        return
+
+                    if guess_list.get(robot_name):
+                        send_map[robot_name] = (0, 0)
+                        return
+
+                    if all_filter_data.get(robot_name, False):
+                        if robot_name[0] == 'B':
+                            send_map[robot_name] = send_point_B(robot_name, all_filter_data)
+                        else:
+                            send_map[robot_name] = send_point_R(robot_name, all_filter_data)
+                    else:
+                        send_map[robot_name] = (0, 0)
+
+                for role in ['1', '2', '3', '4', '5', '6', '7']:
+                    enemy_name = f"{opponent_prefix}{role}"
+                    ally_name = f"{ally_prefix}{role}"
+                    update_send_map_entry(
+                        enemy_name,
+                        allow_guess=(
+                            blind_zone_enabled
+                            and role in blind_zone_roles
+                            and enemy_name in guess_table
+                        )
+                    )
+                    update_send_map_entry(ally_name, allow_guess=False)
 
             if referee_mode == 'radio_ros':
                 if referee_transport is not None and referee_transport.snapshot().get('connected'):
@@ -1433,11 +1529,13 @@ def ser_send():
                         send_map=send_map,
                         valid_names=set(valid_send_names),
                         guess_list=guess_list,
-                        occlusion_names=set(occlusion_hold_cache.keys()),
+                        occlusion_names=occlusion_names,
                         camera_ready=globals().get('camera_image') is not None,
                         fps=latest_vision_fps,
+                        camera_fps=camera_frame_rate.snapshot(),
                         inference_ms=latest_inference_ms,
-                        filter_type=config['filter']['type'],
+                        filter_type=(algorithm_mode if algorithm_mode == 'hkust_tracker'
+                                     else config['filter']['type']),
                     )
                     referee_transport.publish_telemetry(telemetry)
             else:
@@ -1729,17 +1827,57 @@ if compare_enabled:
 # 加载模型，实例化机器人检测器和装甲板检测器 yolov5
 weights_path = config['paths']['models']['car']
 weights_path_next = config['paths']['models']['armor']
-detector = YOLOv5Detector(weights_path, img_size=car_img_size, data='yaml/car.yaml', conf_thres=0.1,
+detector = YOLOv5Detector(weights_path, img_size=car_img_size, data='yaml/car.yaml',
+                          conf_thres=vehicle_low_confidence,
                           iou_thres=0.5, max_det=14, ui=True)
-detector_next = YOLOv5Detector(weights_path_next, data='yaml/armor.yaml',
-                               conf_thres=armor_conf_threshold, iou_thres=0.2,
-                               img_size=armor_img_size,
-                               max_det=10,
-                               ui=True)
+detector_next = None
+armor_batch_active = False
+armor_batch_path = config.get('paths', {}).get('models', {}).get('armor_batch')
+if algorithm_mode == 'hkust_tracker' and armor_batch_path and os.path.isfile(armor_batch_path):
+    try:
+        detector_next = YOLOv5Detector(
+            armor_batch_path,
+            data='yaml/armor.yaml',
+            conf_thres=armor_conf_threshold,
+            iou_thres=0.2,
+            img_size=(320, 320),
+            max_det=8,
+            ui=False,
+        )
+        if not detector_next.supports_dynamic_batch:
+            raise RuntimeError('engine 没有动态 batch profile')
+        armor_batch_active = True
+        print(f"动态装甲板 batch 引擎已加载: {armor_batch_path} (1..16, 320x320)")
+    except Exception as error:
+        detector_next = None
+        print(f"动态装甲板 batch 引擎加载失败，使用静态 4x4 拼图: {error}")
+if detector_next is None:
+    detector_next = YOLOv5Detector(weights_path_next, data='yaml/armor.yaml',
+                                   conf_thres=armor_conf_threshold, iou_thres=0.2,
+                                   img_size=armor_img_size,
+                                   max_det=16 if algorithm_mode == 'hkust_tracker' else 10,
+                                   ui=algorithm_mode == 'legacy')
 print(f"推理尺寸: 车辆={car_img_size[1]}x{car_img_size[0]}, "
-      f"装甲板={armor_img_size[1]}x{armor_img_size[0]}")
+      f"装甲板={'320x320 dynamic batch' if armor_batch_active else f'{armor_img_size[1]}x{armor_img_size[0]} static tile'}")
+print(
+    f"车辆检测阈值: 新建={vehicle_high_confidence:.2f}, "
+    f"遮挡找回={vehicle_low_confidence:.2f}"
+)
 print(f"装甲板检测置信度阈值: {armor_conf_threshold:.2f}")
-print(f"多车同时识别: {'开启' if multi_car_recognition else '关闭（仅处理置信度最高的单车 ROI）'}")
+print(f"算法模式: {algorithm_mode}")
+if algorithm_mode == 'legacy':
+    print(f"多车同时识别: {'开启' if multi_car_recognition else '关闭（仅处理置信度最高的单车 ROI）'}")
+
+tracked_pipeline = None
+if algorithm_mode == 'hkust_tracker':
+    tracked_pipeline = TrackedRadarPipeline(
+        config=config,
+        car_detector=detector,
+        armor_detector=detector_next,
+        project_point=lambda point: project_image_point_to_map(point[0], point[1]),
+        convert_map_point=convert_projected_map_point,
+        side=state,
+    )
 report_runtime_status(phase="models_ready")
 
 # 仅 legacy_serial 自己读取裁判串口；radio_ros 的裁判状态由回调更新。
@@ -1762,13 +1900,11 @@ cap = None
 
 
 def run_camera_worker(target, *args):
-    global camera_error
     try:
         target(*args)
     except (Exception, SystemExit) as error:
-        camera_error = str(error) or error.__class__.__name__
-        print(f"图像输入启动失败: {camera_error}")
-        report_runtime_status(camera_ready=False, camera_error=camera_error)
+        detail = str(error) or error.__class__.__name__
+        set_camera_error(f"图像输入启动失败: {detail}")
 
 if camera_mode == 'test':
     # 优先使用视频测试配置，其次回落到静态图片
@@ -1800,45 +1936,240 @@ elif camera_mode == 'video':
     thread_camera = threading.Thread(target=run_camera_worker, args=(video_capture_get,), daemon=True)
     thread_camera.start()
 
-while camera_image is None and not stop_requested:
-    if camera_error is not None:
-        report_runtime_status(phase="camera_error", camera_ready=False, camera_error=camera_error)
-        sys.exit(1)
-    print("等待图像。。。")
-    time.sleep(0.5)
+initial_camera_frame = wait_for_initial_camera_frame(
+    get_frame=lambda: camera_image,
+    get_error=lambda: camera_error,
+    should_stop=lambda: stop_requested,
+    report_status=report_runtime_status,
+)
 
-if camera_image is None:
-    report_runtime_status(phase="stopped", stopped_at=time.time())
+if initial_camera_frame is None:
+    report_runtime_status(
+        phase="stopped",
+        stopped_at=time.time(),
+        camera_ready=False,
+        recording=False,
+    )
     sys.exit(0)
 
 # 获取相机图像的画幅，限制点不超限
-img0 = camera_image.copy()
+img0 = initial_camera_frame.copy()
 img_y = img0.shape[0]
 img_x = img0.shape[1]
 print(img0.shape)
-report_runtime_status(phase="running", camera_ready=True, camera_error=None, heartbeat_at=time.time())
+report_runtime_status(
+    phase="running",
+    camera_ready=True,
+    camera_error=None,
+    camera_fps=camera_frame_rate.snapshot(),
+    heartbeat_at=time.time(),
+    recording_suspended_reason=None,
+)
 
-# 每次新启动主程序分配 save_img/game{N}，输出地图与相机识别视频。
-recording_game_index = _max_existing_game_index() + 1
+# 勾选录像后才检测存储。检测只读取已挂载块设备信息，不枚举 USB/视觉设备。
 video_recorder = None
 recording_paths_announced = False
+recording_error_announced = False
+recording_storage = None
+recording_directory = None
+video_recorder_closed = False
 if record_video:
-    recording_directory = ensure_recording_directory(recording_game_index)
-    video_recorder = MatchVideoRecorder(
-        recording_directory,
-        fps=recording_fps,
-        codec=recording_codec,
-        max_catchup_seconds=recording_max_catchup_seconds,
-    )
-    print(f"比赛录像目录: {recording_directory}，帧率={recording_fps:g} FPS")
+    try:
+        recording_directory, recording_storage = prepare_match_recording_directory(
+            recording_default_root,
+            prefer_external=recording_prefer_external,
+            external_directory=recording_external_directory,
+            selected_root=recording_selected_root,
+            session_name=f"{match_run_id}_vision",
+        )
+        video_recorder = AsyncMatchVideoRecorder(
+            recording_directory,
+            fps=recording_fps,
+            codec=recording_codec,
+            max_catchup_seconds=recording_max_catchup_seconds,
+            queue_size=recording_queue_size,
+            map_max_width=recording_map_max_width,
+            camera_max_width=recording_camera_max_width,
+        )
+        video_recorder.prepare(map, img0)
+        if recording_storage.is_external:
+            print(
+                f"检测到外接硬盘 {recording_storage.mount_point} "
+                f"({recording_storage.source})，录像优先写入外接硬盘"
+            )
+            storage_kind = "external"
+        else:
+            selected_root_used = (
+                recording_selected_root is not None
+                and recording_storage.root == recording_selected_root.resolve()
+            )
+            if selected_root_used:
+                print(f"录像写入操作者选择的目录: {recording_storage.root}")
+            elif recording_prefer_external:
+                print("未检测到已挂载且可写的外接硬盘，录像写入默认目录")
+            else:
+                print("配置已关闭外接硬盘优先，录像写入默认目录")
+            storage_kind = "default"
+        print(
+            f"比赛录像目录: {recording_directory}，目标={recording_fps:g} FPS，"
+            f"编码器={recording_codec}，后台队列={recording_queue_size}"
+        )
+        recording_manifest = {
+            "schema": "shark.radar.vision_recording.v1",
+            "match_run_id": match_run_id,
+            "component_session_id": recording_directory.name,
+            "started_at": time.time(),
+            "recording_directory": str(recording_directory),
+            "storage": storage_kind,
+            "storage_root": str(recording_storage.root),
+            "storage_mount_point": (
+                str(recording_storage.mount_point)
+                if recording_storage.mount_point is not None
+                else None
+            ),
+            "requested_codec": recording_codec,
+            "requested_fps": recording_fps,
+        }
+        manifest_path = recording_directory / "recording_manifest.json"
+        temporary_manifest_path = recording_directory / ".recording_manifest.json.tmp"
+        with temporary_manifest_path.open("w", encoding="utf-8") as manifest_file:
+            json.dump(recording_manifest, manifest_file, ensure_ascii=False, indent=2)
+            manifest_file.write("\n")
+            manifest_file.flush()
+            os.fsync(manifest_file.fileno())
+        os.replace(temporary_manifest_path, manifest_path)
+        report_runtime_status(
+            recording_requested=True,
+            recording=False,
+            match_run_id=match_run_id,
+            component_session_id=recording_directory.name,
+            recording_storage=storage_kind,
+            recording_directory=str(recording_directory),
+        )
+    except Exception as error:
+        print(f"比赛录像初始化失败，主程序继续运行: {error}")
+        record_video = False
+        report_runtime_status(recording=False, recording_error=str(error))
 
 
 def close_video_recorder():
+    global video_recorder_closed
+    if video_recorder_closed:
+        return
+    video_recorder_closed = True
     if video_recorder is not None:
-        video_recorder.release()
+        finalized = video_recorder.release(timeout=15.0)
+        status = video_recorder.snapshot()
+        if not finalized:
+            print("录像后台线程 15 秒内未结束；主程序继续退出")
+        print(
+            f"录像已停止：处理画面 {status['input_frames']} 帧，"
+            f"按 {recording_fps:g} FPS 采样 {status['submitted_frames']} 帧，"
+            f"视频写入 {status['frames_written']} 帧，"
+            f"编码队列拥塞丢弃 {status['dropped_frames']} 帧，"
+            f"平均双路写入 {status['average_write_ms']:.1f} ms/组"
+        )
 
 
 atexit.register(close_video_recorder)
+
+
+def queue_recording_frame(map_frame, camera_frame):
+    """Submit one frame pair without performing codec or disk I/O here."""
+    global recording_paths_announced, recording_error_announced, record_video
+    if not record_video or video_recorder is None:
+        return
+
+    accepted = video_recorder.submit(map_frame, camera_frame)
+    status = video_recorder.snapshot()
+    if status["error"]:
+        if not recording_error_announced:
+            print(f"比赛录像后台写入失败，主程序继续运行: {status['error']}")
+            recording_error_announced = True
+        record_video = False
+        report_runtime_status(recording=False, recording_error=status["error"])
+        return
+    if not accepted:
+        return
+    if not recording_paths_announced and status["map_path"] and status["camera_path"]:
+        print(f"地图录像: {status['map_path']}")
+        print(f"相机录像: {status['camera_path']}")
+        print(
+            f"录像分辨率: 地图={status['map_size'][0]}x{status['map_size'][1]}，"
+            f"相机={status['camera_size'][0]}x{status['camera_size'][1]}"
+        )
+        print(
+            f"录像实际编码器: {status['selected_codec']} "
+            f"({status['selected_backend']})"
+        )
+        report_runtime_status(
+            recording=True,
+            recording_fps=recording_fps,
+            recording_codec=status["selected_codec"],
+            map_video=str(status["map_path"]),
+            camera_video=str(status["camera_path"]),
+            map_video_size=list(status["map_size"]),
+            camera_video_size=list(status["camera_size"]),
+        )
+        recording_paths_announced = True
+
+
+def present_tracked_frame(map_frame, camera_frame, information_frame, started_at, diagnostics):
+    """Present and record one frame from the track-centric pipeline."""
+    global latest_vision_fps, latest_inference_ms, last_runtime_status_update
+    global stop_requested
+
+    finished_at = time.time()
+    elapsed = finished_at - started_at
+    latest_vision_fps = 1 / elapsed if elapsed > 0 else 0.0
+    latest_inference_ms = max(elapsed, 0.0) * 1000.0
+    if finished_at - last_runtime_status_update >= 1.0:
+        measured_camera_fps = camera_frame_rate.snapshot()
+        camera_fps_text = "--" if measured_camera_fps is None else f"{measured_camera_fps:.1f}"
+        print(
+            f"camera_fps: {camera_fps_text} | processing_fps: {latest_vision_fps:.1f} "
+            f"| tracks={diagnostics.get('active_tracks', 0)} "
+            f"armor={diagnostics.get('armor_detections', 0)}"
+        )
+        transport_status = referee_transport.snapshot() if referee_transport is not None else {
+            'mode': referee_mode, 'connected': ser1 is not None
+        }
+        report_runtime_status(
+            heartbeat_at=finished_at,
+            fps=round(latest_vision_fps, 1),
+            processing_fps=round(latest_vision_fps, 1),
+            camera_fps=(
+                None
+                if measured_camera_fps is None
+                else round(measured_camera_fps, 1)
+            ),
+            inference_ms=round(latest_inference_ms, 1),
+            algorithm_mode=algorithm_mode,
+            active_tracks=int(diagnostics.get('active_tracks', 0)),
+            armor_batch=bool(diagnostics.get('dynamic_armor_batch', False)),
+            referee_transport=referee_mode,
+            referee_communication=transport_status,
+            radio_ros_connected=bool(transport_status.get('radio_online', False)),
+        )
+        last_runtime_status_update = finished_at
+
+    _ = draw_information_ui(vulnerability, state, information_frame)
+    cv2.putText(information_frame, "algorithm: hkust_tracker", (10, 330),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 255), 2)
+    cv2.putText(information_frame, "vulnerability_chances: " + str(double_vulnerability_chance),
+                (10, 370), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+    cv2.putText(information_frame, "vulnerability_Triggering: " + str(opponent_double_vulnerability),
+                (10, 410), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+    cv2.imshow('information_ui', information_frame)
+    cv2.imshow('map_main', cv2.resize(map_frame, tuple(config['ui']['map_display_size'])))
+    cv2.imshow('img', cv2.resize(camera_frame, tuple(config['ui']['img_display_size'])))
+
+    queue_recording_frame(map_frame, camera_frame)
+
+    key = cv2.waitKey(1) & 0xFF
+    if key in (27, ord('q')):
+        stop_requested = True
+
 
 last_runtime_status_update = 0.0
 while not stop_requested:
@@ -1848,6 +2179,48 @@ while not stop_requested:
     map = map_backup.copy()
     img0 = camera_image.copy()
     ts = time.time()
+    if tracked_pipeline is not None:
+        tracked_pipeline.set_blind_progress(guess_value_now)
+        tracked_result = tracked_pipeline.process(img0, ts)
+        img0 = tracked_result.annotated_image
+        with tracked_targets_lock:
+            tracked_targets = dict(tracked_result.targets)
+        valid_names = {
+            name for name, target_output in tracked_result.targets.items()
+            if target_output.valid
+        }
+        tracked_occlusion_names = {
+            name for name, target_output in tracked_result.targets.items()
+            if target_output.state == TargetState.OCCLUSION_HOLD
+        }
+        publish_referee_target_states(valid_names, tracked_occlusion_names)
+        for name, target_output in tracked_result.targets.items():
+            if not target_output.valid or target_output.display_xy is None:
+                continue
+            color_m = (0, 0, 255) if name.startswith('R') else (255, 0, 0)
+            point = (int(target_output.display_xy[0]), int(target_output.display_xy[1]))
+            thickness = -1 if name[0] != state else 3
+            if target_output.state == TargetState.BLIND_PREDICTION:
+                color_m = (0, 215, 255)
+            elif target_output.state == TargetState.OCCLUSION_HOLD:
+                color_m = (255, 255, 0)
+            cv2.circle(map, point, 15, color_m, thickness)
+            cv2.putText(map, name, (point[0] - 5, point[1] + 5),
+                        cv2.FONT_HERSHEY_SIMPLEX, 2.5, (255, 255, 255), 5)
+            position = target_output.position_cm
+            cv2.putText(
+                map,
+                f"({int(position[0])},{int(position[1])}) {target_output.state.value}",
+                (point[0] - 100, point[1] + 60),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                1.2,
+                (255, 255, 255),
+                3,
+            )
+        present_tracked_frame(
+            map, img0, information_ui_show, ts, tracked_result.diagnostics
+        )
+        continue
     # 第一层神经网络识别
     result0 = detector.predict(img0)
     roi_list = []
@@ -2052,6 +2425,7 @@ while not stop_requested:
 
     confirmed_roi_indices = {candidate['roi_idx'] for candidate in confirmed_armor_candidates}
     recognized_names = set()
+    measured_names = set()
     if confirmed_armor_candidates:
         winners = set()
         duplicate_groups = {}
@@ -2125,6 +2499,7 @@ while not stop_requested:
                 Y_M = y_c
                 # Z_M = 400
             recognized_names.add(best_cls)
+            measured_names.add(best_cls)
             add_position_measurement(best_cls, X_M, Y_M, (left, top, car_w, car_h))
 
     for roi_idx, car_box in enumerate(roi_pos):
@@ -2157,10 +2532,12 @@ while not stop_requested:
         return map_xy, (ser_x, ser_y)
 
     all_filter_data = apply_occlusion_hold(filter.get_all_data())
-    valid_position_names = set(recognized_names)
-    if occlusion_hold_enabled:
-        valid_position_names.update(occlusion_hold_cache.keys())
-    publish_referee_valid_names(valid_position_names)
+    hold_cache_names = set(occlusion_hold_cache) if occlusion_hold_enabled else set()
+    valid_position_names, current_occlusion_names = classify_legacy_target_names(
+        measured_names,
+        hold_cache_names,
+    )
+    publish_referee_target_states(valid_position_names, current_occlusion_names)
     compare_filter_data = compare_filter.get_all_data() if compare_filter is not None else {}
     # print(all_filter_data_name)
     if all_filter_data != {}:
@@ -2210,13 +2587,24 @@ while not stop_requested:
     latest_vision_fps = 1 / t_p if t_p > 0 else 0.0
     latest_inference_ms = max(t_p, 0.0) * 1000.0
     if te - last_runtime_status_update >= 1.0:
-        print("fps:", latest_vision_fps)
+        measured_camera_fps = camera_frame_rate.snapshot()
+        camera_fps_text = "--" if measured_camera_fps is None else f"{measured_camera_fps:.1f}"
+        print(
+            f"camera_fps: {camera_fps_text} | "
+            f"processing_fps: {latest_vision_fps:.1f}"
+        )
         transport_status = referee_transport.snapshot() if referee_transport is not None else {
             'mode': referee_mode, 'connected': ser1 is not None
         }
         report_runtime_status(
             heartbeat_at=te,
             fps=round(latest_vision_fps, 1),
+            processing_fps=round(latest_vision_fps, 1),
+            camera_fps=(
+                None
+                if measured_camera_fps is None
+                else round(measured_camera_fps, 1)
+            ),
             inference_ms=round(latest_inference_ms, 1),
             referee_transport=referee_mode,
             referee_communication=transport_status,
@@ -2243,31 +2631,8 @@ while not stop_requested:
         cv2.imshow('map_compare', map_compare_show)
     img_show = cv2.resize(img0, tuple(config['ui']['img_display_size']))
     cv2.imshow('img', img_show)
-    if record_video and video_recorder is not None:
-        try:
-            # 录像使用完整处理画面，屏幕显示缩放不影响录像分辨率。
-            video_recorder.write(map, img0)
-            if not recording_paths_announced and video_recorder.is_open:
-                print(f"地图录像: {video_recorder.map_path}")
-                print(f"相机录像: {video_recorder.camera_path}")
-                print(
-                    f"录像分辨率: 地图={video_recorder.map_size[0]}x{video_recorder.map_size[1]}，"
-                    f"相机={video_recorder.camera_size[0]}x{video_recorder.camera_size[1]}"
-                )
-                report_runtime_status(
-                    recording=True,
-                    recording_fps=recording_fps,
-                    map_video=str(video_recorder.map_path),
-                    camera_video=str(video_recorder.camera_path),
-                    map_video_size=list(video_recorder.map_size),
-                    camera_video_size=list(video_recorder.camera_size),
-                )
-                recording_paths_announced = True
-        except Exception as error:
-            print(f"比赛录像启动失败，主程序继续运行: {error}")
-            video_recorder.release()
-            record_video = False
-            report_runtime_status(recording=False, recording_error=str(error))
+    # 提交完整处理画面；后台按 recording 最大宽度等比缩放，屏幕窗口尺寸不参与录像。
+    queue_recording_frame(map, img0)
     key = cv2.waitKey(1) & 0xFF
     if key in (27, ord('q')):
         stop_requested = True
