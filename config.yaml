@@ -1,6 +1,6 @@
 global:
-  state: 'B'  # 己方颜色 R/B，由手动标定窗口的“对方阵营”选项自动更新
-  camera_mode: 'test'  # 'test':测试模式,'hik':海康相机,'video':USB相机（videocapture）
+  state: 'R'  # 己方颜色 R/B，由手动标定窗口的“对方阵营”选项自动更新
+  camera_mode: 'hik'  # 'test':测试模式,'hik':海康相机,'video':USB相机（videocapture）
   # 多车同时识别：true=本帧所有车 ROI 拼接批量装甲板识别；false=仅对置信度最高的一辆车走装甲板与滤波
   multi_car_recognition: true
   use_serial: false  # 兼容旧配置；实际通信方式由 referee.transport 决定
@@ -183,7 +183,7 @@ paths:
     armor_batch: 'models/armor_batch.engine'  # 动态 batch 1..16；不存在时自动使用 4x4 静态拼图
 
 camera_params:
-  exposure_time: 10000.0  # 30ms，不限制满幅模式约29.26 FPS
+  exposure_time: 11000.0  # 30ms，不限制满幅模式约29.26 FPS
   gain: 17.9  # 增益值
   # 多相机时填写目标相机序列号（与 MVS 枚举一致）；留空则默认使用枚举列表中的第一台（索引 0）
   device_serial: 'DA7873943'

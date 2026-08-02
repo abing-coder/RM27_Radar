@@ -9,6 +9,7 @@ from pathlib import Path
 DEFAULT_MOUNT_ROOTS = (Path("/media"), Path("/run/media"), Path("/mnt"))
 _MOUNT_ESCAPE = re.compile(r"\\([0-7]{3})")
 _USB_BUS_NAME = re.compile(r"usb\d+")
+_SESSION_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$")
 
 
 @dataclass(frozen=True)
@@ -199,8 +200,14 @@ def select_recording_storage(
                 mount_point=mount.mount_point,
                 source=mount.source,
             )
-        root.mkdir(parents=True, exist_ok=True)
-        return RecordingStorage(root=root, is_external=False)
+        # A launcher-selected path may point below a drive that has since been
+        # unplugged. Never recreate that /media or /run/media path on the
+        # internal filesystem and falsely report it as the selected disk.
+        mount_roots = discovery_options.get("mount_roots", DEFAULT_MOUNT_ROOTS)
+        resolved_mount_roots = tuple(Path(item).resolve() for item in mount_roots)
+        if not _path_is_within(root, resolved_mount_roots):
+            root.mkdir(parents=True, exist_ok=True)
+            return RecordingStorage(root=root, is_external=False)
 
     if prefer_external:
         for mount in discover_external_mounts(**discovery_options):
@@ -235,11 +242,30 @@ def allocate_match_directory(storage_root, prefix="game"):
     raise RuntimeError(f"录像目录数量过多，无法在 {root} 下分配新目录")
 
 
+def allocate_named_match_directory(storage_root, session_name):
+    """Atomically allocate a stable cross-component session directory."""
+    name = str(session_name).strip()
+    if not _SESSION_NAME.fullmatch(name):
+        raise ValueError(f"无效的比赛录像 session_name: {session_name!r}")
+    root = Path(storage_root)
+    root.mkdir(parents=True, exist_ok=True)
+    for index in range(1_000_000):
+        suffix = "" if index == 0 else f"_{index:02d}"
+        candidate = root / f"{name}{suffix}"
+        try:
+            candidate.mkdir()
+            return candidate
+        except FileExistsError:
+            continue
+    raise RuntimeError(f"同名录像目录数量过多，无法在 {root} 下分配 {name}")
+
+
 def prepare_match_recording_directory(
     default_root,
     prefer_external=True,
     external_directory="SHARK-radar-recordings",
     selected_root=None,
+    session_name=None,
     **discovery_options,
 ):
     """
@@ -256,9 +282,19 @@ def prepare_match_recording_directory(
         **discovery_options,
     )
     try:
-        return allocate_match_directory(storage.root), storage
+        directory = (
+            allocate_named_match_directory(storage.root, session_name)
+            if session_name
+            else allocate_match_directory(storage.root)
+        )
+        return directory, storage
     except OSError:
         if not storage.is_external:
             raise
     fallback = select_recording_storage(default_root, prefer_external=False)
-    return allocate_match_directory(fallback.root), fallback
+    directory = (
+        allocate_named_match_directory(fallback.root, session_name)
+        if session_name
+        else allocate_match_directory(fallback.root)
+    )
+    return directory, fallback

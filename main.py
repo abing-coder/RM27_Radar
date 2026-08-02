@@ -4,6 +4,7 @@
 # 门控卡尔曼滤波
 # config
 import atexit
+import json
 import os
 import re
 import signal
@@ -95,9 +96,13 @@ referee_mode = normalize_transport_mode(config.get('referee', {}).get('transport
 telemetry_rate_hz = min(max(float(config.get('referee', {}).get('telemetry_rate_hz', 20.0)), 1.0), 30.0)
 serial_requested = referee_mode == 'legacy_serial'
 referee_transport = None
+match_run_id = str(os.environ.get('SHARK_MATCH_RUN_ID', '') or '').strip()
+if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,87}', match_run_id):
+    match_run_id = f"vision_{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
 try:
     initialize_runtime_status(
         process_id=os.getpid(),
+        match_run_id=match_run_id,
         started_at=time.time(),
         heartbeat_at=time.time(),
         phase="starting",
@@ -1975,6 +1980,7 @@ if record_video:
             prefer_external=recording_prefer_external,
             external_directory=recording_external_directory,
             selected_root=recording_selected_root,
+            session_name=f"{match_run_id}_vision",
         )
         video_recorder = AsyncMatchVideoRecorder(
             recording_directory,
@@ -1993,7 +1999,11 @@ if record_video:
             )
             storage_kind = "external"
         else:
-            if recording_selected_root is not None:
+            selected_root_used = (
+                recording_selected_root is not None
+                and recording_storage.root == recording_selected_root.resolve()
+            )
+            if selected_root_used:
                 print(f"录像写入操作者选择的目录: {recording_storage.root}")
             elif recording_prefer_external:
                 print("未检测到已挂载且可写的外接硬盘，录像写入默认目录")
@@ -2004,9 +2014,35 @@ if record_video:
             f"比赛录像目录: {recording_directory}，目标={recording_fps:g} FPS，"
             f"编码器={recording_codec}，后台队列={recording_queue_size}"
         )
+        recording_manifest = {
+            "schema": "shark.radar.vision_recording.v1",
+            "match_run_id": match_run_id,
+            "component_session_id": recording_directory.name,
+            "started_at": time.time(),
+            "recording_directory": str(recording_directory),
+            "storage": storage_kind,
+            "storage_root": str(recording_storage.root),
+            "storage_mount_point": (
+                str(recording_storage.mount_point)
+                if recording_storage.mount_point is not None
+                else None
+            ),
+            "requested_codec": recording_codec,
+            "requested_fps": recording_fps,
+        }
+        manifest_path = recording_directory / "recording_manifest.json"
+        temporary_manifest_path = recording_directory / ".recording_manifest.json.tmp"
+        with temporary_manifest_path.open("w", encoding="utf-8") as manifest_file:
+            json.dump(recording_manifest, manifest_file, ensure_ascii=False, indent=2)
+            manifest_file.write("\n")
+            manifest_file.flush()
+            os.fsync(manifest_file.fileno())
+        os.replace(temporary_manifest_path, manifest_path)
         report_runtime_status(
             recording_requested=True,
             recording=False,
+            match_run_id=match_run_id,
+            component_session_id=recording_directory.name,
             recording_storage=storage_kind,
             recording_directory=str(recording_directory),
         )

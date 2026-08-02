@@ -374,7 +374,7 @@ class MatchLauncher(QMainWindow):
 
         self.recording_path = QLineEdit()
         self.recording_path.setPlaceholderText("请选择录像存储目录")
-        self.recording_path.setToolTip("每场录像会保存到此目录下自动创建的 gameN 子目录")
+        self.recording_path.setToolTip("每场录像会保存到此目录下带统一 match_run_id 的子目录")
         self.browse_recording_button = QPushButton("选择…")
         self.browse_recording_button.setIcon(
             self.style().standardIcon(QStyle.SP_DirOpenIcon)
@@ -749,13 +749,13 @@ class MatchLauncher(QMainWindow):
         if storage.is_external:
             self.recording_path.setToolTip(
                 f"已检测到外接硬盘 {storage.mount_point}；"
-                "每场录像会保存到此目录下自动创建的 gameN 子目录"
+                "每场录像会保存到此目录下带统一 match_run_id 的子目录"
             )
             self._append_log(f"录像目录已初始化为外接硬盘: {storage.root}")
         else:
             self.recording_path.setToolTip(
                 "未检测到可写外接硬盘，当前为默认目录；"
-                "每场录像会保存到此目录下自动创建的 gameN 子目录"
+                "每场录像会保存到此目录下带统一 match_run_id 的子目录"
             )
             self._append_log(f"未检测到可写外接硬盘，录像目录使用默认路径: {storage.root}")
 
@@ -779,7 +779,7 @@ class MatchLauncher(QMainWindow):
         if directory:
             self.recording_path.setText(str(Path(directory).resolve()))
             self.recording_path.setToolTip(
-                "操作者选择的录像目录；每场录像会保存到其下自动创建的 gameN 子目录"
+                "操作者选择的录像目录；每场录像会保存到其下带统一 match_run_id 的子目录"
             )
 
     def _save_configuration(self, show_message=False):

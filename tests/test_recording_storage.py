@@ -5,6 +5,7 @@ from unittest import mock
 
 from recording_storage import (
     allocate_match_directory,
+    allocate_named_match_directory,
     discover_external_mounts,
     prepare_match_recording_directory,
     select_recording_storage,
@@ -123,6 +124,15 @@ class RecordingStorageTest(unittest.TestCase):
         self.assertFalse(storage.is_external)
         self.assertEqual(directory, default_root / "game1")
 
+    def test_named_session_does_not_depend_on_missing_component_counters(self):
+        root = self.root / "recordings"
+
+        first = allocate_named_match_directory(root, "match_20260731_120000_vision")
+        second = allocate_named_match_directory(root, "match_20260731_120000_vision")
+
+        self.assertEqual(first.name, "match_20260731_120000_vision")
+        self.assertEqual(second.name, "match_20260731_120000_vision_01")
+
     def test_suggests_external_path_without_creating_it(self):
         self._add_sysfs_device(
             "8:17",
@@ -182,6 +192,24 @@ class RecordingStorageTest(unittest.TestCase):
         self.assertTrue(storage.is_external)
         self.assertEqual(storage.mount_point, self.external_mount)
         self.assertEqual(directory, selected_root / "game1")
+
+    def test_unplugged_selected_external_path_falls_back_without_recreating_mount(self):
+        mountinfo = self._write_mountinfo([])
+        selected_root = self.mount_root / "UNPLUGGED" / "SHARK"
+        default_root = self.root / "local-recordings"
+
+        directory, storage = prepare_match_recording_directory(
+            default_root,
+            selected_root=selected_root,
+            mountinfo_path=mountinfo,
+            sys_dev_block=self.sys_dev_block,
+            mount_roots=(self.mount_root,),
+            session_name="match_unplugged_vision",
+        )
+
+        self.assertFalse(storage.is_external)
+        self.assertEqual(directory, default_root / "match_unplugged_vision")
+        self.assertFalse(selected_root.exists())
 
     def test_discovery_does_not_enumerate_dev_or_usb_bus(self):
         mountinfo = self._write_mountinfo([])
