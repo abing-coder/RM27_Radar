@@ -36,7 +36,7 @@ from utils.augmentations import letterbox
 class YOLOv5Detector:
     def __init__(self, weights_path, img_size=(640, 640), conf_thres=0.70, iou_thres=0.2, max_det=10,
                  device='', classes=None, agnostic_nms=False, augment=False, visualize=False, half=True, dnn=False,
-                 data='data/coco128.yaml', ui=False):
+                 data='data/coco128.yaml', ui=False, openvino_device='CPU'):
         # 设置设备：默认遵从上层传入，必要时安全回退到CPU
         self.ui = ui
         requested_device = str(device).strip().lower() if device is not None else ''
@@ -48,9 +48,13 @@ class YOLOv5Detector:
                 if not torch.cuda.is_available():
                     raise RuntimeError(
                         'TensorRT 模型 (*.engine) 需要 CUDA。当前无可用 GPU，请在 config.yaml 中改用 '
-                        'models/car.onnx 与 models/armor.onnx（或 .pt），或安装/修复 CUDA 驱动。'
+                        'models/car_openvino_model 与 models/armor_openvino_model（或 .onnx / .pt）。'
                     )
                 requested_device = '0'
+            elif '_openvino_model' in wlow or wlow.endswith('.xml'):
+                # OpenVINO runs on Intel CPU / iGPU; keep PyTorch pre/post-processing on CPU
+                # to avoid pointless GPU <-> CPU copies and CUDA dependency on NUC.
+                requested_device = 'cpu'
             else:
                 requested_device = '0' if torch.cuda.is_available() else 'cpu'
 
@@ -71,7 +75,14 @@ class YOLOv5Detector:
         print(f"使用设备: {self.device} (requested={device})")
 
         # 加载模型 - 禁用半精度(CPU不支持FP16)
-        self.model = DetectMultiBackend(weights_path, device=self.device, dnn=dnn, fp16=False, data=data)
+        self.model = DetectMultiBackend(
+            weights_path,
+            device=self.device,
+            dnn=dnn,
+            fp16=False,
+            data=data,
+            openvino_device=openvino_device,
+        )
 
         stride, self.names, pt, jit, onnx, engine = self.model.stride, self.model.names, self.model.pt, self.model.jit, self.model.onnx, self.model.engine
         self.img_size = check_img_size(img_size, s=stride)
@@ -97,7 +108,7 @@ class YOLOv5Detector:
         """Return whether this backend accepts a runtime batch larger than one."""
         if self.model.pt or self.model.jit:
             return True
-        if self.model.engine:
+        if self.model.engine or self.model.xml:
             return bool(getattr(self.model, 'dynamic', False))
         if self.model.onnx and hasattr(self.model, 'session'):
             batch_dimension = self.model.session.get_inputs()[0].shape[0]

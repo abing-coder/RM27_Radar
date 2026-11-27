@@ -1,0 +1,7 @@
+stride: 32
+names:
+  0: car
+  1: armor
+  2: ignore
+  3: watcher
+  4: base

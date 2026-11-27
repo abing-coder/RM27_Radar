@@ -202,6 +202,7 @@ car_img_size = tuple(int(value) for value in inference_cfg.get('car_img_size', [
 armor_img_size = tuple(int(value) for value in inference_cfg.get('armor_img_size', [640, 640]))
 armor_canvas_size = tuple(int(value) for value in inference_cfg.get('armor_canvas_size', armor_img_size[::-1]))
 armor_conf_threshold = min(max(float(inference_cfg.get('armor_conf_threshold', 0.4)), 0.0), 1.0)
+openvino_device = str(inference_cfg.get('openvino_device', 'CPU') or 'CPU').strip()
 vehicle_tracker_cfg = config.get('algorithm', {}).get('vehicle_tracker', {})
 vehicle_low_confidence = min(
     max(float(vehicle_tracker_cfg.get('low_confidence', 0.10)), 0.0),
@@ -1829,11 +1830,12 @@ weights_path = config['paths']['models']['car']
 weights_path_next = config['paths']['models']['armor']
 detector = YOLOv5Detector(weights_path, img_size=car_img_size, data='yaml/car.yaml',
                           conf_thres=vehicle_low_confidence,
-                          iou_thres=0.5, max_det=14, ui=True)
+                          iou_thres=0.5, max_det=14, ui=True,
+                          openvino_device=openvino_device)
 detector_next = None
 armor_batch_active = False
 armor_batch_path = config.get('paths', {}).get('models', {}).get('armor_batch')
-if algorithm_mode == 'hkust_tracker' and armor_batch_path and os.path.isfile(armor_batch_path):
+if algorithm_mode == 'hkust_tracker' and armor_batch_path and os.path.exists(armor_batch_path):
     try:
         detector_next = YOLOv5Detector(
             armor_batch_path,
@@ -1843,9 +1845,10 @@ if algorithm_mode == 'hkust_tracker' and armor_batch_path and os.path.isfile(arm
             img_size=(320, 320),
             max_det=8,
             ui=False,
+            openvino_device=openvino_device,
         )
         if not detector_next.supports_dynamic_batch:
-            raise RuntimeError('engine 没有动态 batch profile')
+            raise RuntimeError('模型后端不支持动态 batch')
         armor_batch_active = True
         print(f"动态装甲板 batch 引擎已加载: {armor_batch_path} (1..16, 320x320)")
     except Exception as error:
@@ -1856,7 +1859,8 @@ if detector_next is None:
                                    conf_thres=armor_conf_threshold, iou_thres=0.2,
                                    img_size=armor_img_size,
                                    max_det=16 if algorithm_mode == 'hkust_tracker' else 10,
-                                   ui=algorithm_mode == 'legacy')
+                                   ui=algorithm_mode == 'legacy',
+                                   openvino_device=openvino_device)
 print(f"推理尺寸: 车辆={car_img_size[1]}x{car_img_size[0]}, "
       f"装甲板={'320x320 dynamic batch' if armor_batch_active else f'{armor_img_size[1]}x{armor_img_size[0]} static tile'}")
 print(

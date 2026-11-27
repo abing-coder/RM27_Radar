@@ -315,7 +315,7 @@ class Concat(nn.Module):
 
 class DetectMultiBackend(nn.Module):
     # YOLOv5 MultiBackend class for python inference on various backends
-    def __init__(self, weights='yolov5s.pt', device=torch.device('cpu'), dnn=False, data=None, fp16=False, fuse=True):
+    def __init__(self, weights='yolov5s.pt', device=torch.device('cpu'), dnn=False, data=None, fp16=False, fuse=True, openvino_device='CPU'):
         # Usage:
         #   PyTorch:              weights = *.pt
         #   TorchScript:                    *.torchscript
@@ -373,19 +373,36 @@ class DetectMultiBackend(nn.Module):
                 stride, names = int(meta['stride']), eval(meta['names'])
         elif xml:  # OpenVINO
             LOGGER.info(f'Loading {w} for OpenVINO inference...')
-            check_requirements('openvino')  # requires openvino-dev: https://pypi.org/project/openvino-dev/
-            from openvino.runtime import Core, Layout, get_batch
+            check_requirements('openvino')
+            try:
+                from openvino import Core, Layout
+            except ImportError:
+                from openvino.runtime import Core, Layout
             ie = Core()
             if not Path(w).is_file():  # if not *.xml
                 w = next(Path(w).glob('*.xml'))  # get *.xml file from *_openvino_model dir
-            network = ie.read_model(model=w, weights=Path(w).with_suffix('.bin'))
-            if network.get_parameters()[0].get_layout().empty:
-                network.get_parameters()[0].set_layout(Layout("NCHW"))
-            batch_dim = get_batch(network)
-            if batch_dim.is_static:
-                batch_size = batch_dim.get_length()
-            executable_network = ie.compile_model(network, device_name="CPU")  # device_name="MYRIAD" for Intel NCS2
-            stride, names = self._load_metadata(Path(w).with_suffix('.yaml'))  # load metadata
+            network = ie.read_model(model=str(w), weights=str(Path(w).with_suffix('.bin')))
+            param0 = network.get_parameters()[0]
+            if param0.get_layout().empty:
+                param0.set_layout(Layout("NCHW"))
+            partial_shape = network.inputs[0].partial_shape
+            dynamic = bool(partial_shape[0].is_dynamic)
+            if not dynamic:
+                batch_size = int(partial_shape[0].get_length())
+            ov_device = str(openvino_device or 'CPU').strip().upper()
+            ov_config = {'PERFORMANCE_HINT': 'LATENCY'}
+            try:
+                executable_network = ie.compile_model(network, device_name=ov_device, config=ov_config)
+            except Exception as err:
+                if ov_device == 'CPU':
+                    raise
+                LOGGER.warning(f'OpenVINO device {ov_device} unavailable ({err}), falling back to CPU')
+                executable_network = ie.compile_model(network, device_name='CPU', config=ov_config)
+            meta_stride, meta_names = self._load_metadata(Path(w).with_suffix('.yaml'))  # load metadata
+            if meta_stride is not None:
+                stride = int(meta_stride)
+            if meta_names is not None:
+                names = meta_names
         elif engine:  # TensorRT
             LOGGER.info(f'Loading {w} for TensorRT inference...')
             import tensorrt as trt  # https://developer.nvidia.com/nvidia-tensorrt-download
@@ -554,7 +571,7 @@ class DetectMultiBackend(nn.Module):
             im = im.cpu().numpy()  # torch to numpy
             y = self.session.run(self.output_names, {self.session.get_inputs()[0].name: im})
         elif self.xml:  # OpenVINO
-            im = im.cpu().numpy()  # FP32
+            im = np.ascontiguousarray(im.cpu().numpy(), dtype=np.float32)  # FP32
             y = list(self.executable_network([im]).values())
         elif self.engine:  # TensorRT
             if self.trt_stream is not None:
@@ -643,6 +660,9 @@ class DetectMultiBackend(nn.Module):
             im = torch.empty(*imgsz, dtype=torch.half if self.fp16 else torch.float, device=self.device)  # input
             for _ in range(2 if self.jit else 1):  #
                 self.forward(im)  # warmup
+        elif self.xml:
+            im = torch.empty(*imgsz, dtype=torch.float, device=self.device)
+            self.forward(im)
 
     @staticmethod
     def _model_type(p='path/to/model.pt'):
@@ -651,6 +671,10 @@ class DetectMultiBackend(nn.Module):
         from export import export_formats
         from utils.downloads import is_url
         sf = list(export_formats().Suffix)  # export suffixes
+        if Path(p).suffix.lower() == '.xml':
+            types = [False] * len(sf)
+            types[3] = True
+            return types + [False]
         if not is_url(p, check=False):
             check_suffix(p, sf)  # checks
         url = urlparse(p)  # if url may be Triton inference server
