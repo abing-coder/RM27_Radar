@@ -319,12 +319,12 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame, double t
   out.annotated_map = projector_.map_background().clone();
   for (const auto& [name, tout] : out.targets) {
     if (!tout.valid() || !tout.display_xy.has_value()) continue;
-    cv::Scalar col = (name[0] == 'R') ? cv::Scalar(0, 0, 255) : cv::Scalar(255, 0, 0);
+    cv::Scalar col = (name[0] == 'R') ? cv::Scalar(0, 0, 255) : cv::Scalar(255, 180, 0);
     if (tout.state == TargetState::BLIND_PREDICTION) col = cv::Scalar(0, 215, 255);
     else if (tout.state == TargetState::OCCLUSION_HOLD) col = cv::Scalar(255, 255, 0);
     cv::Point pt(static_cast<int>(tout.display_xy->x), static_cast<int>(tout.display_xy->y));
-    int thickness = (name[0] != cfg_.side) ? -1 : 3;
-    cv::circle(out.annotated_map, pt, 15, col, thickness);
+    int thickness = (name[0] != cfg_.side) ? -1 : 8;
+    cv::circle(out.annotated_map, pt, 18, col, thickness);
     cv::putText(out.annotated_map, name, cv::Point(pt.x - 5, pt.y + 5),
                 cv::FONT_HERSHEY_SIMPLEX, 2.5, cv::Scalar(255, 255, 255), 5);
     char pos_buf[96];

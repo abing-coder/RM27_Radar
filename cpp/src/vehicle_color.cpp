@@ -296,7 +296,8 @@ VehicleColorMemory::TrackEntry* VehicleColorMemory::find_track(double cx, double
   for (auto& t : tracks_) {
     if (t.updated_frame == current_frame) continue;
     if (t.number != number) continue;
-    if (current_frame - t.last_seen_frame != 1) continue;
+    int gap = current_frame - t.last_seen_frame;
+    if (gap <= 0 || gap > max_missed_frames_) continue;
     if (t.w <= 1.0 || t.h <= 1.0) continue;
     if (std::abs(w - t.w) / t.w > max_size_change_ratio_) continue;
     if (std::abs(h - t.h) / t.h > max_size_change_ratio_) continue;
