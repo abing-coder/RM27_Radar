@@ -1,5 +1,5 @@
 global:
-  state: 'R'  # 己方颜色 R/B，由手动标定窗口的“对方阵营”选项自动更新
+  state: 'B'  # 己方颜色 R/B，由手动标定窗口的“对方阵营”选项自动更新
   camera_mode: 'test'  # 'test':测试模式,'hik':海康相机,'video':USB相机（videocapture）
   # 多车同时识别：true=本帧所有车 ROI 拼接批量装甲板识别；false=仅对置信度最高的一辆车走装甲板与滤波
   multi_car_recognition: true
@@ -172,12 +172,12 @@ paths:
   test_img: 'images/test_image.jpg' # 测试图片
   calibration:
     red: 'arrays_test_red.npy' # 加载标定好的仿射变换矩阵
-    blue: 'arrays_test_blue.npy'
+    blue: 'raw/ultra2025_radar_data/calibration/blue.npy'
   map_images:
     red: 'images-2026/red.jpg'  # 加载红方视角地图
-    blue: 'images-2026/blue.jpg'
-    mask: 'images-2026/map_mask26.jpg' # 加载落点判断掩码
-    backup: 'images-2026/image_2026.jpg'
+    blue: 'raw/ultra2025_radar_data/calibration/map_blue.jpg'
+    mask: 'raw/ultra2025_radar_data/calibration/map_mask.ultra2025.png' # 加载落点判断掩码
+    backup: 'raw/ultra2025_radar_data/calibration/map.jpg'
   models:
     car: 'models/car_openvino_model'
     armor: 'models/armor_openvino_model'
