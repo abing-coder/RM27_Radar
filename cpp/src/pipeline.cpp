@@ -132,6 +132,7 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame, double t
 
   std::vector<std::pair<int, Box>> observed_boxes;
   for (VehicleTrack* tr : tracks) {
+    tr->last_armor_box.reset();
     if (!tr->observed) continue;
     Box mbox = tr->measurement_box();
     double px = 0.5 * (mbox.x1 + mbox.x2);
@@ -217,12 +218,53 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame, double t
       identity_->add_evidence(ev);
       ++total_armors;
 
+      if (committed && !resolved_label.empty()) {
+        char c = static_cast<char>(std::toupper(static_cast<unsigned char>(resolved_label[0])));
+        if (c == 'R' || c == 'B') {
+          tr->camp_color = c;
+          tr->camp_candidate = '\0';
+          tr->camp_hits = 0;
+        }
+      }
+
       if (!top_armor || ad.confidence > top_armor->confidence) {
         top_armor = &ad;
       }
     }
     if (top_armor) {
       tr->last_armor_box = top_armor->box;
+    }
+  }
+
+  for (VehicleTrack* tr : tracks) {
+    if (!tr->observed || tr->confidence < cfg_.vehicle_tracker.high_confidence) continue;
+    Box mbox = tr->measurement_box();
+    int cx1 = std::clamp(static_cast<int>(mbox.x1), 0, frame.cols);
+    int cy1 = std::clamp(static_cast<int>(mbox.y1), 0, frame.rows);
+    int cx2 = std::clamp(static_cast<int>(mbox.x2), 0, frame.cols);
+    int cy2 = std::clamp(static_cast<int>(mbox.y2), 0, frame.rows);
+    if (cx2 <= cx1 || cy2 <= cy1) continue;
+
+    char roi_camp = analyze_vehicle_roi_camp_color(
+        frame(cv::Rect(cx1, cy1, cx2 - cx1, cy2 - cy1)), cfg_);
+    if (roi_camp == 'R' || roi_camp == 'B') {
+      if (tr->camp_color == roi_camp) {
+        tr->camp_candidate = '\0';
+        tr->camp_hits = 0;
+      } else {
+        if (tr->camp_candidate == roi_camp) {
+          tr->camp_hits += 1;
+        } else {
+          tr->camp_candidate = roi_camp;
+          tr->camp_hits = 1;
+        }
+        int req = (tr->camp_color == '\0') ? 2 : 5;
+        if (tr->camp_hits >= req) {
+          tr->camp_color = roi_camp;
+          tr->camp_candidate = '\0';
+          tr->camp_hits = 0;
+        }
+      }
     }
   }
 
@@ -282,12 +324,30 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame, double t
     out.targets.emplace(name, std::move(tout));
   }
 
-  // Render camera & map overlays
-  out.annotated_camera = frame.clone();
+  // Build track -> assigned robot ID map before collecting unnumbered camp-only targets
   std::map<int, std::string> names_by_track;
   for (const auto& [name, tr] : assignments) {
     names_by_track[tr->track_id] = name;
   }
+
+  for (VehicleTrack* tr : tracks) {
+    if (names_by_track.count(tr->track_id)) continue;
+    if (tr->state != TrackState::CONFIRMED || !tr->observed) continue;
+    if (!tr->world_measurement.has_value() || !tr->display_measurement.has_value()) continue;
+    if (tr->confidence < cfg_.vehicle_tracker.high_confidence) continue;
+    if (tr->camp_color != 'R' && tr->camp_color != 'B') continue;
+    UnidentifiedTarget ut;
+    ut.track_id = tr->track_id;
+    ut.camp = tr->camp_color;
+    ut.position_cm = *tr->world_measurement;
+    ut.display_xy = *tr->display_measurement;
+    ut.confidence = tr->confidence;
+    ut.car_box = tr->measurement_box();
+    out.unidentified_targets.push_back(std::move(ut));
+  }
+
+  // Render camera & map overlays
+  out.annotated_camera = frame.clone();
 
   int visible_tracks = 0;
   for (VehicleTrack* tr : tracks) {
@@ -300,7 +360,13 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame, double t
                   cv::Point(static_cast<int>(mbox.x1), static_cast<int>(mbox.y1)),
                   cv::Point(static_cast<int>(mbox.x2), static_cast<int>(mbox.y2)),
                   col, 2);
-    std::string id_str = names_by_track.count(tr->track_id) ? names_by_track[tr->track_id] : "UNKNOWN";
+    std::string id_str = "UNKNOWN";
+    if (names_by_track.count(tr->track_id)) {
+      id_str = names_by_track[tr->track_id];
+    } else if ((tr->camp_color == 'R' || tr->camp_color == 'B') &&
+               tr->confidence >= cfg_.vehicle_tracker.high_confidence) {
+      id_str = std::string(1, tr->camp_color) + "?";
+    }
     char label_buf[96];
     std::snprintf(label_buf, sizeof(label_buf), "T%d %s %s %.2f",
                   tr->track_id, id_str.c_str(), track_state_str(tr->state), tr->confidence);
@@ -334,6 +400,23 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame, double t
                   target_state_str(tout.state));
     cv::putText(out.annotated_map, pos_buf, cv::Point(pt.x - 100, pt.y + 60),
                 cv::FONT_HERSHEY_SIMPLEX, 1.2, cv::Scalar(255, 255, 255), 3);
+  }
+
+  for (const auto& ut : out.unidentified_targets) {
+    cv::Scalar col = (ut.camp == 'R') ? cv::Scalar(60, 80, 255) : cv::Scalar(255, 210, 60);
+    cv::Point pt(static_cast<int>(ut.display_xy.x), static_cast<int>(ut.display_xy.y));
+    cv::circle(out.annotated_map, pt, 18, col, 6);
+    cv::circle(out.annotated_map, pt, 5, col, -1);
+    std::string tag = std::string(1, ut.camp) + "?";
+    cv::putText(out.annotated_map, tag, cv::Point(pt.x - 5, pt.y + 5),
+                cv::FONT_HERSHEY_SIMPLEX, 2.2, cv::Scalar(235, 235, 235), 4);
+    char pos_buf[96];
+    std::snprintf(pos_buf, sizeof(pos_buf), "(%d,%d) T%d",
+                  static_cast<int>(ut.position_cm.x),
+                  static_cast<int>(ut.position_cm.y),
+                  ut.track_id);
+    cv::putText(out.annotated_map, pos_buf, cv::Point(pt.x - 100, pt.y + 55),
+                cv::FONT_HERSHEY_SIMPLEX, 1.0, cv::Scalar(220, 220, 220), 2);
   }
 
   auto t_end = Clock::now();

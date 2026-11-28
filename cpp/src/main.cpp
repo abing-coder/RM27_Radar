@@ -7,6 +7,7 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -14,6 +15,7 @@
 #include <filesystem>
 #include <iostream>
 #include <string>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -25,47 +27,80 @@ void signal_handler(int) {
   g_stop.store(true);
 }
 
-void draw_info_panel(cv::Mat& panel,
-                     const radar::RadarConfig& cfg,
-                     const radar::AlgorithmFrameResult& res,
-                     double fps) {
-  panel.setTo(cv::Scalar(24, 24, 28));
-  cv::putText(panel, "RM27 Radar C++ (OpenVINO)", cv::Point(14, 34),
-              cv::FONT_HERSHEY_SIMPLEX, 0.72, cv::Scalar(0, 225, 255), 2);
+struct HudLine {
+  std::string text;
+  cv::Scalar color;
+  double font_scale;
+  int thickness;
+};
 
-  char buf[128];
-  std::snprintf(buf, sizeof(buf), "Side: %c | Mode: %s | OV: %s",
+void draw_hud_overlay(cv::Mat& img,
+                      const radar::RadarConfig& cfg,
+                      const radar::AlgorithmFrameResult& res,
+                      double fps) {
+  if (img.empty() || img.cols < 40 || img.rows < 40) return;
+
+  const double s = std::clamp(img.cols / 980.0, 0.75, 2.2);
+  std::vector<HudLine> lines;
+  char buf[160];
+
+  std::snprintf(buf, sizeof(buf), "RM27 Radar C++ | Side: %c | Mode: %s | OV: %s",
                 cfg.side, cfg.camera_mode.c_str(), cfg.openvino_device.c_str());
-  cv::putText(panel, buf, cv::Point(14, 68),
-              cv::FONT_HERSHEY_SIMPLEX, 0.52, cv::Scalar(220, 220, 220), 1);
+  lines.push_back({buf, cv::Scalar(0, 225, 255), 0.56 * s, std::max(1, static_cast<int>(std::round(1.6 * s)))});
 
-  std::snprintf(buf, sizeof(buf), "FPS: %.1f | Total: %.1f ms", fps, res.diagnostics.total_ms);
-  cv::putText(panel, buf, cv::Point(14, 100),
-              cv::FONT_HERSHEY_SIMPLEX, 0.62, cv::Scalar(80, 255, 120), 2);
-
-  std::snprintf(buf, sizeof(buf), "Car: %.1fms | ArmorAsync: %.1fms | Post: %.1fms",
+  std::snprintf(buf, sizeof(buf), "FPS: %.1f | Total: %.1fms (Car %.1f | Armor %.1f | Post %.1f)",
+                fps, res.diagnostics.total_ms,
                 res.diagnostics.car_ms, res.diagnostics.armor_ms, res.diagnostics.post_ms);
-  cv::putText(panel, buf, cv::Point(14, 130),
-              cv::FONT_HERSHEY_SIMPLEX, 0.48, cv::Scalar(200, 200, 200), 1);
+  lines.push_back({buf, cv::Scalar(90, 255, 130), 0.48 * s, std::max(1, static_cast<int>(std::round(1.3 * s)))});
 
-  std::snprintf(buf, sizeof(buf), "Tracks: %d active / %d visible | Armors: %d",
+  std::snprintf(buf, sizeof(buf), "Tracks: %d active/%d vis | Armors: %d | CampOnly: %zu",
                 res.diagnostics.active_tracks, res.diagnostics.visible_tracks,
-                res.diagnostics.armor_detections);
-  cv::putText(panel, buf, cv::Point(14, 158),
-              cv::FONT_HERSHEY_SIMPLEX, 0.48, cv::Scalar(200, 200, 200), 1);
+                res.diagnostics.armor_detections, res.unidentified_targets.size());
+  lines.push_back({buf, cv::Scalar(220, 220, 225), 0.46 * s, std::max(1, static_cast<int>(std::round(1.1 * s)))});
 
-  int y = 198;
   for (const auto& [name, tout] : res.targets) {
     if (!tout.valid() || !tout.position_cm.has_value()) continue;
-    cv::Scalar col = (name[0] == 'R') ? cv::Scalar(90, 90, 255) : cv::Scalar(255, 160, 60);
-    std::snprintf(buf, sizeof(buf), "%s: (%4d, %4d) cm [%s]",
+    cv::Scalar col = (name[0] == 'R') ? cv::Scalar(90, 90, 255) : cv::Scalar(255, 190, 60);
+    std::snprintf(buf, sizeof(buf), "%s: (%4d, %4d) [%s]",
                   name.c_str(),
                   static_cast<int>(tout.position_cm->x),
                   static_cast<int>(tout.position_cm->y),
                   radar::target_state_str(tout.state));
-    cv::putText(panel, buf, cv::Point(14, y), cv::FONT_HERSHEY_SIMPLEX, 0.52, col, 1);
-    y += 26;
-    if (y > panel.rows - 16) break;
+    lines.push_back({buf, col, 0.46 * s, std::max(1, static_cast<int>(std::round(1.2 * s)))});
+  }
+
+  for (const auto& ut : res.unidentified_targets) {
+    cv::Scalar col = (ut.camp == 'R') ? cv::Scalar(120, 140, 255) : cv::Scalar(255, 220, 110);
+    std::snprintf(buf, sizeof(buf), "%c?(T%d): (%4d, %4d) [camp_only]",
+                  ut.camp, ut.track_id,
+                  static_cast<int>(ut.position_cm.x),
+                  static_cast<int>(ut.position_cm.y));
+    lines.push_back({buf, col, 0.46 * s, std::max(1, static_cast<int>(std::round(1.2 * s)))});
+  }
+
+  const int pad_x = static_cast<int>(10 * s);
+  const int pad_y = static_cast<int>(10 * s);
+  const int line_h = static_cast<int>(21 * s);
+  const int box_x = 10;
+  const int box_y = 10;
+  const int box_w = std::min(static_cast<int>(450 * s), img.cols - 20);
+  const int desired_h = pad_y * 2 + static_cast<int>(lines.size()) * line_h;
+  const int box_h = std::min(desired_h, img.rows - 20);
+  if (box_w <= 20 || box_h <= 20) return;
+
+  cv::Rect roi_rect(box_x, box_y, box_w, box_h);
+  cv::Mat roi = img(roi_rect);
+  cv::Mat bg(roi.size(), roi.type(), cv::Scalar(18, 18, 24));
+  cv::addWeighted(bg, 0.62, roi, 0.38, 0.0, roi);
+  cv::rectangle(img, roi_rect, cv::Scalar(90, 90, 105), 1, cv::LINE_AA);
+
+  int y = box_y + pad_y + static_cast<int>(14 * s);
+  for (const auto& line : lines) {
+    if (y > box_y + box_h - static_cast<int>(4 * s)) break;
+    cv::putText(img, line.text, cv::Point(box_x + pad_x, y),
+                cv::FONT_HERSHEY_SIMPLEX, line.font_scale, line.color,
+                line.thickness, cv::LINE_AA);
+    y += line_h;
   }
 }
 
@@ -110,7 +145,6 @@ int main(int argc, char** argv) {
     std::cout << "FrameSource ready: " << source.mode_description() << "\n";
 
     cv::Mat frame;
-    cv::Mat info_panel(cfg.info_panel_size[1], cfg.info_panel_size[0], CV_8UC3);
     radar::AlgorithmFrameResult last_res;
 
     double steady_total_ms = 0.0;
@@ -158,13 +192,12 @@ int main(int argc, char** argv) {
       }
 
       if (!headless) {
-        draw_info_panel(info_panel, cfg, last_res, fps);
         cv::Mat map_disp, cam_disp;
         cv::resize(last_res.annotated_map, map_disp,
                    cv::Size(cfg.map_display_size[0], cfg.map_display_size[1]));
         cv::resize(last_res.annotated_camera, cam_disp,
                    cv::Size(cfg.img_display_size[0], cfg.img_display_size[1]));
-        cv::imshow("information_ui", info_panel);
+        draw_hud_overlay(cam_disp, cfg, last_res, fps);
         cv::imshow("map_main", map_disp);
         cv::imshow("img", cam_disp);
         int key = cv::waitKey(1) & 0xFF;
@@ -195,12 +228,24 @@ int main(int argc, char** argv) {
                     tout.position_cm->x, tout.position_cm->y, tout.confidence);
       }
     }
+    if (!last_res.unidentified_targets.empty()) {
+      std::cout << "Unidentified camp-only targets on final frame:\n";
+      for (const auto& ut : last_res.unidentified_targets) {
+        std::printf("  - %c?(T%d): pos=(%.1f, %.1f) conf=%.3f\n",
+                    ut.camp, ut.track_id, ut.position_cm.x, ut.position_cm.y, ut.confidence);
+      }
+    }
 
     if (!save_dir.empty() && !last_res.annotated_camera.empty()) {
       fs::create_directories(save_dir);
       fs::path cam_out = fs::path(save_dir) / "cpp_camera.jpg";
       fs::path map_out = fs::path(save_dir) / "cpp_map.jpg";
-      cv::imwrite(cam_out.string(), last_res.annotated_camera);
+      cv::Mat cam_save = last_res.annotated_camera.clone();
+      double final_fps = (last_res.diagnostics.total_ms > 0.0)
+                             ? (1000.0 / last_res.diagnostics.total_ms)
+                             : 0.0;
+      draw_hud_overlay(cam_save, cfg, last_res, final_fps);
+      cv::imwrite(cam_out.string(), cam_save);
       cv::imwrite(map_out.string(), last_res.annotated_map);
       std::cout << "Saved visualizations to: " << cam_out << " and " << map_out << "\n";
     }

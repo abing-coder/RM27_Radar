@@ -67,7 +67,7 @@ inference:
   car_img_size: [640, 640]  # 车辆模型输入 [高, 宽]
   armor_img_size: [1280, 1280]  # 装甲板模型输入 [高, 宽]，需与 armor 模型一致
   armor_canvas_size: [640, 640]  # 保持原 ROI 画布，推理前放大到 1280，使装甲板像素实际翻倍
-  armor_conf_threshold: 0.32  # 适度提高远距离/暗装甲板召回，后续仍需连续帧与颜色确认
+  armor_conf_threshold: 0.25  # 适度提高远距离/暗装甲板召回，后续仍需连续帧与颜色确认
   openvino_device: 'CPU'  # OpenVINO 推理设备: CPU / AUTO / GPU（Intel核显需安装OpenCL/Level-Zero驱动）
 
 armor_selection:
@@ -80,7 +80,7 @@ vehicle_color_hold:
   confirmation_count: 2  # 同一灯条颜色连续出现该帧数后才确认；反色未达次数时保持原颜色
   switch_confirmation_count: 5  # 已确认阵营切换为相反颜色所需的连续一致帧数
   single_bar_confirmation_count: 3  # 仅识别到单侧灯条时需连续更多帧才确认
-  compact_pair_confirmation_count: 3  # 远距离双光点需连续更多帧才确认
+  compact_pair_confirmation_count: 2  # 远距离双光点需连续更多帧才确认
   model_only_confirmation_count: 3  # 灯不亮时高置信度模型颜色的连续确认帧数
   model_only_min_confidence: 0.75  # 仅模型判断阵营时的最低置信度
   model_only_max_conflicting_light_confidence: 0.4  # 更强的相反灯色会阻止模型兜底
@@ -109,7 +109,7 @@ vehicle_color_hold:
   max_center_distance: 120  # 跨帧匹配同一车辆的车框中心最大距离，单位像素
   max_size_change_ratio: 0.5  # 同一车辆车框宽高允许的最大变化比例
   min_box_iou: 0.3  # 当前框与原框的最小交并比，防止继承附近已消失车框的颜色
-  max_missed_frames: 4  # 允许短暂漏帧保留颜色确认进度，避免远距离装甲板反复清零
+  max_missed_frames: 6  # 允许短暂漏帧保留颜色确认进度，避免远距离装甲板反复清零
 
 armor_confirmation:
   enabled: true
