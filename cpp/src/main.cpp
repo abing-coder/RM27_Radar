@@ -78,14 +78,49 @@ void draw_hud_overlay(cv::Mat& img,
     lines.push_back({buf, col, 0.46 * s, std::max(1, static_cast<int>(std::round(1.2 * s)))});
   }
 
-  const int pad_x = static_cast<int>(10 * s);
+  if (lines.empty()) return;
+
+  const int pad_x = static_cast<int>(12 * s);
   const int pad_y = static_cast<int>(10 * s);
-  const int line_h = static_cast<int>(21 * s);
+  const int line_gap = static_cast<int>(6 * s);
   const int box_x = 10;
   const int box_y = 10;
-  const int box_w = std::min(static_cast<int>(450 * s), img.cols - 20);
-  const int desired_h = pad_y * 2 + static_cast<int>(lines.size()) * line_h;
-  const int box_h = std::min(desired_h, img.rows - 20);
+  const int max_avail_w = img.cols - 2 * box_x - 2 * pad_x;
+  if (max_avail_w <= 20) return;
+
+  int max_text_w = 0;
+  for (const auto& line : lines) {
+    int bl = 0;
+    cv::Size sz = cv::getTextSize(line.text, cv::FONT_HERSHEY_SIMPLEX, line.font_scale, line.thickness, &bl);
+    max_text_w = std::max(max_text_w, sz.width);
+  }
+  if (max_text_w > max_avail_w) {
+    double shrink = static_cast<double>(max_avail_w) / static_cast<double>(max_text_w);
+    for (auto& line : lines) {
+      line.font_scale *= shrink;
+    }
+  }
+
+  std::vector<int> heights;
+  std::vector<int> baselines;
+  heights.reserve(lines.size());
+  baselines.reserve(lines.size());
+  max_text_w = 0;
+  int content_h = 0;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    int bl = 0;
+    cv::Size sz = cv::getTextSize(lines[i].text, cv::FONT_HERSHEY_SIMPLEX,
+                                  lines[i].font_scale, lines[i].thickness, &bl);
+    heights.push_back(sz.height);
+    baselines.push_back(bl);
+    max_text_w = std::max(max_text_w, sz.width);
+    content_h += sz.height + bl;
+    if (i + 1 < lines.size()) content_h += line_gap;
+  }
+
+  const int total_h = pad_y * 2 + content_h;
+  const int box_w = std::min(max_text_w + pad_x * 2, img.cols - 2 * box_x);
+  const int box_h = std::min(total_h, img.rows - 2 * box_y);
   if (box_w <= 20 || box_h <= 20) return;
 
   cv::Rect roi_rect(box_x, box_y, box_w, box_h);
@@ -94,13 +129,14 @@ void draw_hud_overlay(cv::Mat& img,
   cv::addWeighted(bg, 0.62, roi, 0.38, 0.0, roi);
   cv::rectangle(img, roi_rect, cv::Scalar(90, 90, 105), 1, cv::LINE_AA);
 
-  int y = box_y + pad_y + static_cast<int>(14 * s);
-  for (const auto& line : lines) {
-    if (y > box_y + box_h - static_cast<int>(4 * s)) break;
-    cv::putText(img, line.text, cv::Point(box_x + pad_x, y),
-                cv::FONT_HERSHEY_SIMPLEX, line.font_scale, line.color,
-                line.thickness, cv::LINE_AA);
-    y += line_h;
+  int cursor_y = box_y + pad_y;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    int baseline_y = cursor_y + heights[i];
+    if (baseline_y + baselines[i] > box_y + box_h - pad_y / 2) break;
+    cv::putText(img, lines[i].text, cv::Point(box_x + pad_x, baseline_y),
+                cv::FONT_HERSHEY_SIMPLEX, lines[i].font_scale, lines[i].color,
+                lines[i].thickness, cv::LINE_AA);
+    cursor_y = baseline_y + baselines[i] + line_gap;
   }
 }
 
