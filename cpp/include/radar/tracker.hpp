@@ -26,9 +26,6 @@ struct VehicleTrack {
   std::optional<Point2d> display_measurement;
   std::optional<Box> last_armor_box;
   std::optional<Box> last_detection_box;
-  char camp_color = '\0';      // Confirmed camp color ('R'/'B') for this track
-  char camp_candidate = '\0';  // Pending camp color candidate
-  int camp_hits = 0;           // Consecutive hits for camp_candidate
 
   Box box() const { return filter.box(); }
   Box measurement_box() const {

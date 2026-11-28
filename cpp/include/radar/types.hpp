@@ -109,15 +109,6 @@ struct TargetOutput {
   }
 };
 
-struct UnidentifiedTarget {
-  int track_id = -1;
-  char camp = '\0';  // 'R' or 'B'
-  Point2d position_cm;
-  Point2d display_xy;
-  double confidence = 0.0;
-  Box car_box;
-};
-
 struct FrameDiagnostics {
   int vehicle_detections = 0;
   int active_tracks = 0;
@@ -131,7 +122,6 @@ struct FrameDiagnostics {
 
 struct AlgorithmFrameResult {
   std::map<std::string, TargetOutput> targets;
-  std::vector<UnidentifiedTarget> unidentified_targets;
   cv::Mat annotated_camera;
   cv::Mat annotated_map;
   FrameDiagnostics diagnostics;

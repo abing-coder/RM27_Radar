@@ -53,9 +53,9 @@ void draw_hud_overlay(cv::Mat& img,
                 res.diagnostics.car_ms, res.diagnostics.armor_ms, res.diagnostics.post_ms);
   lines.push_back({buf, cv::Scalar(90, 255, 130), 0.48 * s, std::max(1, static_cast<int>(std::round(1.3 * s)))});
 
-  std::snprintf(buf, sizeof(buf), "Tracks: %d active/%d vis | Armors: %d | CampOnly: %zu",
+  std::snprintf(buf, sizeof(buf), "Tracks: %d active/%d vis | Armors: %d",
                 res.diagnostics.active_tracks, res.diagnostics.visible_tracks,
-                res.diagnostics.armor_detections, res.unidentified_targets.size());
+                res.diagnostics.armor_detections);
   lines.push_back({buf, cv::Scalar(220, 220, 225), 0.46 * s, std::max(1, static_cast<int>(std::round(1.1 * s)))});
 
   for (const auto& [name, tout] : res.targets) {
@@ -66,15 +66,6 @@ void draw_hud_overlay(cv::Mat& img,
                   static_cast<int>(tout.position_cm->x),
                   static_cast<int>(tout.position_cm->y),
                   radar::target_state_str(tout.state));
-    lines.push_back({buf, col, 0.46 * s, std::max(1, static_cast<int>(std::round(1.2 * s)))});
-  }
-
-  for (const auto& ut : res.unidentified_targets) {
-    cv::Scalar col = (ut.camp == 'R') ? cv::Scalar(120, 140, 255) : cv::Scalar(255, 220, 110);
-    std::snprintf(buf, sizeof(buf), "%c?(T%d): (%4d, %4d) [camp_only]",
-                  ut.camp, ut.track_id,
-                  static_cast<int>(ut.position_cm.x),
-                  static_cast<int>(ut.position_cm.y));
     lines.push_back({buf, col, 0.46 * s, std::max(1, static_cast<int>(std::round(1.2 * s)))});
   }
 
@@ -262,13 +253,6 @@ int main(int argc, char** argv) {
         std::printf("  - %s: state=%s pos=(%.1f, %.1f) conf=%.3f\n",
                     name.c_str(), radar::target_state_str(tout.state),
                     tout.position_cm->x, tout.position_cm->y, tout.confidence);
-      }
-    }
-    if (!last_res.unidentified_targets.empty()) {
-      std::cout << "Unidentified camp-only targets on final frame:\n";
-      for (const auto& ut : last_res.unidentified_targets) {
-        std::printf("  - %c?(T%d): pos=(%.1f, %.1f) conf=%.3f\n",
-                    ut.camp, ut.track_id, ut.position_cm.x, ut.position_cm.y, ut.confidence);
       }
     }
 

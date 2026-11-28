@@ -14,9 +14,6 @@ namespace radar {
 LightColorEvidence analyze_armor_light_color(const cv::Mat& armor_image,
                                              const RadarConfig& cfg);
 
-char analyze_vehicle_roi_camp_color(const cv::Mat& car_roi,
-                                    const RadarConfig& cfg);
-
 class VehicleColorMemory {
  public:
   explicit VehicleColorMemory(const RadarConfig& cfg);

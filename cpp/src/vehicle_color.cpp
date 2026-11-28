@@ -265,41 +265,6 @@ LightColorEvidence analyze_armor_light_color(const cv::Mat& armor_image, const R
   return ev;
 }
 
-char analyze_vehicle_roi_camp_color(const cv::Mat& car_roi, const RadarConfig& /*cfg*/) {
-  if (car_roi.empty() || car_roi.cols < 8 || car_roi.rows < 8) {
-    return '\0';
-  }
-  int y1 = std::clamp(static_cast<int>(car_roi.rows * 0.25), 0, car_roi.rows - 1);
-  int y2 = std::clamp(static_cast<int>(car_roi.rows * 0.95), y1 + 1, car_roi.rows);
-  int x1 = std::clamp(static_cast<int>(car_roi.cols * 0.08), 0, car_roi.cols - 1);
-  int x2 = std::clamp(static_cast<int>(car_roi.cols * 0.92), x1 + 1, car_roi.cols);
-
-  cv::Mat sub = car_roi(cv::Rect(x1, y1, x2 - x1, y2 - y1));
-  cv::Mat hsv;
-  cv::cvtColor(sub, hsv, cv::COLOR_BGR2HSV);
-
-  int blue_px = 0;
-  int red_px = 0;
-  for (int y = 0; y < hsv.rows; ++y) {
-    const cv::Vec3b* row = hsv.ptr<cv::Vec3b>(y);
-    for (int x = 0; x < hsv.cols; ++x) {
-      int h = row[x][0];
-      int s = row[x][1];
-      int v = row[x][2];
-      if (s < 100 || v < 110) continue;
-      if (h >= 90 && h <= 135) {
-        ++blue_px;
-      } else if (h <= 15 || h >= 165) {
-        ++red_px;
-      }
-    }
-  }
-
-  if (blue_px >= 8 && blue_px >= red_px * 2.0) return 'B';
-  if (red_px >= 8 && red_px >= blue_px * 2.0) return 'R';
-  return '\0';
-}
-
 VehicleColorMemory::VehicleColorMemory(const RadarConfig& cfg)
     : max_center_distance_(cfg.vehicle_color.max_center_distance),
       max_size_change_ratio_(cfg.vehicle_color.max_size_change_ratio),
@@ -330,6 +295,7 @@ VehicleColorMemory::TrackEntry* VehicleColorMemory::find_track(double cx, double
 
   for (auto& t : tracks_) {
     if (t.updated_frame == current_frame) continue;
+    if (t.number != number) continue;
     int gap = current_frame - t.last_seen_frame;
     if (gap <= 0 || gap > max_missed_frames_) continue;
     if (t.w <= 1.0 || t.h <= 1.0) continue;
@@ -448,7 +414,6 @@ std::tuple<std::string, bool, bool> VehicleColorMemory::resolve(const std::strin
                                                : ((model_color != '\0') ? model_color : reliable);
   }
 
-  track->number = number;
   track->cx = cx;
   track->cy = cy;
   track->w = w;
