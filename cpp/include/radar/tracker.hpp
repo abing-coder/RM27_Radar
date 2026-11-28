@@ -1,0 +1,133 @@
+#pragma once
+
+#include "radar/kalman.hpp"
+#include "radar/types.hpp"
+
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace radar {
+
+double box_iou(const Box& a, const Box& b);
+
+struct VehicleTrack {
+  int track_id = -1;
+  BoxKalman filter;
+  TrackState state = TrackState::TENTATIVE;
+  int hits = 1;
+  int misses = 0;
+  double last_seen_time = 0.0;
+  double last_update_time = 0.0;
+  double confidence = 0.0;
+  bool observed = true;
+  std::optional<Point2d> world_measurement;
+  std::optional<Point2d> display_measurement;
+  std::optional<Box> last_armor_box;
+  std::optional<Box> last_detection_box;
+
+  Box box() const { return filter.box(); }
+  Box measurement_box() const {
+    if (observed && last_detection_box.has_value()) {
+      return *last_detection_box;
+    }
+    return filter.box();
+  }
+};
+
+class VehicleTracker {
+ public:
+  VehicleTracker(double high_confidence = 0.30,
+                 double low_confidence = 0.10,
+                 int confirm_hits = 2,
+                 double remove_seconds = 3.0);
+
+  std::vector<VehicleTrack*> update(const std::vector<CarDetection>& detections, double timestamp);
+
+ private:
+  static double pair_cost(const VehicleTrack& track, const CarDetection& det);
+  void associate(const std::vector<VehicleTrack*>& tracks,
+                 const std::vector<CarDetection>& detections,
+                 double max_cost,
+                 std::vector<std::pair<int, int>>& out_matches,
+                 std::vector<int>& out_unmatched_tracks,
+                 std::vector<int>& out_unmatched_dets) const;
+  void apply_match(VehicleTrack& track, const CarDetection& det, double timestamp);
+  void create_track(const CarDetection& det, double timestamp);
+
+  double high_confidence_;
+  double low_confidence_;
+  int confirm_hits_;
+  double remove_seconds_;
+  std::map<int, VehicleTrack> tracks_;
+  int next_track_id_ = 1;
+};
+
+struct IdentityTrackState {
+  std::map<std::string, double> scores;
+  std::string confirmed_label;
+  std::string candidate_label;
+  int candidate_count = 0;
+  double confidence = 0.0;
+
+  std::map<std::string, double> probabilities() const;
+};
+
+struct IdentitySlot {
+  std::string name;
+  WorldKalman world_filter;
+  std::optional<int> track_id;
+  std::optional<double> last_measured_time;
+  std::optional<Point2d> last_display_xy;
+  double confidence = 0.0;
+  std::optional<int> guess_index;
+  std::optional<double> guess_started_at;
+  double blind_last_progress = 0.0;
+
+  void clear() {
+    world_filter = WorldKalman();
+    track_id.reset();
+    last_measured_time.reset();
+    last_display_xy.reset();
+    confidence = 0.0;
+    guess_index.reset();
+    guess_started_at.reset();
+    blind_last_progress = 0.0;
+  }
+};
+
+class IdentityManager {
+ public:
+  IdentityManager(const std::vector<std::string>& class_names,
+                  double decay = 0.85,
+                  double min_confidence = 0.60,
+                  double min_margin = 0.15,
+                  int confirm_hits = 3,
+                  int switch_hits = 5);
+
+  void begin_frame(const std::vector<int>& track_ids);
+  void add_evidence(const ArmorEvidence& evidence);
+  std::map<std::string, VehicleTrack*> assign(const std::vector<VehicleTrack*>& tracks,
+                                              const std::map<int, Point2d>& world_positions);
+
+  std::map<std::string, IdentitySlot>& slots() { return slots_; }
+  const std::vector<std::string>& class_names() const { return class_names_; }
+
+ private:
+  IdentityTrackState& state_for(int track_id);
+  double assignment_cost(const VehicleTrack& track,
+                         const std::string& class_name,
+                         const std::optional<Point2d>& world_position);
+
+  std::vector<std::string> class_names_;
+  double decay_;
+  double min_confidence_;
+  double min_margin_;
+  int confirm_hits_;
+  int switch_hits_;
+  std::map<int, IdentityTrackState> track_states_;
+  std::map<std::string, IdentitySlot> slots_;
+};
+
+}  // namespace radar

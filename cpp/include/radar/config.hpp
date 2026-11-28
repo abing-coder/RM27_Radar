@@ -1,0 +1,128 @@
+#pragma once
+
+#include "radar/types.hpp"
+
+#include <map>
+#include <string>
+#include <vector>
+
+namespace radar {
+
+struct RadarConfig {
+  // global
+  char side = 'R';
+  std::string camera_mode = "test";
+  std::vector<int> map_size = {2800, 1500};
+  std::string test_video_path;
+  bool test_loop = true;
+  int test_start_frame = 0;
+  double test_playback_speed = 1.0;
+
+  // algorithm
+  struct {
+    double high_confidence = 0.30;
+    double low_confidence = 0.10;
+    int confirm_hits = 2;
+    double remove_seconds = 3.0;
+    bool draw_tentative = false;
+    bool draw_lost = false;
+  } vehicle_tracker;
+
+  struct {
+    int size = 320;
+    double margin_ratio = 0.08;
+    int top_k = 2;
+  } armor_roi;
+
+  struct {
+    double decay = 0.85;
+    double min_confidence = 0.60;
+    double min_margin = 0.15;
+    int confirm_hits = 3;
+    int switch_hits = 5;
+  } identity;
+
+  double lost_predict_seconds = 0.8;
+
+  // projection
+  std::string point_source = "car_bottom";
+  double car_x_ratio = 0.5;
+  double car_y_ratio = 0.92;
+
+  // inference
+  int car_img_h = 640;
+  int car_img_w = 640;
+  double armor_conf_threshold = 0.40;
+  std::string openvino_device = "CPU";
+
+  // vehicle_color_hold
+  struct {
+    bool enabled = true;
+    int confirmation_count = 3;
+    int switch_confirmation_count = 5;
+    int single_bar_confirmation_count = 5;
+    int compact_pair_confirmation_count = 5;
+    int model_only_confirmation_count = 5;
+    double model_only_min_confidence = 0.75;
+    double model_only_max_conflicting_light_confidence = 0.4;
+    bool require_model_agreement = true;
+    int min_saturation = 70;
+    int min_value = 55;
+    int min_pixels = 4;
+    double dominance_ratio = 1.5;
+    double side_strip_ratio = 0.4;
+    bool yellow_as_red = true;
+    int yellow_hue_min = 16;
+    int yellow_hue_max = 40;
+    bool require_light_bar_pair = true;
+    bool allow_single_light_bar = true;
+    double single_bar_confidence_scale = 0.55;
+    bool allow_compact_light_pair = true;
+    int compact_pair_max_armor_height = 16;
+    double compact_pair_min_aspect_ratio = 1.0;
+    double compact_pair_confidence_scale = 0.7;
+    double bar_min_aspect_ratio = 1.3;
+    double bar_min_height_ratio = 0.12;
+    double bar_min_height_similarity = 0.4;
+    double bar_max_y_offset_ratio = 0.8;
+    double bar_max_angle_difference = 35.0;
+    double max_center_distance = 120.0;
+    double max_size_change_ratio = 0.5;
+    double min_box_iou = 0.3;
+    int max_missed_frames = 2;
+  } vehicle_color;
+
+  // paths
+  std::string test_img = "images/test_image.jpg";
+  std::string calib_red = "arrays_test_red.npy";
+  std::string calib_blue = "arrays_test_blue.npy";
+  std::string map_red = "images-2026/red.jpg";
+  std::string map_blue = "images-2026/blue.jpg";
+  std::string map_mask = "images-2026/map_mask26.jpg";
+  std::string map_backup = "images-2026/image_2026.jpg";
+  std::string car_model = "models/car_openvino_model";
+  std::string armor_batch_model = "models/armor_batch_openvino_model";
+
+  // blind_zone
+  struct {
+    bool enabled = true;
+    std::vector<int> roles = {1, 2, 7};
+    double base_time = 3.0;
+    double offset_time = 1.7;
+    std::map<std::string, std::vector<Point2d>> points;
+  } blind_zone;
+
+  // referee & camera_params & ui
+  std::string referee_transport = "radio_ros";
+  double telemetry_rate_hz = 20.0;
+  double camera_exposure_us = 11000.0;
+  double camera_gain = 17.9;
+  std::string camera_serial;
+  std::vector<int> map_display_size = {900, 480};
+  std::vector<int> img_display_size = {980, 700};
+  std::vector<int> info_panel_size = {420, 500};
+};
+
+RadarConfig load_radar_config(const std::string& path);
+
+}  // namespace radar

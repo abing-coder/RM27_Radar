@@ -1,0 +1,188 @@
+#include "radar/config.hpp"
+
+#include <yaml-cpp/yaml.h>
+
+#include <cctype>
+#include <stdexcept>
+
+namespace radar {
+
+namespace {
+
+template <typename T>
+T read_or(const YAML::Node& node, const char* key, const T& fallback) {
+  if (!node || !node[key] || node[key].IsNull()) return fallback;
+  return node[key].as<T>();
+}
+
+}  // namespace
+
+RadarConfig load_radar_config(const std::string& path) {
+  YAML::Node root = YAML::LoadFile(path);
+  if (!root || !root.IsMap()) {
+    throw std::runtime_error("Invalid config.yaml: " + path);
+  }
+
+  RadarConfig cfg;
+
+  if (auto g = root["global"]) {
+    std::string st = read_or<std::string>(g, "state", "R");
+    cfg.side = st.empty() ? 'R' : static_cast<char>(std::toupper(static_cast<unsigned char>(st[0])));
+    cfg.camera_mode = read_or<std::string>(g, "camera_mode", "test");
+    if (g["map_size"] && g["map_size"].IsSequence() && g["map_size"].size() == 2) {
+      cfg.map_size = {g["map_size"][0].as<int>(), g["map_size"][1].as<int>()};
+    }
+    if (auto t = g["test"]) {
+      cfg.test_video_path = read_or<std::string>(t, "video_path", "");
+      cfg.test_loop = read_or<bool>(t, "loop", true);
+      cfg.test_start_frame = read_or<int>(t, "start_frame", 0);
+      cfg.test_playback_speed = read_or<double>(t, "playback_speed", 1.0);
+    }
+  }
+
+  if (auto alg = root["algorithm"]) {
+    if (auto vt = alg["vehicle_tracker"]) {
+      cfg.vehicle_tracker.high_confidence = read_or(vt, "high_confidence", 0.30);
+      cfg.vehicle_tracker.low_confidence = read_or(vt, "low_confidence", 0.10);
+      cfg.vehicle_tracker.confirm_hits = read_or(vt, "confirm_hits", 2);
+      cfg.vehicle_tracker.remove_seconds = read_or(vt, "remove_seconds", 3.0);
+      cfg.vehicle_tracker.draw_tentative = read_or(vt, "draw_tentative", false);
+      cfg.vehicle_tracker.draw_lost = read_or(vt, "draw_lost", false);
+    }
+    if (auto ar = alg["armor_roi"]) {
+      cfg.armor_roi.size = read_or(ar, "size", 320);
+      cfg.armor_roi.margin_ratio = read_or(ar, "margin_ratio", 0.08);
+      cfg.armor_roi.top_k = read_or(ar, "top_k", 2);
+    }
+    if (auto id = alg["identity"]) {
+      cfg.identity.decay = read_or(id, "decay", 0.85);
+      cfg.identity.min_confidence = read_or(id, "min_confidence", 0.60);
+      cfg.identity.min_margin = read_or(id, "min_margin", 0.15);
+      cfg.identity.confirm_hits = read_or(id, "confirm_hits", 3);
+      cfg.identity.switch_hits = read_or(id, "switch_hits", 5);
+    }
+    if (auto lt = alg["lost_target"]) {
+      cfg.lost_predict_seconds = read_or(lt, "predict_seconds", 0.8);
+    }
+  }
+
+  if (auto pr = root["projection"]) {
+    cfg.point_source = read_or<std::string>(pr, "point_source", "car_bottom");
+    cfg.car_x_ratio = read_or(pr, "car_x_ratio", 0.5);
+    cfg.car_y_ratio = read_or(pr, "car_y_ratio", 0.92);
+  }
+
+  if (auto inf = root["inference"]) {
+    if (inf["car_img_size"] && inf["car_img_size"].IsSequence() && inf["car_img_size"].size() == 2) {
+      cfg.car_img_h = inf["car_img_size"][0].as<int>();
+      cfg.car_img_w = inf["car_img_size"][1].as<int>();
+    }
+    cfg.armor_conf_threshold = read_or(inf, "armor_conf_threshold", 0.40);
+    cfg.openvino_device = read_or<std::string>(inf, "openvino_device", "CPU");
+  }
+
+  if (auto vc = root["vehicle_color_hold"]) {
+    cfg.vehicle_color.enabled = read_or(vc, "enabled", true);
+    cfg.vehicle_color.confirmation_count = read_or(vc, "confirmation_count", 3);
+    cfg.vehicle_color.switch_confirmation_count = read_or(vc, "switch_confirmation_count", 5);
+    cfg.vehicle_color.single_bar_confirmation_count = read_or(vc, "single_bar_confirmation_count", 5);
+    cfg.vehicle_color.compact_pair_confirmation_count = read_or(vc, "compact_pair_confirmation_count", 5);
+    cfg.vehicle_color.model_only_confirmation_count = read_or(vc, "model_only_confirmation_count", 5);
+    cfg.vehicle_color.model_only_min_confidence = read_or(vc, "model_only_min_confidence", 0.75);
+    cfg.vehicle_color.model_only_max_conflicting_light_confidence =
+        read_or(vc, "model_only_max_conflicting_light_confidence", 0.4);
+    cfg.vehicle_color.require_model_agreement = read_or(vc, "require_model_agreement", true);
+    cfg.vehicle_color.min_saturation = read_or(vc, "min_saturation", 70);
+    cfg.vehicle_color.min_value = read_or(vc, "min_value", 55);
+    cfg.vehicle_color.min_pixels = read_or(vc, "min_pixels", 4);
+    cfg.vehicle_color.dominance_ratio = read_or(vc, "dominance_ratio", 1.5);
+    cfg.vehicle_color.side_strip_ratio = read_or(vc, "side_strip_ratio", 0.4);
+    cfg.vehicle_color.yellow_as_red = read_or(vc, "yellow_as_red", true);
+    cfg.vehicle_color.yellow_hue_min = read_or(vc, "yellow_hue_min", 16);
+    cfg.vehicle_color.yellow_hue_max = read_or(vc, "yellow_hue_max", 40);
+    cfg.vehicle_color.require_light_bar_pair = read_or(vc, "require_light_bar_pair", true);
+    cfg.vehicle_color.allow_single_light_bar = read_or(vc, "allow_single_light_bar", true);
+    cfg.vehicle_color.single_bar_confidence_scale = read_or(vc, "single_bar_confidence_scale", 0.55);
+    cfg.vehicle_color.allow_compact_light_pair = read_or(vc, "allow_compact_light_pair", true);
+    cfg.vehicle_color.compact_pair_max_armor_height = read_or(vc, "compact_pair_max_armor_height", 16);
+    cfg.vehicle_color.compact_pair_min_aspect_ratio = read_or(vc, "compact_pair_min_aspect_ratio", 1.0);
+    cfg.vehicle_color.compact_pair_confidence_scale = read_or(vc, "compact_pair_confidence_scale", 0.7);
+    cfg.vehicle_color.bar_min_aspect_ratio = read_or(vc, "bar_min_aspect_ratio", 1.3);
+    cfg.vehicle_color.bar_min_height_ratio = read_or(vc, "bar_min_height_ratio", 0.12);
+    cfg.vehicle_color.bar_min_height_similarity = read_or(vc, "bar_min_height_similarity", 0.4);
+    cfg.vehicle_color.bar_max_y_offset_ratio = read_or(vc, "bar_max_y_offset_ratio", 0.8);
+    cfg.vehicle_color.bar_max_angle_difference = read_or(vc, "bar_max_angle_difference", 35.0);
+    cfg.vehicle_color.max_center_distance = read_or(vc, "max_center_distance", 120.0);
+    cfg.vehicle_color.max_size_change_ratio = read_or(vc, "max_size_change_ratio", 0.5);
+    cfg.vehicle_color.min_box_iou = read_or(vc, "min_box_iou", 0.3);
+    cfg.vehicle_color.max_missed_frames = std::max(read_or(vc, "max_missed_frames", 1), 2);
+  }
+
+  if (auto p = root["paths"]) {
+    cfg.test_img = read_or<std::string>(p, "test_img", cfg.test_img);
+    if (auto cal = p["calibration"]) {
+      cfg.calib_red = read_or<std::string>(cal, "red", cfg.calib_red);
+      cfg.calib_blue = read_or<std::string>(cal, "blue", cfg.calib_blue);
+    }
+    if (auto mi = p["map_images"]) {
+      cfg.map_red = read_or<std::string>(mi, "red", cfg.map_red);
+      cfg.map_blue = read_or<std::string>(mi, "blue", cfg.map_blue);
+      cfg.map_mask = read_or<std::string>(mi, "mask", cfg.map_mask);
+      cfg.map_backup = read_or<std::string>(mi, "backup", cfg.map_backup);
+    }
+    if (auto md = p["models"]) {
+      cfg.car_model = read_or<std::string>(md, "car", cfg.car_model);
+      std::string batch = read_or<std::string>(md, "armor_batch", "");
+      if (!batch.empty()) {
+        cfg.armor_batch_model = batch;
+      }
+    }
+  }
+
+  if (auto bz = root["blind_zone"]) {
+    cfg.blind_zone.enabled = read_or(bz, "enabled", true);
+    cfg.blind_zone.base_time = read_or(bz, "base_time", 3.0);
+    cfg.blind_zone.offset_time = read_or(bz, "offset_time", 1.7);
+    if (bz["roles"] && bz["roles"].IsSequence()) {
+      cfg.blind_zone.roles.clear();
+      for (const auto& r : bz["roles"]) cfg.blind_zone.roles.push_back(r.as<int>());
+    }
+    if (bz["points"] && bz["points"].IsMap()) {
+      for (const auto& it : bz["points"]) {
+        std::string name = it.first.as<std::string>();
+        std::vector<Point2d> pts;
+        for (const auto& pt : it.second) {
+          if (pt.IsSequence() && pt.size() >= 2) {
+            pts.push_back(Point2d{pt[0].as<double>(), pt[1].as<double>()});
+          }
+        }
+        cfg.blind_zone.points[name] = std::move(pts);
+      }
+    }
+  }
+
+  if (auto rf = root["referee"]) {
+    cfg.referee_transport = read_or<std::string>(rf, "transport", "radio_ros");
+    cfg.telemetry_rate_hz = read_or(rf, "telemetry_rate_hz", 20.0);
+  }
+  if (auto cp = root["camera_params"]) {
+    cfg.camera_exposure_us = read_or(cp, "exposure_time", 11000.0);
+    cfg.camera_gain = read_or(cp, "gain", 17.9);
+    cfg.camera_serial = read_or<std::string>(cp, "device_serial", "");
+  }
+  if (auto ui = root["ui"]) {
+    if (ui["map_display_size"] && ui["map_display_size"].IsSequence() && ui["map_display_size"].size() == 2) {
+      cfg.map_display_size = {ui["map_display_size"][0].as<int>(), ui["map_display_size"][1].as<int>()};
+    }
+    if (ui["img_display_size"] && ui["img_display_size"].IsSequence() && ui["img_display_size"].size() == 2) {
+      cfg.img_display_size = {ui["img_display_size"][0].as<int>(), ui["img_display_size"][1].as<int>()};
+    }
+    if (ui["info_panel_size"] && ui["info_panel_size"].IsSequence() && ui["info_panel_size"].size() == 2) {
+      cfg.info_panel_size = {ui["info_panel_size"][0].as<int>(), ui["info_panel_size"][1].as<int>()};
+    }
+  }
+
+  return cfg;
+}
+
+}  // namespace radar

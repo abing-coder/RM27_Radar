@@ -59,10 +59,35 @@ flowchart LR
 
 在 `config.yaml` 里通过 `algorithm.mode` 切换（本仓库默认已设为推荐的 `hkust_tracker`）：
 
-| 模式 | 装甲板推理方式 | 实测耗时（纯 CPU） | 适用场景 |
+| 运行方式 | 装甲板推理方式 | 实测耗时（纯 CPU） | 适用场景 |
 | --- | --- | --- | --- |
-| **`hkust_tracker`**（推荐） | `320×320` 动态 batch 一次推理 | **~200 ms（~5.0 FPS）** | Intel NUC / 无独显工控机主力模式，更快且带轨迹保持 |
-| **`legacy`** | `1280×1280` 静态拼图推理 | ~551 ms（~1.8 FPS） | 成熟稳健的逐帧确认链路，适合有独显或对单帧大图召回要求高的场景 |
+| **C++ 核心 `radar_vision_cpp`（推荐）** | `320×320` 异步多流并行（`THROUGHPUT`） | **~132–177 ms（~5.7–7.6 FPS）** | 赛场主力运行：零 PyTorch 依赖，支持海康 MVS C++ SDK 与 ROS 2 |
+| Python **`hkust_tracker`** | `320×320` 动态 batch 一次推理 | ~200 ms（~5.0 FPS） | 调试、离线录像与快速验证算法 |
+| Python `legacy` | `1280×1280` 静态拼图推理 | ~551 ms（~1.8 FPS） | 成熟稳健的逐帧确认链路，适合有独显场景 |
+
+---
+
+## C++17 原生实时视觉核心（推荐混合架构）
+
+为了在 **Intel NUC** 上彻底摆脱 PyTorch 依赖并榨干 CPU 多核性能，仓库新增了 `cpp/` 目录下的 **C++17 实时视觉核心**，与原有 Python 离线工具构成“**C++ 跑比赛 + Python 做标定/转模型**”的混合架构：
+
+- **纯 C++ 实时主链路**：OpenVINO 2026 C++ Runtime（车辆 `LATENCY` + 装甲板 `THROUGHPUT` 异步多流池）+ ByteTrack 轨迹追踪 + 匈牙利全局身份匹配 + 灯条颜色校验 + 双层仿射投影 + 卡尔曼滤波 + 盲区预测。
+- **零 PyTorch 运行时开销**：编译后只需 OpenVINO Runtime、OpenCV、Eigen3、yaml-cpp 与 nlohmann-json 即可运行。
+- **可选硬件与通信接入**：检测到 `/opt/MVS` 时自动启用海康 MVS C++ SDK；CMake 开启 `-DRADAR_ENABLE_ROS2=ON` 时自动向 `/rm_radar_algorithm/telemetry` 发布 JSON 遥测。
+
+### 编译与运行 C++ 版本
+
+```bash
+# 1. 编译（如开启 ROS 2 遥测发布，追加 -DRADAR_ENABLE_ROS2=ON）
+cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release
+cmake --build cpp/build -j
+
+# 2. 运行（自动读取 config.yaml，带可视化三窗口，按 q 或 Esc 退出）
+./cpp/build/radar_vision_cpp --config config.yaml
+
+# 3. 无界面压测模式（跑 10 帧测试图/视频并打印各阶段耗时）
+./cpp/build/radar_vision_cpp --config config.yaml --headless --frames 10
+```
 
 ---
 
@@ -149,17 +174,21 @@ global:
 
 ```text
 RM27_Radar/
-├── main.py                 # 比赛视觉主程序（识别、追踪、投影、滤波、发送）
+├── cpp/                    # C++17 原生 OpenVINO 实时视觉核心（CMake 工程）
+│   ├── CMakeLists.txt
+│   ├── include/radar/      # 推理、追踪、投影、滤波、取图、遥测头文件
+│   └── src/                # 核心实现与 radar_vision_cpp 入口
+├── main.py                 # Python 视觉主程序（识别、追踪、投影、滤波、发送）
 ├── launcher.py             # PyQt5 图形化比赛启动台
-├── calibration.py          # 双层仿射手动标定工具
+├── calibration.py          # 双层仿射手动标定工具（Python）
 ├── detect_function.py      # YOLOv5 多后端推理封装（OpenVINO / ONNX / PyTorch / TRT）
 ├── onnx2openvino.py        # 一键转 OpenVINO IR 模型（含动态 batch）
 ├── vehicle_color.py        # 灯条几何颜色提取与阵营防抖记忆
-├── tracking/               # hkust_tracker 轨迹追踪与动态 batch 流水线
+├── tracking/               # Python 版轨迹追踪与动态 batch 流水线
 ├── models/                 # 检测模型（pt / onnx / openvino_model）
 ├── docs/images/            # README 运行效果图
 ├── config.yaml             # 全局参数配置文件
-├── requirements-nuc.txt    # Intel NUC 专用依赖清单
+├── requirements-nuc.txt    # Intel NUC 专用 Python 依赖清单
 └── tests/                  # 单元测试集（python -m pytest tests -v）
 ```
 

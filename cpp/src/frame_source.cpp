@@ -1,0 +1,174 @@
+#include "radar/frame_source.hpp"
+
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
+
+#include <cstring>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+#include <thread>
+
+#ifdef RADAR_HAS_HIK_MVS
+#include <MvCameraControl.h>
+#endif
+
+namespace fs = std::filesystem;
+
+namespace radar {
+
+FrameSource::FrameSource(const RadarConfig& cfg) : cfg_(cfg) {
+  if (cfg_.camera_mode == "test") {
+    if (!cfg_.test_video_path.empty() && fs::exists(cfg_.test_video_path)) {
+      if (cap_.open(cfg_.test_video_path)) {
+        if (cfg_.test_start_frame > 0) {
+          cap_.set(cv::CAP_PROP_POS_FRAMES, cfg_.test_start_frame);
+        }
+        double fps = cap_.get(cv::CAP_PROP_FPS);
+        if (fps <= 0.0 || fps > 240.0) fps = 30.0;
+        frame_interval_ms_ = 1000.0 / (fps * std::max(cfg_.test_playback_speed, 1e-3));
+        mode_desc_ = "test_video:" + cfg_.test_video_path;
+        return;
+      }
+      std::cerr << "[FrameSource] Failed to open test video " << cfg_.test_video_path
+                << ", falling back to test_img\n";
+    }
+    static_image_ = cv::imread(cfg_.test_img, cv::IMREAD_COLOR);
+    if (static_image_.empty()) {
+      throw std::runtime_error("Failed to load test image: " + cfg_.test_img);
+    }
+    use_static_image_ = true;
+    mode_desc_ = "test_image:" + cfg_.test_img;
+  } else if (cfg_.camera_mode == "video") {
+    if (!cap_.open(0)) {
+      throw std::runtime_error("Failed to open USB camera index 0");
+    }
+    cap_.set(cv::CAP_PROP_FRAME_WIDTH, 1280);
+    cap_.set(cv::CAP_PROP_FRAME_HEIGHT, 720);
+    mode_desc_ = "usb_video:0";
+  } else if (cfg_.camera_mode == "hik") {
+#ifdef RADAR_HAS_HIK_MVS
+    init_hik();
+    mode_desc_ = "hik_mvs";
+#else
+    throw std::runtime_error(
+        "Binary built without Hikvision MVS SDK (/opt/MVS not present). Use camera_mode='test' or 'video', or install MVS SDK and rebuild.");
+#endif
+  } else {
+    throw std::runtime_error("Unknown camera_mode: " + cfg_.camera_mode);
+  }
+}
+
+FrameSource::~FrameSource() {
+  if (cap_.isOpened()) cap_.release();
+#ifdef RADAR_HAS_HIK_MVS
+  close_hik();
+#endif
+}
+
+bool FrameSource::next_frame(cv::Mat& out_frame) {
+  if (use_static_image_) {
+    out_frame = static_image_.clone();
+    return true;
+  }
+#ifdef RADAR_HAS_HIK_MVS
+  if (cfg_.camera_mode == "hik") {
+    return read_hik(out_frame);
+  }
+#endif
+  if (!cap_.isOpened()) return false;
+
+  if (frame_interval_ms_ > 0.0 && has_last_frame_) {
+    auto elapsed = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - last_frame_time_).count();
+    if (elapsed < frame_interval_ms_) {
+      std::this_thread::sleep_for(
+          std::chrono::milliseconds(static_cast<int>(frame_interval_ms_ - elapsed)));
+    }
+  }
+
+  if (!cap_.read(out_frame) || out_frame.empty()) {
+    if (cfg_.camera_mode == "test" && cfg_.test_loop) {
+      cap_.set(cv::CAP_PROP_POS_FRAMES, cfg_.test_start_frame);
+      if (!cap_.read(out_frame) || out_frame.empty()) return false;
+    } else {
+      return false;
+    }
+  }
+  last_frame_time_ = std::chrono::steady_clock::now();
+  has_last_frame_ = true;
+  return true;
+}
+
+#ifdef RADAR_HAS_HIK_MVS
+void FrameSource::init_hik() {
+  MV_CC_DEVICE_INFO_LIST dev_list{};
+  int ret = MV_CC_EnumDevices(MV_USB_DEVICE | MV_GIGE_DEVICE, &dev_list);
+  if (ret != MV_OK || dev_list.nDeviceNum == 0) {
+    throw std::runtime_error("No Hikvision camera detected");
+  }
+  unsigned int idx = 0;
+  if (!cfg_.camera_serial.empty()) {
+    for (unsigned int i = 0; i < dev_list.nDeviceNum; ++i) {
+      auto* info = dev_list.pDeviceInfo[i];
+      const char* serial = (info->nTLayerType == MV_USB_DEVICE)
+                               ? reinterpret_cast<const char*>(info->SpecialInfo.stUsb3VInfo.chSerialNumber)
+                               : reinterpret_cast<const char*>(info->SpecialInfo.stGigEInfo.chSerialNumber);
+      if (cfg_.camera_serial == serial) {
+        idx = i;
+        break;
+      }
+    }
+  }
+  ret = MV_CC_CreateHandle(&hik_handle_, dev_list.pDeviceInfo[idx]);
+  if (ret != MV_OK) throw std::runtime_error("MV_CC_CreateHandle failed");
+  ret = MV_CC_OpenDevice(hik_handle_);
+  if (ret != MV_OK) throw std::runtime_error("MV_CC_OpenDevice failed");
+  MV_CC_SetEnumValue(hik_handle_, "TriggerMode", 0);
+  MV_CC_SetFloatValue(hik_handle_, "ExposureTime", static_cast<float>(cfg_.camera_exposure_us));
+  MV_CC_SetFloatValue(hik_handle_, "Gain", static_cast<float>(cfg_.camera_gain));
+  MVCC_INTVALUE stParam{};
+  MV_CC_GetIntValue(hik_handle_, "PayloadSize", &stParam);
+  hik_payload_size_ = stParam.nCurValue;
+  hik_raw_buf_.resize(hik_payload_size_);
+  ret = MV_CC_StartGrabbing(hik_handle_);
+  if (ret != MV_OK) throw std::runtime_error("MV_CC_StartGrabbing failed");
+}
+
+bool FrameSource::read_hik(cv::Mat& out_frame) {
+  MV_FRAME_OUT_INFO_EX stInfo{};
+  int ret = MV_CC_GetOneFrameTimeout(hik_handle_, hik_raw_buf_.data(), hik_payload_size_, &stInfo, 1000);
+  if (ret != MV_OK) return false;
+  if (stInfo.enPixelType == PixelType_Gvsp_BGR8_Packed) {
+    out_frame = cv::Mat(stInfo.nHeight, stInfo.nWidth, CV_8UC3, hik_raw_buf_.data()).clone();
+    return true;
+  }
+  if (stInfo.enPixelType == PixelType_Gvsp_BayerRG8) {
+    cv::Mat bayer(stInfo.nHeight, stInfo.nWidth, CV_8UC1, hik_raw_buf_.data());
+    cv::cvtColor(bayer, out_frame, cv::COLOR_BayerRG2BGR);
+    return true;
+  }
+  out_frame = cv::Mat(stInfo.nHeight, stInfo.nWidth, CV_8UC3);
+  MV_CC_PIXEL_CONVERT_PARAM conv{};
+  conv.nWidth = stInfo.nWidth;
+  conv.nHeight = stInfo.nHeight;
+  conv.pSrcData = hik_raw_buf_.data();
+  conv.nSrcDataLen = stInfo.nFrameLen;
+  conv.enSrcPixelType = stInfo.enPixelType;
+  conv.enDstPixelType = PixelType_Gvsp_BGR8_Packed;
+  conv.pDstBuffer = out_frame.data;
+  conv.nDstBufferSize = static_cast<unsigned int>(out_frame.total() * out_frame.elemSize());
+  return MV_CC_ConvertPixelType(hik_handle_, &conv) == MV_OK;
+}
+
+void FrameSource::close_hik() {
+  if (hik_handle_) {
+    MV_CC_StopGrabbing(hik_handle_);
+    MV_CC_CloseDevice(hik_handle_);
+    MV_CC_DestroyHandle(hik_handle_);
+    hik_handle_ = nullptr;
+  }
+}
+#endif
+
+}  // namespace radar
