@@ -22,11 +22,11 @@
 
 ![多目标追踪与动态 Batch 识别效果](docs/images/tracker_pipeline.jpg)
 
-### 3. 赛场双层仿射投影小地图
+### 3. RMUC 2027 赛场双层仿射投影小地图
 
 > 将识别到的机器人底部落点按地面层 / 高地层两套透视矩阵投影到赛场地图（空心圆代表己方，实心圆代表敌方）。仓库已内置 **RMUC 2027** 与 **RMUC 2026** 两套官方俯视地图与高度掩码，可在 `config.yaml` 中直接切换。
 
-![赛场地图投影效果](docs/images/map_projection.jpg)
+![RMUC 2027 赛场地图投影效果](docs/images/map_projection.jpg)
 
 ---
 
