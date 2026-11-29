@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 PRESET_FILE_VERSION = 2
-PRESET_ENVIRONMENT_VARIABLE = "SHARK_CALIBRATION_PRESET"
+PRESET_ENVIRONMENT_VARIABLE = "UPRISING_CALIBRATION_PRESET"
 DEFAULT_PRESET_PATH = Path(__file__).resolve().parent.parent / "assets" / "calibration" / "calibration_presets.json"
 
 

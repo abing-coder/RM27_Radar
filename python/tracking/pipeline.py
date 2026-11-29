@@ -58,12 +58,7 @@ def _clamp_box(box: Box, shape: Sequence[int]) -> Box:
 
 
 class TrackedRadarPipeline:
-    """Vehicle-first radar pipeline with batched armor inference and role slots.
-
-    The two-stage association and slot-based identity accumulation are adapted
-    from HKUST Enterprize's RM2025 radar implementation (MIT, commit f12fe91),
-    while retaining this project's YOLOv5 models, projection and radio schema.
-    """
+    """Vehicle-first radar pipeline with batched armor inference and role slots."""
 
     def __init__(
         self,

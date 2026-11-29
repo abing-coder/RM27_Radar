@@ -102,7 +102,7 @@ referee_mode = normalize_transport_mode(config.get('referee', {}).get('transport
 telemetry_rate_hz = min(max(float(config.get('referee', {}).get('telemetry_rate_hz', 20.0)), 1.0), 30.0)
 serial_requested = referee_mode == 'legacy_serial'
 referee_transport = None
-match_run_id = str(os.environ.get('SHARK_MATCH_RUN_ID', '') or '').strip()
+match_run_id = str(os.environ.get('UPRISING_MATCH_RUN_ID', '') or '').strip()
 if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,87}', match_run_id):
     match_run_id = f"vision_{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
 try:
@@ -127,10 +127,10 @@ main_program_start_time = time.time()
 
 state = config['global']['state']  # R:红方/B:蓝方
 algorithm_mode = str(config.get('algorithm', {}).get('mode', 'legacy')).lower()
-if algorithm_mode not in ('hkust_tracker', 'legacy'):
-    print(f"未知算法模式 {algorithm_mode}，已回退到 legacy（2131aef 视觉链路）")
+if algorithm_mode not in ('tracker', 'legacy'):
+    print(f"未知算法模式 {algorithm_mode}，已回退到 legacy（逐帧视觉链路）")
     algorithm_mode = 'legacy'
-if algorithm_mode == 'hkust_tracker':
+if algorithm_mode == 'tracker':
     from tracking import TrackedRadarPipeline
     from tracking.types import TargetState
 tracked_targets_lock = threading.Lock()
@@ -182,7 +182,7 @@ if recording_selected_root is not None and not recording_selected_root.is_absolu
     recording_selected_root = Path(__file__).resolve().parent.parent / recording_selected_root
 recording_prefer_external = bool(recording_config.get('prefer_external', True))
 recording_external_directory = str(
-    recording_config.get('external_directory', 'SHARK-radar-recordings')
+    recording_config.get('external_directory', 'Uprising-radar-recordings')
 )
 report_runtime_status(recording_requested=record_video, recording=False)
 
@@ -1478,7 +1478,7 @@ def ser_send():
             else:
                 opponent_prefix = 'R'
                 ally_prefix = 'B'
-            if algorithm_mode == 'hkust_tracker':
+            if algorithm_mode == 'tracker':
                 with tracked_targets_lock:
                     target_snapshot = dict(tracked_targets)
                 valid_send_names = {
@@ -1553,7 +1553,7 @@ def ser_send():
                         fps=latest_vision_fps,
                         camera_fps=camera_frame_rate.snapshot(),
                         inference_ms=latest_inference_ms,
-                        filter_type=(algorithm_mode if algorithm_mode == 'hkust_tracker'
+                        filter_type=(algorithm_mode if algorithm_mode == 'tracker'
                                      else config['filter']['type']),
                     )
                     referee_transport.publish_telemetry(telemetry)
@@ -1817,7 +1817,7 @@ if referee_mode == 'radio_ros':
     )
     try:
         referee_transport.start()
-        print('radio_ros 本地桥接已启动，等待 shark-radar-radio 状态心跳；裁判串口由无线电侧独占')
+        print('radio_ros 本地桥接已启动，等待无线电通信端状态心跳；裁判串口由无线电侧独占')
         report_runtime_status(radio_ros_connected=False, radio_ros_error=None)
     except Exception as error:
         print(f'radio_ros 裁判通信降级，视觉推理继续运行: {error}')
@@ -1853,7 +1853,7 @@ detector = YOLOv5Detector(weights_path, img_size=car_img_size, data='configs/car
 detector_next = None
 armor_batch_active = False
 armor_batch_path = config.get('paths', {}).get('models', {}).get('armor_batch')
-if algorithm_mode == 'hkust_tracker' and armor_batch_path and os.path.exists(armor_batch_path):
+if algorithm_mode == 'tracker' and armor_batch_path and os.path.exists(armor_batch_path):
     try:
         detector_next = YOLOv5Detector(
             armor_batch_path,
@@ -1876,7 +1876,7 @@ if detector_next is None:
     detector_next = YOLOv5Detector(weights_path_next, data='configs/armor.yaml',
                                    conf_thres=armor_conf_threshold, iou_thres=0.2,
                                    img_size=armor_img_size,
-                                   max_det=16 if algorithm_mode == 'hkust_tracker' else 10,
+                                   max_det=16 if algorithm_mode == 'tracker' else 10,
                                    ui=algorithm_mode == 'legacy',
                                    openvino_device=openvino_device)
 print(f"推理尺寸: 车辆={car_img_size[1]}x{car_img_size[0]}, "
@@ -1891,7 +1891,7 @@ if algorithm_mode == 'legacy':
     print(f"多车同时识别: {'开启' if multi_car_recognition else '关闭（仅处理置信度最高的单车 ROI）'}")
 
 tracked_pipeline = None
-if algorithm_mode == 'hkust_tracker':
+if algorithm_mode == 'tracker':
     tracked_pipeline = TrackedRadarPipeline(
         config=config,
         car_detector=detector,
@@ -2037,7 +2037,7 @@ if record_video:
             f"编码器={recording_codec}，后台队列={recording_queue_size}"
         )
         recording_manifest = {
-            "schema": "shark.radar.vision_recording.v1",
+            "schema": "uprising.radar.vision_recording.v1",
             "match_run_id": match_run_id,
             "component_session_id": recording_directory.name,
             "started_at": time.time(),
@@ -2176,7 +2176,7 @@ def present_tracked_frame(map_frame, camera_frame, information_frame, started_at
         last_runtime_status_update = finished_at
 
     _ = draw_information_ui(vulnerability, state, information_frame)
-    cv2.putText(information_frame, "algorithm: hkust_tracker", (10, 330),
+    cv2.putText(information_frame, "algorithm: tracker", (10, 330),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 255), 2)
     cv2.putText(information_frame, "vulnerability_chances: " + str(double_vulnerability_chance),
                 (10, 370), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)

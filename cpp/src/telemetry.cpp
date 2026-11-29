@@ -66,7 +66,7 @@ std::string build_telemetry_json(const RadarConfig& cfg,
   }
 
   nlohmann::json payload = {
-      {"schema", "shark.radar.telemetry.v1"},
+      {"schema", "uprising.radar.telemetry.v1"},
       {"source_time", source_time},
       {"side", (cfg.side == 'R') ? "red" : "blue"},
       {"vision", {
@@ -76,7 +76,7 @@ std::string build_telemetry_json(const RadarConfig& cfg,
           {"processing_fps", std::round(fps * 100.0) / 100.0},
           {"camera_fps", nullptr},
           {"inference_ms", std::round(inference_ms * 100.0) / 100.0},
-          {"filter_type", "cpp_hkust_tracker"},
+          {"filter_type", "cpp_tracker"},
       }},
       {"robots", std::move(robots)},
   };
@@ -103,7 +103,7 @@ TelemetryPublisher::TelemetryPublisher(const RadarConfig& cfg)
         rclcpp::init(argc, nullptr);
         impl_->owns_init = true;
       }
-      impl_->node = rclcpp::Node::make_shared("shark_vision_radar_cpp");
+      impl_->node = rclcpp::Node::make_shared("uprising_vision_radar_cpp");
       impl_->pub = impl_->node->create_publisher<std_msgs::msg::String>(
           "/rm_radar_algorithm/telemetry", 10);
       std::cout << "[ROS2] Publishing telemetry on /rm_radar_algorithm/telemetry\n";

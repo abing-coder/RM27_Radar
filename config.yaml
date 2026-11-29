@@ -14,9 +14,9 @@ global:
     start_frame: 0  # 起始帧号
     playback_speed: 1  # 播放速度（1.0=正常速度）
 
-# 算法总开关：legacy=2131aef 视觉识别链路；hkust_tracker=可选的新车辆跟踪链路
+# 算法总开关：legacy=逐帧视觉识别链路；tracker=多目标车辆跟踪链路
 algorithm:
-  mode: 'hkust_tracker'
+  mode: 'tracker'
   vehicle_tracker:
     high_confidence: 0.30  # 只有达到该阈值的检测才能新建车辆轨迹，抑制背景误检
     low_confidence: 0.10  # 仅用于找回已经确认的遮挡车辆，不会据此新建车辆轨迹
@@ -50,9 +50,9 @@ recording:
   queue_size: 4  # 约0.2秒短缓冲，吸收编码抖动；满队列才计为真正的录像丢帧
   max_catchup_seconds: 1.0  # 主循环偶发停顿时允许补齐时间轴，避免成片时长被压缩
   prefer_external: true  # 优先写入已挂载、可写的外接块设备
-  external_directory: 'SHARK-radar-recordings'  # 外接硬盘中的录像根目录
+  external_directory: 'Uprising-radar-recordings'  # 外接硬盘中的录像根目录
   default_root: 'save_img'  # 未检测到外接硬盘时使用的项目内默认目录
-  selected_root: '/media/shark/Resources/SHARK-radar-recordings'  # 启动台中操作者确认的实际录像根目录；留空时仍按外接硬盘优先自动选择
+  selected_root: ''  # 启动台中操作者确认的实际录像根目录；留空时仍按外接硬盘优先自动选择
 
 projection:
   # 定位投影点来源：
@@ -143,7 +143,7 @@ serial: # 串口
   timeout: 1
 
 referee:
-  # 比赛默认通过同机 ROS2 与 shark-radar-radio 通信；仅显式选择 legacy_serial 才打开本项目串口。
+  # 比赛默认通过同机 ROS2 与无线电通信端通信；仅显式选择 legacy_serial 才打开本项目串口。
   transport: 'radio_ros'  # radio_ros / legacy_serial
   telemetry_rate_hz: 20.0  # ROS2 内部同步；裁判 0x0305 仍由无线电侧独立限为 4.8 Hz
 

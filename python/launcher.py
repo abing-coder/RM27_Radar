@@ -254,7 +254,7 @@ class MatchLauncher(QMainWindow):
         self.serial_devices = set()
         self.config = load_config(CONFIG_PATH)
 
-        self.setWindowTitle("SHARK 雷达比赛启动台")
+        self.setWindowTitle("Uprising 雷达比赛启动台")
         self.setMinimumSize(1100, 720)
         self.resize(1440, 900)
         self.setStyleSheet(APP_STYLE)
@@ -288,9 +288,9 @@ class MatchLauncher(QMainWindow):
 
         brand_layout = QVBoxLayout()
         brand_layout.setSpacing(2)
-        brand = QLabel("SHARK 雷达比赛启动台")
+        brand = QLabel("Uprising 雷达比赛启动台")
         brand.setObjectName("brand")
-        subtitle = QLabel("江南大学霞客湾校区 SHARK 战队 · RoboMaster 2026")
+        subtitle = QLabel("珠海科技学院 征途 Uprising 战队 · RoboMaster 2027")
         subtitle.setObjectName("subtitle")
         brand_layout.addWidget(brand)
         brand_layout.addWidget(subtitle)
@@ -356,9 +356,9 @@ class MatchLauncher(QMainWindow):
         match_form.addRow("图像输入", self.camera_mode)
 
         self.algorithm_mode = QComboBox()
-        self.algorithm_mode.addItem("2131aef 视觉识别链路（默认）", "legacy")
-        self.algorithm_mode.addItem("车辆跟踪 + 批量装甲板（可选）", "hkust_tracker")
-        self.algorithm_mode.setToolTip("默认使用 2131aef 的完整视觉识别链路")
+        self.algorithm_mode.addItem("逐帧视觉识别链路（legacy）", "legacy")
+        self.algorithm_mode.addItem("车辆跟踪 + 批量装甲板（推荐）", "tracker")
+        self.algorithm_mode.setToolTip("默认使用多目标车辆跟踪与批量装甲板识别链路")
         match_form.addRow("识别算法", self.algorithm_mode)
 
         toggles = QWidget()
@@ -742,7 +742,7 @@ class MatchLauncher(QMainWindow):
                 default_root,
                 prefer_external=True,
                 external_directory=recording_config.get(
-                    "external_directory", "SHARK-radar-recordings"
+                    "external_directory", "Uprising-radar-recordings"
                 ),
             )
         except Exception as error:
@@ -1077,14 +1077,14 @@ def _save_screenshot(window, output_path, app):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="SHARK 雷达比赛启动台")
+    parser = argparse.ArgumentParser(description="Uprising 雷达比赛启动台")
     parser.add_argument("--smoke-test", action="store_true", help="启动页面后立即退出")
     parser.add_argument("--screenshot", type=Path, help="保存页面截图后退出")
     parser.add_argument("--windowed", action="store_true", help="使用普通窗口而不是最大化")
     arguments = parser.parse_args()
 
     app = QApplication(sys.argv[:1])
-    app.setApplicationName("SHARK Radar Match Console")
+    app.setApplicationName("Uprising Radar Match Console")
     window = MatchLauncher()
     if arguments.windowed or arguments.smoke_test or arguments.screenshot:
         window.show()

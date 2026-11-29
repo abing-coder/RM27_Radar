@@ -16,9 +16,9 @@
 
 ![车辆与装甲板识别效果](docs/images/vision_detection.jpg)
 
-### 2. 多目标轨迹追踪模式（`hkust_tracker` + 动态 Batch）
+### 2. 多目标轨迹追踪模式（`tracker` + 动态 Batch）
 
-> 开启 `hkust_tracker` 后，每帧先用卡尔曼滤波跟踪车框，再将所有车的 ROI 统一缩放到 `320×320` 拼成一个动态 batch（C++ 端为异步多流并行池）一次推理，相比 `1280×1280` 静态拼图大幅降低了 CPU 耗时。
+> 开启 `tracker` 后，每帧先用卡尔曼滤波跟踪车框，再将所有车的 ROI 统一缩放到 `320×320` 拼成一个动态 batch（C++ 端为异步多流并行池）一次推理，相比 `1280×1280` 静态拼图大幅降低了 CPU 耗时。
 
 ![多目标追踪与动态 Batch 识别效果](docs/images/tracker_pipeline.jpg)
 
@@ -48,7 +48,7 @@ flowchart LR
 | 运行方式 | 装甲板推理方式 | 适用场景 |
 | --- | --- | --- |
 | **C++17 核心 `radar_vision_cpp`（主力推荐）** | `320×320` OpenVINO 异步多流并行（`THROUGHPUT`） | 赛场主力运行：零 PyTorch 运行时开销，内置自适应半透明 HUD（仅 `img` + `map_main` 双窗口），支持海康 MVS C++ SDK 与 ROS 2 遥测 |
-| Python `python/main.py`（`hkust_tracker`） | `320×320` 动态 batch 一次推理 | 调试对照、离线录像与比赛启动台联动 |
+| Python `python/main.py`（`tracker`） | `320×320` 动态 batch 一次推理 | 调试对照、离线录像与比赛启动台联动 |
 | Python `python/main.py`（`legacy`） | `1280×1280` 静态拼图推理 | 逐帧确认对照基线 |
 
 ---
@@ -177,9 +177,11 @@ RM27_Radar/
 
 1. **[JNU-SHARK/shark-radar-vision](https://github.com/JNU-SHARK/shark-radar-vision)**（MIT License）  
    本项目的上游基础工程，提供了双级 YOLO 识别、灯条几何与像素颜色防抖校验、双层仿射投影、轨迹追踪流水线、PyQt5 标定工具与比赛启动台等核心设计。
-2. **[ultralytics/yolov5](https://github.com/ultralytics/yolov5)**（GPL-3.0 License）  
+2. **HKUST ENTERPRIZE**（MIT License）  
+   级联轨迹追踪与基于槽位的机器人身份分配算法参考来源。
+3. **[ultralytics/yolov5](https://github.com/ultralytics/yolov5)**（GPL-3.0 License）  
    提供目标检测网络结构、预处理/后处理工具与 ONNX/OpenVINO 导出框架。
-3. **[openvinotoolkit/openvino](https://github.com/openvinotoolkit/openvino)**（Apache-2.0 License）  
+4. **[openvinotoolkit/openvino](https://github.com/openvinotoolkit/openvino)**（Apache-2.0 License）  
    提供 Intel NUC 平台高性能 CPU/iGPU 同步与异步多流深度学习推理引擎。
-4. **[OpenCV](https://opencv.org/)**、**[Eigen](https://eigen.tuxfamily.org/)**、**[yaml-cpp](https://github.com/jbeder/yaml-cpp)**、**[nlohmann/json](https://github.com/nlohmann/json)**  
+5. **[OpenCV](https://opencv.org/)**、**[Eigen](https://eigen.tuxfamily.org/)**、**[yaml-cpp](https://github.com/jbeder/yaml-cpp)**、**[nlohmann/json](https://github.com/nlohmann/json)**  
    为 C++17 实时视觉核心提供图像处理、矩阵滤波、配置解析与遥测序列化支持。
