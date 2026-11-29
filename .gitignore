@@ -145,3 +145,5 @@ calibration_backup_*/
 models/engine_backup_*/
 .runtime/
 cpp/build/
+*.stp
+*.step

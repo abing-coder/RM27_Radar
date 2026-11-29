@@ -510,15 +510,27 @@ def apply_occlusion_hold(filtered_data):
     return merged
 
 # 文件路径配置
+def _resolve_map_images(cfg):
+    paths_cfg = cfg.get('paths', {}) or {}
+    resolved = dict(paths_cfg.get('map_images', {}) or {})
+    season = str((cfg.get('global', {}) or {}).get('map_season', '') or '').strip()
+    presets = {str(k): v for k, v in (paths_cfg.get('map_presets', {}) or {}).items() if isinstance(v, dict)}
+    if season and season in presets:
+        resolved.update(presets[season])
+    return resolved
+
+
+resolved_map_images = _resolve_map_images(config)
+
 if state == 'R':
     loaded_arrays = np.load(config['paths']['calibration']['red'])
-    map_image = cv2.imread(config['paths']['map_images']['red'])
+    map_image = cv2.imread(resolved_map_images['red'])
 else:
     loaded_arrays = np.load(config['paths']['calibration']['blue'])
-    map_image = cv2.imread(config['paths']['map_images']['blue'])
+    map_image = cv2.imread(resolved_map_images['blue'])
 
-mask_image = cv2.imread(config['paths']['map_images']['mask'])
-map_backup = cv2.imread(config['paths']['map_images']['backup'])
+mask_image = cv2.imread(resolved_map_images['mask'])
+map_backup = cv2.imread(resolved_map_images['backup'])
 
 # 导入战场每个高度的不同仿射变化矩阵
 M_ground = loaded_arrays[0]  # 地面层、公路层

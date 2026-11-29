@@ -11,6 +11,7 @@ namespace radar {
 struct RadarConfig {
   // global
   char side = 'R';
+  std::string map_season;
   std::string camera_mode = "test";
   std::vector<int> map_size = {2800, 1500};
   std::string test_video_path;
@@ -96,10 +97,10 @@ struct RadarConfig {
   std::string test_img = "images/test_image.jpg";
   std::string calib_red = "arrays_test_red.npy";
   std::string calib_blue = "arrays_test_blue.npy";
-  std::string map_red = "images-2026/red.jpg";
-  std::string map_blue = "images-2026/blue.jpg";
-  std::string map_mask = "images-2026/map_mask26.jpg";
-  std::string map_backup = "images-2026/image_2026.jpg";
+  std::string map_red = "images-2027/red.jpg";
+  std::string map_blue = "images-2027/blue.jpg";
+  std::string map_mask = "images-2027/map_mask27.png";
+  std::string map_backup = "images-2027/image_2027.jpg";
   std::string car_model = "models/car_openvino_model";
   std::string armor_batch_model = "models/armor_batch_openvino_model";
 

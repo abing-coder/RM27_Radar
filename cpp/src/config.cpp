@@ -28,6 +28,7 @@ RadarConfig load_radar_config(const std::string& path) {
   if (auto g = root["global"]) {
     std::string st = read_or<std::string>(g, "state", "R");
     cfg.side = st.empty() ? 'R' : static_cast<char>(std::toupper(static_cast<unsigned char>(st[0])));
+    cfg.map_season = read_or<std::string>(g, "map_season", "");
     cfg.camera_mode = read_or<std::string>(g, "camera_mode", "test");
     if (g["map_size"] && g["map_size"].IsSequence() && g["map_size"].size() == 2) {
       cfg.map_size = {g["map_size"][0].as<int>(), g["map_size"][1].as<int>()};
@@ -129,6 +130,17 @@ RadarConfig load_radar_config(const std::string& path) {
       cfg.map_blue = read_or<std::string>(mi, "blue", cfg.map_blue);
       cfg.map_mask = read_or<std::string>(mi, "mask", cfg.map_mask);
       cfg.map_backup = read_or<std::string>(mi, "backup", cfg.map_backup);
+    }
+    if (!cfg.map_season.empty() && p["map_presets"] && p["map_presets"].IsMap()) {
+      for (const auto& kv : p["map_presets"]) {
+        if (kv.first.as<std::string>() == cfg.map_season && kv.second.IsMap()) {
+          cfg.map_red = read_or<std::string>(kv.second, "red", cfg.map_red);
+          cfg.map_blue = read_or<std::string>(kv.second, "blue", cfg.map_blue);
+          cfg.map_mask = read_or<std::string>(kv.second, "mask", cfg.map_mask);
+          cfg.map_backup = read_or<std::string>(kv.second, "backup", cfg.map_backup);
+          break;
+        }
+      }
     }
     if (auto md = p["models"]) {
       cfg.car_model = read_or<std::string>(md, "car", cfg.car_model);

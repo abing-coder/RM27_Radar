@@ -164,7 +164,9 @@ int main(int argc, char** argv) {
     std::cout << "Loaded config: " << config_path
               << " | side=" << cfg.side
               << " | camera_mode=" << cfg.camera_mode
-              << " | openvino_device=" << cfg.openvino_device << "\n";
+              << " | openvino_device=" << cfg.openvino_device
+              << " | map_season=" << (cfg.map_season.empty() ? "custom" : cfg.map_season)
+              << " | map=" << cfg.map_backup << "\n";
 
     radar::RadarVisionPipeline pipeline(cfg);
     radar::FrameSource source(cfg);

@@ -1,5 +1,6 @@
 global:
   state: 'B'  # 己方颜色 R/B，由手动标定窗口的“对方阵营”选项自动更新
+  map_season: '2027'  # 地图赛季切换: '2027' / '2026' / 'ultra2025'（留空或填 'custom' 则使用下方 paths.map_images）
   camera_mode: 'test'  # 'test':测试模式,'hik':海康相机,'video':USB相机（videocapture）
   # 多车同时识别：true=本帧所有车 ROI 拼接批量装甲板识别；false=仅对置信度最高的一辆车走装甲板与滤波
   multi_car_recognition: true
@@ -11,7 +12,7 @@ global:
     video_path: 'raw/ultra2025_radar_data/ultra2025_match.mp4'  # 测试视频（如果没有留空即可，可自动回退到静态图片测试）
     loop: True  # 是否循环播放
     start_frame: 0  # 起始帧号
-    playback_speed: 0.5  # 播放速度（1.0=正常速度）
+    playback_speed: 1  # 播放速度（1.0=正常速度）
 
 # 算法总开关：legacy=2131aef 视觉识别链路；hkust_tracker=可选的新车辆跟踪链路
 algorithm:
@@ -173,11 +174,27 @@ paths:
   calibration:
     red: 'arrays_test_red.npy' # 加载标定好的仿射变换矩阵
     blue: 'raw/ultra2025_radar_data/calibration/blue.npy'
-  map_images:
-    red: 'images-2026/red.jpg'  # 加载红方视角地图
-    blue: 'raw/ultra2025_radar_data/calibration/map_blue.jpg'
-    mask: 'raw/ultra2025_radar_data/calibration/map_mask.ultra2025.png' # 加载落点判断掩码
-    backup: 'raw/ultra2025_radar_data/calibration/map.jpg'
+  map_presets:
+    '2027':
+      red: 'images-2027/red.jpg'
+      blue: 'images-2027/blue.jpg'
+      mask: 'images-2027/map_mask27.png'
+      backup: 'images-2027/image_2027.jpg'
+    '2026':
+      red: 'images-2026/red.jpg'
+      blue: 'images-2026/blue.jpg'
+      mask: 'images-2026/map_mask26.jpg'
+      backup: 'images-2026/image_2026.jpg'
+    'ultra2025':
+      red: 'images-2026/red.jpg'
+      blue: 'raw/ultra2025_radar_data/calibration/map_blue.jpg'
+      mask: 'raw/ultra2025_radar_data/calibration/map_mask.ultra2025.png'
+      backup: 'raw/ultra2025_radar_data/calibration/map.jpg'
+  map_images:  # 自定义/兼容旧配置；当 global.map_season 命中 map_presets 时自动使用对应赛季地图
+    red: 'images-2027/red.jpg'
+    blue: 'images-2027/blue.jpg'
+    mask: 'images-2027/map_mask27.png'
+    backup: 'images-2027/image_2027.jpg'
   models:
     car: 'models/car_openvino_model'
     armor: 'models/armor_openvino_model'

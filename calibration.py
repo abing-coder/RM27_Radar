@@ -424,7 +424,13 @@ class MyUI(QWidget):
     def load_side_assets(self):
         side_key = 'red' if self.state == 'R' else 'blue'
         self.save_path = config['paths']['calibration'][side_key]
-        right_image_path = config['paths']['map_images'][side_key]
+        paths_cfg = config.get('paths', {}) or {}
+        resolved_maps = dict(paths_cfg.get('map_images', {}) or {})
+        season = str((config.get('global', {}) or {}).get('map_season', '') or '').strip()
+        presets = {str(k): v for k, v in (paths_cfg.get('map_presets', {}) or {}).items() if isinstance(v, dict)}
+        if season and season in presets:
+            resolved_maps.update(presets[season])
+        right_image_path = resolved_maps[side_key]
         right_image = cv2.imread(right_image_path)
         if right_image is None:
             raise FileNotFoundError(f"无法读取标定地图: {right_image_path}")
