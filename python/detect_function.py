@@ -14,7 +14,7 @@ if platform.system() == 'Windows':
 import cv2
 
 FILE = Path(__file__).resolve()
-ROOT = FILE.parents[0]  # 定义YOLOv5的根目录
+ROOT = FILE.parents[1]  # 定义YOLOv5的根目录
 if str(ROOT) not in sys.path:
     sys.path.append(str(ROOT))  # 将YOLOv5的根目录添加到环境变量中（程序结束后删除）
 ROOT = Path(os.path.relpath(ROOT, Path.cwd()))  # relative

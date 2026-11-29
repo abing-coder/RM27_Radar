@@ -5,8 +5,14 @@
 """
 import importlib.util
 import os
+from pathlib import Path
 import re
 import sys
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+for _p in (str(PROJECT_ROOT), str(PROJECT_ROOT / "python"), str(PROJECT_ROOT / "third_party")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 
 def _force_pyqt5_qt_plugin_path():
@@ -914,7 +920,7 @@ class MyUI(QWidget):
         if bool(config.get('calibration', {}).get('run_after_save', False)):
             print('标定完成，自动启动 main.py')
             sys.stdout.flush()
-            os.execv(sys.executable, [sys.executable, '-u', 'main.py'])
+            os.execv(sys.executable, [sys.executable, '-u', str(PROJECT_ROOT / 'python' / 'main.py')])
         sys.exit()
 
     def convert_cvimage_to_pixmap(self, cvimage):

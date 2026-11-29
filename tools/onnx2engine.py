@@ -1,4 +1,11 @@
+from pathlib import Path
 import platform
+import sys
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+for _p in (str(PROJECT_ROOT), str(PROJECT_ROOT / "tools")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from export import export_onnx
 from utils.general import (LOGGER, check_requirements, check_version,

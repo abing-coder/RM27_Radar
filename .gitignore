@@ -147,3 +147,4 @@ models/engine_backup_*/
 cpp/build/
 *.stp
 *.step
+.idea/

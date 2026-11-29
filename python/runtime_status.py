@@ -5,7 +5,7 @@ import threading
 from pathlib import Path
 
 
-PROJECT_ROOT = Path(__file__).resolve().parent
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 STATUS_PATH = PROJECT_ROOT / ".runtime" / "radar_status.json"
 _STATUS_LOCK = threading.Lock()
 

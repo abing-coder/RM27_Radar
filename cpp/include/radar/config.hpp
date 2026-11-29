@@ -94,13 +94,13 @@ struct RadarConfig {
   } vehicle_color;
 
   // paths
-  std::string test_img = "images/test_image.jpg";
-  std::string calib_red = "arrays_test_red.npy";
-  std::string calib_blue = "arrays_test_blue.npy";
-  std::string map_red = "images-2027/red.jpg";
-  std::string map_blue = "images-2027/blue.jpg";
-  std::string map_mask = "images-2027/map_mask27.png";
-  std::string map_backup = "images-2027/image_2027.jpg";
+  std::string test_img = "assets/test_images/test_image.jpg";
+  std::string calib_red = "assets/calibration/arrays_test_red.npy";
+  std::string calib_blue = "assets/calibration/arrays_test_blue.npy";
+  std::string map_red = "assets/maps/2027/red.jpg";
+  std::string map_blue = "assets/maps/2027/blue.jpg";
+  std::string map_mask = "assets/maps/2027/map_mask27.png";
+  std::string map_backup = "assets/maps/2027/image_2027.jpg";
   std::string car_model = "models/car_openvino_model";
   std::string armor_batch_model = "models/armor_batch_openvino_model";
 

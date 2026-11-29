@@ -37,9 +37,9 @@ def main() -> int:
         shutil.copy2(weights, temporary_weights)
         command = [
             sys.executable,
-            str(PROJECT_ROOT / "export.py"),
+            str(PROJECT_ROOT / "tools/export.py"),
             "--weights", str(temporary_weights),
-            "--data", str(PROJECT_ROOT / "yaml/armor.yaml"),
+            "--data", str(PROJECT_ROOT / "configs/armor.yaml"),
             "--include", "engine",
             "--imgsz", "320", "320",
             "--batch-size", "16",

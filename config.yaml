@@ -170,31 +170,31 @@ filter_compare:
 
 paths:
   # test_img: 'images/test1.jpg' # 测试图片
-  test_img: 'images/test_image.jpg' # 测试图片
+  test_img: 'assets/test_images/test_image.jpg' # 测试图片
   calibration:
-    red: 'arrays_test_red.npy' # 加载标定好的仿射变换矩阵
+    red: 'assets/calibration/arrays_test_red.npy' # 加载标定好的仿射变换矩阵
     blue: 'raw/ultra2025_radar_data/calibration/blue.npy'
   map_presets:
     '2027':
-      red: 'images-2027/red.jpg'
-      blue: 'images-2027/blue.jpg'
-      mask: 'images-2027/map_mask27.png'
-      backup: 'images-2027/image_2027.jpg'
+      red: 'assets/maps/2027/red.jpg'
+      blue: 'assets/maps/2027/blue.jpg'
+      mask: 'assets/maps/2027/map_mask27.png'
+      backup: 'assets/maps/2027/image_2027.jpg'
     '2026':
-      red: 'images-2026/red.jpg'
-      blue: 'images-2026/blue.jpg'
-      mask: 'images-2026/map_mask26.jpg'
-      backup: 'images-2026/image_2026.jpg'
+      red: 'assets/maps/2026/red.jpg'
+      blue: 'assets/maps/2026/blue.jpg'
+      mask: 'assets/maps/2026/map_mask26.jpg'
+      backup: 'assets/maps/2026/image_2026.jpg'
     'ultra2025':
-      red: 'images-2026/red.jpg'
+      red: 'assets/maps/2026/red.jpg'
       blue: 'raw/ultra2025_radar_data/calibration/map_blue.jpg'
       mask: 'raw/ultra2025_radar_data/calibration/map_mask.ultra2025.png'
       backup: 'raw/ultra2025_radar_data/calibration/map.jpg'
   map_images:  # 自定义/兼容旧配置；当 global.map_season 命中 map_presets 时自动使用对应赛季地图
-    red: 'images-2027/red.jpg'
-    blue: 'images-2027/blue.jpg'
-    mask: 'images-2027/map_mask27.png'
-    backup: 'images-2027/image_2027.jpg'
+    red: 'assets/maps/2027/red.jpg'
+    blue: 'assets/maps/2027/blue.jpg'
+    mask: 'assets/maps/2027/map_mask27.png'
+    backup: 'assets/maps/2027/image_2027.jpg'
   models:
     car: 'models/car_openvino_model'
     armor: 'models/armor_openvino_model'

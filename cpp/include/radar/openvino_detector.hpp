@@ -34,7 +34,7 @@ class OpenVinoCarDetector {
                        int input_w,
                        int input_h,
                        const std::string& device = "CPU",
-                       const std::string& fallback_yaml = "yaml/car.yaml");
+                       const std::string& fallback_yaml = "configs/car.yaml");
 
   std::vector<CarDetection> detect(const cv::Mat& frame,
                                    float conf_thres,
@@ -59,7 +59,7 @@ class OpenVinoArmorAsyncDetector {
                               int roi_size,
                               const std::string& device = "CPU",
                               size_t pool_size = 16,
-                              const std::string& fallback_yaml = "yaml/armor.yaml");
+                              const std::string& fallback_yaml = "configs/armor.yaml");
 
   std::vector<std::vector<ArmorDetection>> detect_rois_async(
       const cv::Mat& frame,

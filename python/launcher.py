@@ -6,6 +6,11 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+for _p in (str(PROJECT_ROOT), str(PROJECT_ROOT / "python")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 
 def _force_pyqt5_qt_plugin_path():
     spec = importlib.util.find_spec("PyQt5")
@@ -59,7 +64,6 @@ from recording_storage import suggest_recording_storage
 from runtime_status import clear_runtime_status, read_runtime_status
 
 
-PROJECT_ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = PROJECT_ROOT / "config.yaml"
 REFEREE_FRESH_SECONDS = 2.0
 
@@ -851,7 +855,7 @@ class MatchLauncher(QMainWindow):
             return
 
         clear_runtime_status()
-        script_name = "calibration.py" if kind == "calibration" else "main.py"
+        script_name = str(PROJECT_ROOT / "python" / ("calibration.py" if kind == "calibration" else "main.py"))
         self.process = QProcess(self)
         self.process_kind = kind
         self.process.setWorkingDirectory(str(PROJECT_ROOT))

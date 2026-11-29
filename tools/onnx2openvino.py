@@ -5,8 +5,13 @@ from __future__ import annotations
 
 import argparse
 import inspect
+import sys
 import tempfile
 from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 import openvino as ov
 import torch
@@ -14,9 +19,6 @@ import yaml
 
 from models.experimental import attempt_load
 from models.yolo import Detect
-
-
-PROJECT_ROOT = Path(__file__).resolve().parent
 
 
 def _load_yaml_metadata(yaml_path: Path) -> dict:
@@ -110,20 +112,20 @@ def main() -> int:
     convert_onnx_to_openvino(
         PROJECT_ROOT / "models/car.onnx",
         PROJECT_ROOT / "models/car_openvino_model",
-        _load_yaml_metadata(PROJECT_ROOT / "yaml/car.yaml"),
+        _load_yaml_metadata(PROJECT_ROOT / "configs/car.yaml"),
         fp16=fp16,
     )
     convert_onnx_to_openvino(
         PROJECT_ROOT / "models/armor.onnx",
         PROJECT_ROOT / "models/armor_openvino_model",
-        _load_yaml_metadata(PROJECT_ROOT / "yaml/armor.yaml"),
+        _load_yaml_metadata(PROJECT_ROOT / "configs/armor.yaml"),
         fp16=fp16,
     )
     if not args.skip_batch:
         build_dynamic_armor_openvino(
             PROJECT_ROOT / "models/armor.pt",
             PROJECT_ROOT / "models/armor_batch_openvino_model",
-            PROJECT_ROOT / "yaml/armor.yaml",
+            PROJECT_ROOT / "configs/armor.yaml",
             fp16=fp16,
             img_size=320,
         )

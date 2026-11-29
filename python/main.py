@@ -16,6 +16,12 @@ import random
 import string
 from collections import deque
 from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+for _p in (str(PROJECT_ROOT), str(PROJECT_ROOT / "python"), str(PROJECT_ROOT / "third_party")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import serial
 from camera_availability import wait_for_initial_camera_frame
 from information_ui import draw_information_ui
@@ -169,11 +175,11 @@ recording_map_max_width = int(recording_config.get('map_max_width', 1920))
 recording_camera_max_width = int(recording_config.get('camera_max_width', 2560))
 recording_default_root = Path(recording_config.get('default_root', 'save_img'))
 if not recording_default_root.is_absolute():
-    recording_default_root = Path(__file__).resolve().parent / recording_default_root
+    recording_default_root = Path(__file__).resolve().parent.parent / recording_default_root
 recording_selected_root_text = str(recording_config.get('selected_root', '') or '').strip()
 recording_selected_root = Path(recording_selected_root_text) if recording_selected_root_text else None
 if recording_selected_root is not None and not recording_selected_root.is_absolute():
-    recording_selected_root = Path(__file__).resolve().parent / recording_selected_root
+    recording_selected_root = Path(__file__).resolve().parent.parent / recording_selected_root
 recording_prefer_external = bool(recording_config.get('prefer_external', True))
 recording_external_directory = str(
     recording_config.get('external_directory', 'SHARK-radar-recordings')
@@ -1840,7 +1846,7 @@ if compare_enabled:
 # 加载模型，实例化机器人检测器和装甲板检测器 yolov5
 weights_path = config['paths']['models']['car']
 weights_path_next = config['paths']['models']['armor']
-detector = YOLOv5Detector(weights_path, img_size=car_img_size, data='yaml/car.yaml',
+detector = YOLOv5Detector(weights_path, img_size=car_img_size, data='configs/car.yaml',
                           conf_thres=vehicle_low_confidence,
                           iou_thres=0.5, max_det=14, ui=True,
                           openvino_device=openvino_device)
@@ -1851,7 +1857,7 @@ if algorithm_mode == 'hkust_tracker' and armor_batch_path and os.path.exists(arm
     try:
         detector_next = YOLOv5Detector(
             armor_batch_path,
-            data='yaml/armor.yaml',
+            data='configs/armor.yaml',
             conf_thres=armor_conf_threshold,
             iou_thres=0.2,
             img_size=(320, 320),
@@ -1867,7 +1873,7 @@ if algorithm_mode == 'hkust_tracker' and armor_batch_path and os.path.exists(arm
         detector_next = None
         print(f"动态装甲板 batch 引擎加载失败，使用静态 4x4 拼图: {error}")
 if detector_next is None:
-    detector_next = YOLOv5Detector(weights_path_next, data='yaml/armor.yaml',
+    detector_next = YOLOv5Detector(weights_path_next, data='configs/armor.yaml',
                                    conf_thres=armor_conf_threshold, iou_thres=0.2,
                                    img_size=armor_img_size,
                                    max_det=16 if algorithm_mode == 'hkust_tracker' else 10,

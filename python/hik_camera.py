@@ -3,15 +3,17 @@ import os
 import sys
 import numpy as np
 from os import getcwd
+from pathlib import Path
 import cv2
 # import msvcrt
 from ctypes import *
 
-if sys.platform.startswith("win"):    
-    sys.path.append("./MvImport")
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if sys.platform.startswith("win"):
+    sys.path.append(str(PROJECT_ROOT / "third_party" / "MvImport"))
     from MvImport.MvCameraControl_class import *
 else:
-    sys.path.append("./MvImport_Linux")
+    sys.path.append(str(PROJECT_ROOT / "third_party" / "MvImport_Linux"))
     from MvImport_Linux.MvCameraControl_class import *
 
 global img_test

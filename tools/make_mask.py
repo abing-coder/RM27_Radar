@@ -86,10 +86,10 @@ def create_irregular_mask(image_path):
     cv2.destroyAllWindows()
 
     # 保存掩码图像
-    cv2.imwrite("images-2027/map_mask27.png", mask_image)
-    print("Mask image saved as 'images-2027/map_mask27.png'.")
+    cv2.imwrite("assets/maps/2027/map_mask27.png", mask_image)
+    print("Mask image saved as 'assets/maps/2027/map_mask27.png'.")
 
 # 使用示例
 if __name__ == "__main__":
     # 替换为你的图像路径
-    create_irregular_mask("images-2027/blue.jpg")
+    create_irregular_mask("assets/maps/2027/blue.jpg")

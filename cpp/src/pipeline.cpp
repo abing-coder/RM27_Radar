@@ -28,8 +28,8 @@ std::vector<std::string> filter_robot_class_names(const std::vector<std::string>
 
 RadarVisionPipeline::RadarVisionPipeline(const RadarConfig& cfg)
     : cfg_(cfg),
-      car_detector_(cfg.car_model, cfg.car_img_w, cfg.car_img_h, cfg.openvino_device, "yaml/car.yaml"),
-      armor_detector_(cfg.armor_batch_model, cfg.armor_roi.size, cfg.openvino_device, 16, "yaml/armor.yaml"),
+      car_detector_(cfg.car_model, cfg.car_img_w, cfg.car_img_h, cfg.openvino_device, "configs/car.yaml"),
+      armor_detector_(cfg.armor_batch_model, cfg.armor_roi.size, cfg.openvino_device, 16, "configs/armor.yaml"),
       projector_(cfg),
       tracker_(cfg.vehicle_tracker.high_confidence,
                cfg.vehicle_tracker.low_confidence,
