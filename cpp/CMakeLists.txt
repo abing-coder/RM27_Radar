@@ -11,11 +11,16 @@ endif()
 
 option(RADAR_ENABLE_ROS2 "Enable ROS 2 telemetry publisher (rclcpp + std_msgs)" OFF)
 
-# Locate OpenVINO 2026+ runtime
+# Locate OpenVINO 2026+ runtime (or installed OpenVINO 2024/2025 toolkits)
 list(APPEND CMAKE_PREFIX_PATH
   "/opt/intel/openvino_2026/runtime/cmake"
   "/opt/intel/openvino/runtime/cmake"
 )
+file(GLOB _RADAR_OV_CMAKE_DIRS "/opt/intel/openvino*/runtime/cmake")
+if(_RADAR_OV_CMAKE_DIRS)
+  list(SORT _RADAR_OV_CMAKE_DIRS ORDER DESCENDING)
+  list(APPEND CMAKE_PREFIX_PATH ${_RADAR_OV_CMAKE_DIRS})
+endif()
 
 find_package(OpenVINO REQUIRED COMPONENTS Runtime)
 find_package(OpenCV REQUIRED)
@@ -26,6 +31,13 @@ find_package(nlohmann_json QUIET)
 set(RADAR_OV_LIBDIR "/opt/intel/openvino_2026/runtime/lib/intel64")
 if(NOT EXISTS "${RADAR_OV_LIBDIR}")
   set(RADAR_OV_LIBDIR "/opt/intel/openvino/runtime/lib/intel64")
+endif()
+if(NOT EXISTS "${RADAR_OV_LIBDIR}" AND DEFINED OpenVINO_DIR)
+  get_filename_component(_RADAR_OV_RUNTIME_DIR "${OpenVINO_DIR}" DIRECTORY)
+  set(RADAR_OV_LIBDIR "${_RADAR_OV_RUNTIME_DIR}/lib/intel64")
+  if(EXISTS "${_RADAR_OV_RUNTIME_DIR}/3rdparty/tbb/lib")
+    list(APPEND RADAR_RPATHS "${_RADAR_OV_RUNTIME_DIR}/3rdparty/tbb/lib")
+  endif()
 endif()
 
 set(RADAR_SOURCES

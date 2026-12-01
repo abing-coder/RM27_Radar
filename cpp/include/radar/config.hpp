@@ -33,6 +33,7 @@ struct RadarConfig {
     int size = 320;
     double margin_ratio = 0.08;
     int top_k = 2;
+    int refresh_interval = 1;
   } armor_roi;
 
   struct {
@@ -55,6 +56,9 @@ struct RadarConfig {
   int car_img_w = 640;
   double armor_conf_threshold = 0.40;
   std::string openvino_device = "CPU";
+  std::string car_openvino_device;
+  std::string armor_openvino_device;
+  std::string openvino_cache_dir = ".runtime/ov_cache";
 
   // vehicle_color_hold
   struct {

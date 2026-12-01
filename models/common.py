@@ -379,6 +379,12 @@ class DetectMultiBackend(nn.Module):
             except ImportError:
                 from openvino.runtime import Core, Layout
             ie = Core()
+            try:
+                cache_dir = Path('.runtime/ov_cache')
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                ie.set_property({'CACHE_DIR': str(cache_dir)})
+            except Exception:
+                pass
             if not Path(w).is_file():  # if not *.xml
                 w = next(Path(w).glob('*.xml'))  # get *.xml file from *_openvino_model dir
             network = ie.read_model(model=str(w), weights=str(Path(w).with_suffix('.bin')))
@@ -668,7 +674,10 @@ class DetectMultiBackend(nn.Module):
     def _model_type(p='path/to/model.pt'):
         # Return model type from model path, i.e. path='path/to/model.onnx' -> type=onnx
         # types = [pt, jit, onnx, xml, engine, coreml, saved_model, pb, tflite, edgetpu, tfjs, paddle]
-        from export import export_formats
+        try:
+            from tools.export import export_formats
+        except ImportError:
+            from export import export_formats
         from utils.downloads import is_url
         sf = list(export_formats().Suffix)  # export suffixes
         if Path(p).suffix.lower() == '.xml':

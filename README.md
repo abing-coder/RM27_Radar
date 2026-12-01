@@ -1,6 +1,6 @@
 # RM27_Radar — 珠海科技学院 征途 Uprising 战队 2027 赛季雷达站视觉方案
 
-本仓库为 **珠海科技学院 征途 Uprising 战队** 面向 **RoboMaster 2027 超级对抗赛** 的雷达站视觉系统方案，针对赛场 **Intel NUC（无独立显卡，纯 CPU / 核显 + OpenVINO）** 平台进行了深度适配与工程化重构。
+本仓库为 **珠海科技学院 征途 Uprising 战队** 面向 **RoboMaster 2027 超级对抗赛** 的雷达站视觉系统方案，针对赛场 **Intel NUC（无独立显卡，CPU / Arc 核显 + NPU 异构 OpenVINO）** 平台进行了深度适配与工程化重构。
 
 系统采用 **C++17 实时视觉核心 + Python 标定与工具链** 的混合架构：通过架设单目工业相机俯视赛场，完成车辆检测、装甲板 ROI 异步识别、灯条颜色校验、双层仿射投影坐标解算以及卡尔曼滤波与盲区预测，最终将全场机器人坐标映射至 `2800 × 1500`（单位：cm）赛场地图并输出至裁判通信链路。
 
@@ -34,9 +34,9 @@
 
 ```mermaid
 flowchart LR
-  CAM["取图<br/>海康 MVS / USB / 测试视频"] --> CAR["车辆检测<br/>OpenVINO 640x640"]
+  CAM["取图<br/>海康 MVS / USB / 测试视频"] --> CAR["车辆检测<br/>OpenVINO 640x640 (GPU)"]
   CAR --> ROI["裁剪每辆车 ROI"]
-  ROI --> ARM["装甲板识别<br/>320x320 异步多流 / 动态 Batch"]
+  ROI --> ARM["装甲板识别<br/>320x320 异步多流 (NPU/GPU)"]
   ARM --> CLR["灯条颜色校验 + 连续帧确认"]
   CLR --> PRJ["双层仿射投影<br/>地面层 / 高地层掩码"]
   PRJ --> FLT["滑窗 / 门控卡尔曼滤波 + 盲区预测"]
@@ -47,31 +47,100 @@ flowchart LR
 
 | 运行方式 | 装甲板推理方式 | 适用场景 |
 | --- | --- | --- |
-| **C++17 核心 `radar_vision_cpp`（主力推荐）** | `320×320` OpenVINO 异步多流并行（`THROUGHPUT`） | 赛场主力运行：零 PyTorch 运行时开销，内置自适应半透明 HUD（仅 `img` + `map_main` 双窗口），支持海康 MVS C++ SDK 与 ROS 2 遥测 |
-| Python `python/main.py`（`tracker`） | `320×320` 动态 batch 一次推理 | 调试对照、离线录像与比赛启动台联动 |
+| **C++17 核心 `radar_vision_cpp`（主力推荐）** | `320×320` OpenVINO 异步多流并行（`THROUGHPUT`，默认 `car→GPU`、`armor→NPU` 异构分工并支持 `NPU → GPU → CPU` 自动回退） | 赛场主力运行：零 PyTorch 运行时开销，内置 `PrePostProcessor`（`u8 NHWC BGR` 硬件融合预处理）、`.runtime/ov_cache` 编译缓存、自适应半透明 HUD 与可选跳帧复检（`refresh_interval`），支持海康 MVS C++ SDK 与 ROS 2 遥测 |
+| Python `python/main.py`（`tracker`） | `320×320` 动态 batch 一次推理（默认 `GPU`） | 调试对照、离线录像与比赛启动台联动 |
 | Python `python/main.py`（`legacy`） | `1280×1280` 静态拼图推理 | 逐帧确认对照基线 |
+
+### GPU + NPU 异构推理架构与实测性能（纯 FP16 无量化）
+
+在不做任何模型量化（保留原模型 FP16 IR 精度）的前提下，C++17 核心针对 Intel Core Ultra（Arc 核显 + AI Boost NPU）做了如下工程优化：
+
+1. **异构设备分工（`car → GPU`、`armor → NPU`）**：
+   - `car` 模型（`640×640` 单请求 `LATENCY`）计算密度高，放在 **Intel Arc GPU** 上单帧推理仅 `6.47 ms`（NPU 为 `11.51 ms`）；
+   - `armor_batch` 模型（`320×320` 多车异步 `THROUGHPUT`）并发小请求多，放在 **Intel NPU** 上可避开核显调度开销，8 车异步 `22.99 ms`（4 车 `11.75 ms`、2 车 `7.18 ms`，显著快于 GPU 异步的 `32.64 ms`），同时避免与桌面渲染争抢核显队列；
+   - 支持 **`NPU → GPU → CPU` 自动回退**：老款无 NPU 或未启用权限的机器也可无缝运行。
+2. **零量化管线加速细节**：
+   - **OpenVINO `PrePostProcessor` + 零拷贝 Letterbox**：将 BGR→RGB、转 `f32`、除以 `255` 和 NHWC→NCHW 融合进计算图内执行，CPU 侧仅做直接写入 tensor 内存的 `u8` letterbox 缩放；
+   - **共享 `ov::Core` + `.runtime/ov_cache` 缓存**：避免重复初始化并缓存 GPU/NPU kernel 编译产物，显著缩短二次启动时间；
+   - **确认目标跳帧复检（可选）**：通过 `algorithm.armor_roi.refresh_interval` 控制已确认身份车辆的装甲板复检间隔（`1`=每帧全检；设为 `2~3` 时未确认车辆仍每帧检测，已锁定目标间隔复检并保留证据分）；
+   - **`--headless` 模式免渲染**：命令行无界面测试（且未指定 `--save-dir`）时跳过相机与地图绘图拷贝。
+
+**实测性能对比（Intel Core Ultra 5 225H，Ubuntu 22.04，OpenVINO 2025.3，纯 FP16 无量化）**：
+
+| 测试场景 | 优化前（纯 CPU） | 优化后（GPU + NPU，全帧全检 `refresh_interval=1`） | 开启 3 帧复检（`refresh_interval=3`） |
+| --- | --- | --- | --- |
+| **8 车满载静态图**（`3072×2048`，7 个确认目标完全一致） | `137.9 ms` (**7.25 FPS**) | `39.3 ms` (**25.42 FPS**，**3.5×**) | `28.5 ms` (**35.07 FPS**，**4.8×**) |
+| **测试视频 `ultra2025_match.mp4`**（`1300×900`，第 100 帧起） | `70.4 ms` (**14.20 FPS**，0 装甲板) | `15.4 ms` (**64.95 FPS**，**4.6×**) | — |
+
+可在 [config.yaml](config.yaml) 中随时调整异构设备与复检间隔：
+
+```yaml
+algorithm:
+  armor_roi:
+    refresh_interval: 1        # 1=每帧全检；设为 2~3 可进一步提升多车帧率
+
+inference:
+  openvino_device: 'GPU'       # Python 端推理设备，同时作为 C++ 端默认回退设备
+  car_openvino_device: 'GPU'   # C++ 车辆检测设备（Core Ultra 推荐 GPU）
+  armor_openvino_device: 'NPU' # C++ 装甲板异步池设备（Core Ultra 推荐 NPU，不可用自动回退 GPU/CPU）
+  openvino_cache_dir: '.runtime/ov_cache'
+```
 
 ---
 
 ## 快速上手
 
-### 1. 编译与运行 C++17 核心（推荐）
+### 1. Intel 核显（iGPU）与 NPU 驱动安装（Ubuntu 22.04 + Core Ultra）
 
-依赖：OpenVINO Runtime（推荐 2026）、OpenCV、Eigen3、yaml-cpp、nlohmann-json；可选海康 `/opt/MVS` SDK 与 ROS 2 Humble。
+Ubuntu 22.04 默认软件源中的 OpenCL 驱动版本过旧，无法支持 Intel Core Ultra（Arrow Lake）核显与 NPU。若需启用 GPU + NPU 硬件加速，请先确保系统为 **Ubuntu 22.04（Jammy）且 Linux 内核 ≥ 6.8（HWE 内核已自带 `i915` 核显与 `intel_vpu` NPU 内核驱动）**，然后运行仓库内置脚本一键安装用户态驱动与设备权限：
 
 ```bash
-# 1. 编译（如需开启 ROS 2 遥测发布，追加 -DRADAR_ENABLE_ROS2=ON）
+sudo bash scripts/install_intel_gpu_npu.sh
+# 安装完成后请重新登录终端（或执行 newgrp render）使 render 用户组权限生效
+```
+
+该脚本安装的具体驱动与权限配置如下（不修改 Linux 内核）：
+
+| 硬件单元 | 驱动/组件包 | 版本与来源 | 作用 |
+| --- | --- | --- | --- |
+| **Intel Arc 核显 (iGPU)** | `intel-opencl-icd` | `25.18.33578.15-1146~22.04`（Intel 官方 `jammy unified` 源） | Intel OpenCL 核显推理运行时 |
+| **Intel Arc 核显 (iGPU)** | `libze-intel-gpu1`、`libze1` | `25.18.33578.15-1146~22.04` / `1.21.9.0-1136~22.04` | Intel Level Zero 核显驱动与加载器 |
+| **核显配套编译库与工具** | `libigc2`、`libigdfcl2`、`intel-igc-cm`、`libigdgmm12`、`clinfo` | Intel `jammy unified` 源 / Ubuntu Universe | OpenCL/Level Zero 内核编译、显存管理与设备查询 |
+| **Intel AI Boost (NPU)** | `intel-driver-compiler-npu` | `v1.26.0`（GitHub `intel/linux-npu-driver` `ubuntu2204` 版） | NPU 模型编译器 |
+| **Intel AI Boost (NPU)** | `intel-fw-npu` | `v1.26.0` | NPU 运行固件 |
+| **Intel AI Boost (NPU)** | `intel-level-zero-npu` | `v1.26.0` | Level Zero NPU 用户态驱动 |
+| **设备访问权限** | `usermod -aG render,video` + `/etc/udev/rules.d/10-intel-vpu.rules` | 系统配置 | 允许普通用户访问 `/dev/dri/renderD128` 与 `/dev/accel/accel0`（`root:render 0660`） |
+
+> 注：若部署在 **Ubuntu 24.04**，需改用 `noble` 软件源和 `ubuntu2404` 对应的 NPU 安装包；若部署在无 NPU 的老款 Intel NUC 上，同样可执行该脚本启用核显，`radar_vision_cpp` 会自动将 `armor_openvino_device: 'NPU'` 回退至 `GPU`/`CPU`。
+
+验证 OpenVINO 是否识别到 `GPU` 与 `NPU`：
+
+```bash
+source /opt/intel/openvino2025.3/setupvars.sh
+python3 -c "import openvino as ov; c = ov.Core(); print(c.available_devices)"
+# 预期输出包含: ['CPU', 'GPU', 'NPU']
+```
+
+### 2. 编译与运行 C++17 核心（推荐）
+
+依赖：OpenVINO Runtime（推荐 `2025.3+` / `2026`，CMake 会自动扫描 `/opt/intel/openvino*/runtime/cmake`）、OpenCV、Eigen3、yaml-cpp、nlohmann-json；可选海康 `/opt/MVS` SDK 与 ROS 2 Humble。
+
+```bash
+# 1. 加载 OpenVINO（若使用 ROS 2 遥测，请先 source /opt/ros/humble/setup.sh）
+source /opt/intel/openvino2025.3/setupvars.sh
+
+# 2. 编译（如需开启 ROS 2 遥测发布，追加 -DRADAR_ENABLE_ROS2=ON）
 cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release
 cmake --build cpp/build -j
 
-# 2. 运行（自动读取 config.yaml，显示 img 与 map_main 双窗口，img 左上角内置 HUD，按 q 或 Esc 退出）
+# 3. 运行（自动读取 config.yaml，显示 img 与 map_main 双窗口，img 左上角内置 HUD，按 q 或 Esc 退出）
 ./cpp/build/radar_vision_cpp --config config.yaml
 
-# 3. 无界面测试模式（运行 10 帧并打印各阶段耗时）
-./cpp/build/radar_vision_cpp --config config.yaml --headless --frames 10
+# 4. 无界面测试模式（运行 15 帧并打印各阶段耗时）
+./cpp/build/radar_vision_cpp --config config.yaml --headless --frames 15
 ```
 
-### 2. Python 环境安装（用于标定工具、模型转换、启动台与单元测试）
+### 3. Python 环境安装（用于标定工具、模型转换、启动台与单元测试）
 
 ```bash
 git clone https://github.com/abing-coder/RM27_Radar.git
@@ -79,10 +148,13 @@ cd RM27_Radar
 
 conda create -n radar python=3.10 -y
 conda activate radar
-pip install -r requirements-nuc.txt
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements-nuc.txt "setuptools<81"
 ```
 
-### 3. 模型转换（仓库已内置 OpenVINO FP16 IR 模型）
+> 说明：YOLOv5 工具模块依赖 `pkg_resources`，因此需固定 `setuptools<81`。
+
+### 4. 模型转换（仓库已内置 OpenVINO FP16 IR 模型）
 
 ```bash
 python tools/onnx2openvino.py
@@ -93,7 +165,7 @@ python tools/onnx2openvino.py
 - `models/armor_openvino_model/`（静态装甲板模型）
 - `models/armor_batch_openvino_model/`（动态 batch 装甲板模型）
 
-### 4. 切换 2027 / 2026 赛季地图
+### 5. 切换 2027 / 2026 赛季地图
 
 在 [config.yaml](config.yaml) 中修改 `global.map_season` 即可在 **C++ 主程序**、**Python 主程序** 和 **标定工具** 中同步切换：
 
@@ -103,7 +175,7 @@ global:
   map_season: '2027'  # 可选 '2027'（2027 新赛季）、'2026'（2026 赛季）、'ultra2025' 或留空使用 map_images
 ```
 
-### 5. 赛前现场标定与 Python 调试入口
+### 6. 赛前现场标定与 Python 调试入口
 
 ```bash
 # 打开 PyQt5 双层仿射现场标定界面（支持“地图预制”快速复标）
@@ -113,8 +185,8 @@ python python/calibration.py
 python python/main.py
 python python/launcher.py
 
-# 运行全套单元测试
-python -m pytest tests -v
+# 运行全套单元测试（若终端已 source ROS 2 Humble，需禁用 ROS 自带的 pytest 插件自动加载）
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests -v
 ```
 
 ---
@@ -156,7 +228,7 @@ RM27_Radar/
 ├── models/                       # 检测权重与 OpenVINO IR 模型目录
 ├── utils/                        # YOLOv5 基础工具库
 ├── third_party/                  # 第三方 SDK 绑定（海康 MvImport / MvImport_Linux）
-├── scripts/                      # udev 规则与开机自启脚本
+├── scripts/                      # Intel GPU/NPU 驱动安装、udev 规则与开机自启脚本
 ├── docs/images/                  # 文档运行效果图
 ├── tests/                        # 单元测试集（python -m pytest tests -v）
 ├── raw/                          # 本地大型数据集、测试视频与官方 STEP CAD 模型（已 gitignore）

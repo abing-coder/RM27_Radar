@@ -36,6 +36,7 @@ struct HudLine {
 
 void draw_hud_overlay(cv::Mat& img,
                       const radar::RadarConfig& cfg,
+                      const std::string& ov_label,
                       const radar::AlgorithmFrameResult& res,
                       double fps) {
   if (img.empty() || img.cols < 40 || img.rows < 40) return;
@@ -45,7 +46,7 @@ void draw_hud_overlay(cv::Mat& img,
   char buf[160];
 
   std::snprintf(buf, sizeof(buf), "RM27 Radar C++ | Side: %c | Mode: %s | OV: %s",
-                cfg.side, cfg.camera_mode.c_str(), cfg.openvino_device.c_str());
+                cfg.side, cfg.camera_mode.c_str(), ov_label.c_str());
   lines.push_back({buf, cv::Scalar(0, 225, 255), 0.56 * s, std::max(1, static_cast<int>(std::round(1.6 * s)))});
 
   std::snprintf(buf, sizeof(buf), "FPS: %.1f | Total: %.1fms (Car %.1f | Armor %.1f | Post %.1f)",
@@ -161,16 +162,18 @@ int main(int argc, char** argv) {
 
   try {
     radar::RadarConfig cfg = radar::load_radar_config(config_path);
-    std::cout << "Loaded config: " << config_path
-              << " | side=" << cfg.side
-              << " | camera_mode=" << cfg.camera_mode
-              << " | openvino_device=" << cfg.openvino_device
-              << " | map_season=" << (cfg.map_season.empty() ? "custom" : cfg.map_season)
-              << " | map=" << cfg.map_backup << "\n";
-
     radar::RadarVisionPipeline pipeline(cfg);
     radar::FrameSource source(cfg);
     radar::TelemetryPublisher telemetry(cfg);
+    const std::string ov_label = pipeline.car_device() + "+" + pipeline.armor_device();
+    const bool render_visuals = (!headless || !save_dir.empty());
+    std::cout << "Loaded config: " << config_path
+              << " | side=" << cfg.side
+              << " | camera_mode=" << cfg.camera_mode
+              << " | openvino=" << ov_label
+              << " | armor_refresh=" << cfg.armor_roi.refresh_interval
+              << " | map_season=" << (cfg.map_season.empty() ? "custom" : cfg.map_season)
+              << " | map=" << cfg.map_backup << "\n";
     std::cout << "FrameSource ready: " << source.mode_description() << "\n";
 
     cv::Mat frame;
@@ -189,7 +192,7 @@ int main(int argc, char** argv) {
       double ts = std::chrono::duration<double>(
           std::chrono::steady_clock::now().time_since_epoch()).count();
 
-      last_res = pipeline.process(frame, ts);
+      last_res = pipeline.process(frame, ts, render_visuals);
       double fps = (last_res.diagnostics.total_ms > 0.0)
                        ? (1000.0 / last_res.diagnostics.total_ms)
                        : 0.0;
@@ -226,7 +229,7 @@ int main(int argc, char** argv) {
                    cv::Size(cfg.map_display_size[0], cfg.map_display_size[1]));
         cv::resize(last_res.annotated_camera, cam_disp,
                    cv::Size(cfg.img_display_size[0], cfg.img_display_size[1]));
-        draw_hud_overlay(cam_disp, cfg, last_res, fps);
+        draw_hud_overlay(cam_disp, cfg, ov_label, last_res, fps);
         cv::imshow("map_main", map_disp);
         cv::imshow("img", cam_disp);
         int key = cv::waitKey(1) & 0xFF;
@@ -266,7 +269,7 @@ int main(int argc, char** argv) {
       double final_fps = (last_res.diagnostics.total_ms > 0.0)
                              ? (1000.0 / last_res.diagnostics.total_ms)
                              : 0.0;
-      draw_hud_overlay(cam_save, cfg, last_res, final_fps);
+      draw_hud_overlay(cam_save, cfg, ov_label, last_res, final_fps);
       cv::imwrite(cam_out.string(), cam_save);
       cv::imwrite(map_out.string(), last_res.annotated_map);
       std::cout << "Saved visualizations to: " << cam_out << " and " << map_out << "\n";

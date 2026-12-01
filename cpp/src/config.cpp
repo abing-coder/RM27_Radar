@@ -54,6 +54,7 @@ RadarConfig load_radar_config(const std::string& path) {
       cfg.armor_roi.size = read_or(ar, "size", 320);
       cfg.armor_roi.margin_ratio = read_or(ar, "margin_ratio", 0.08);
       cfg.armor_roi.top_k = read_or(ar, "top_k", 2);
+      cfg.armor_roi.refresh_interval = std::max(1, read_or(ar, "refresh_interval", 1));
     }
     if (auto id = alg["identity"]) {
       cfg.identity.decay = read_or(id, "decay", 0.85);
@@ -80,7 +81,12 @@ RadarConfig load_radar_config(const std::string& path) {
     }
     cfg.armor_conf_threshold = read_or(inf, "armor_conf_threshold", 0.40);
     cfg.openvino_device = read_or<std::string>(inf, "openvino_device", "CPU");
+    cfg.car_openvino_device = read_or<std::string>(inf, "car_openvino_device", "");
+    cfg.armor_openvino_device = read_or<std::string>(inf, "armor_openvino_device", "");
+    cfg.openvino_cache_dir = read_or<std::string>(inf, "openvino_cache_dir", ".runtime/ov_cache");
   }
+  if (cfg.car_openvino_device.empty()) cfg.car_openvino_device = cfg.openvino_device;
+  if (cfg.armor_openvino_device.empty()) cfg.armor_openvino_device = cfg.openvino_device;
 
   if (auto vc = root["vehicle_color_hold"]) {
     cfg.vehicle_color.enabled = read_or(vc, "enabled", true);

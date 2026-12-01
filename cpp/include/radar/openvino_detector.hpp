@@ -30,7 +30,8 @@ struct RoiTransform {
 
 class OpenVinoCarDetector {
  public:
-  OpenVinoCarDetector(const std::string& model_path,
+  OpenVinoCarDetector(ov::Core& core,
+                       const std::string& model_path,
                        int input_w,
                        int input_h,
                        const std::string& device = "CPU",
@@ -42,20 +43,23 @@ class OpenVinoCarDetector {
                                    int max_det);
 
   const std::vector<std::string>& class_names() const { return class_names_; }
+  const std::string& resolved_device() const { return resolved_device_; }
 
  private:
-  ov::Core core_;
+  ov::Core& core_;
   ov::CompiledModel compiled_;
   ov::InferRequest request_;
   ov::Tensor input_tensor_;
   int input_w_ = 640;
   int input_h_ = 640;
+  std::string resolved_device_;
   std::vector<std::string> class_names_;
 };
 
 class OpenVinoArmorAsyncDetector {
  public:
-  OpenVinoArmorAsyncDetector(const std::string& model_path,
+  OpenVinoArmorAsyncDetector(ov::Core& core,
+                              const std::string& model_path,
                               int roi_size,
                               const std::string& device = "CPU",
                               size_t pool_size = 16,
@@ -71,13 +75,15 @@ class OpenVinoArmorAsyncDetector {
       std::vector<RoiTransform>& out_transforms);
 
   const std::vector<std::string>& class_names() const { return class_names_; }
+  const std::string& resolved_device() const { return resolved_device_; }
 
  private:
-  ov::Core core_;
+  ov::Core& core_;
   ov::CompiledModel compiled_;
   std::vector<ov::InferRequest> requests_;
   std::vector<ov::Tensor> input_tensors_;
   int roi_size_ = 320;
+  std::string resolved_device_;
   std::vector<std::string> class_names_;
 };
 

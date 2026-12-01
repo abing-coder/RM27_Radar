@@ -2,11 +2,13 @@
 
 #include <opencv2/dnn.hpp>
 #include <opencv2/imgproc.hpp>
+#include <openvino/core/preprocess/pre_post_process.hpp>
 #include <yaml-cpp/yaml.h>
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -68,19 +70,61 @@ std::string upper_trim(std::string s) {
   return out.empty() ? "CPU" : out;
 }
 
+std::vector<std::string> device_fallback_chain(const std::string& requested_device) {
+  std::string dev = upper_trim(requested_device);
+  if (dev == "NPU") return {"NPU", "GPU", "CPU"};
+  if (dev == "CPU") return {"CPU"};
+  return {dev, "CPU"};
+}
+
 ov::CompiledModel compile_with_fallback(ov::Core& core,
                                         const std::shared_ptr<ov::Model>& model,
                                         const std::string& requested_device,
-                                        ov::hint::PerformanceMode mode) {
-  std::string dev = upper_trim(requested_device);
-  try {
-    return core.compile_model(model, dev, ov::hint::performance_mode(mode));
-  } catch (const std::exception& e) {
-    if (dev == "CPU") throw;
-    std::cerr << "[OpenVINO] Device " << dev << " unavailable (" << e.what()
-              << "), falling back to CPU\n";
-    return core.compile_model(model, "CPU", ov::hint::performance_mode(mode));
+                                        ov::hint::PerformanceMode mode,
+                                        std::string& out_resolved_device) {
+  auto candidates = device_fallback_chain(requested_device);
+  std::string last_err;
+  for (size_t i = 0; i < candidates.size(); ++i) {
+    const std::string& dev = candidates[i];
+    try {
+      if (dev == "CPU" && mode == ov::hint::PerformanceMode::LATENCY) {
+        try {
+          auto compiled = core.compile_model(
+              model, dev,
+              ov::hint::performance_mode(mode),
+              ov::hint::scheduling_core_type(ov::hint::SchedulingCoreType::PCORE_ONLY));
+          out_resolved_device = dev;
+          return compiled;
+        } catch (const std::exception&) {
+          // Fall through to plain CPU LATENCY if scheduling_core_type is unsupported.
+        }
+      }
+      auto compiled = core.compile_model(model, dev, ov::hint::performance_mode(mode));
+      out_resolved_device = dev;
+      return compiled;
+    } catch (const std::exception& e) {
+      last_err = e.what();
+      if (i + 1 < candidates.size()) {
+        std::cerr << "[OpenVINO] Device " << dev << " unavailable (" << last_err
+                  << "), falling back to " << candidates[i + 1] << "\n";
+      }
+    }
   }
+  throw std::runtime_error("Failed to compile OpenVINO model on " + requested_device + ": " + last_err);
+}
+
+void apply_bgr_u8_preprocess(std::shared_ptr<ov::Model>& model) {
+  ov::preprocess::PrePostProcessor ppp(model);
+  ppp.input().tensor()
+      .set_element_type(ov::element::u8)
+      .set_layout("NHWC")
+      .set_color_format(ov::preprocess::ColorFormat::BGR);
+  ppp.input().preprocess()
+      .convert_element_type(ov::element::f32)
+      .convert_color(ov::preprocess::ColorFormat::RGB)
+      .scale(255.0f);
+  ppp.input().model().set_layout("NCHW");
+  model = ppp.build();
 }
 
 struct LetterboxMeta {
@@ -89,14 +133,16 @@ struct LetterboxMeta {
   int pad_h = 0;
 };
 
-LetterboxMeta letterbox_bgr_to_nchw_f32(const cv::Mat& src,
-                                        int target_w,
-                                        int target_h,
-                                        float* dst_nchw) {
+LetterboxMeta letterbox_bgr_to_nhwc_u8(const cv::Mat& src,
+                                       int target_w,
+                                       int target_h,
+                                       std::uint8_t* dst_nhwc) {
   float r = std::min(static_cast<float>(target_w) / static_cast<float>(src.cols),
                      static_cast<float>(target_h) / static_cast<float>(src.rows));
-  int new_w = static_cast<int>(std::round(src.cols * r));
-  int new_h = static_cast<int>(std::round(src.rows * r));
+  int new_w = std::max(1, static_cast<int>(std::round(src.cols * r)));
+  int new_h = std::max(1, static_cast<int>(std::round(src.rows * r)));
+  new_w = std::min(new_w, target_w);
+  new_h = std::min(new_h, target_h);
   int dw = target_w - new_w;
   int dh = target_h - new_h;
   int left = dw / 2;
@@ -104,37 +150,18 @@ LetterboxMeta letterbox_bgr_to_nchw_f32(const cv::Mat& src,
   int right = dw - left;
   int bottom = dh - top;
 
-  cv::Mat resized;
+  cv::Mat dst(target_h, target_w, CV_8UC3, dst_nhwc);
+  const cv::Scalar pad_color(114, 114, 114);
+  if (top > 0) dst(cv::Rect(0, 0, target_w, top)).setTo(pad_color);
+  if (bottom > 0) dst(cv::Rect(0, top + new_h, target_w, bottom)).setTo(pad_color);
+  if (left > 0) dst(cv::Rect(0, top, left, new_h)).setTo(pad_color);
+  if (right > 0) dst(cv::Rect(left + new_w, top, right, new_h)).setTo(pad_color);
+
+  cv::Mat roi = dst(cv::Rect(left, top, new_w, new_h));
   if (src.cols != new_w || src.rows != new_h) {
-    cv::resize(src, resized, cv::Size(new_w, new_h), 0.0, 0.0, cv::INTER_LINEAR);
+    cv::resize(src, roi, cv::Size(new_w, new_h), 0.0, 0.0, cv::INTER_LINEAR);
   } else {
-    resized = src;
-  }
-
-  cv::Mat padded;
-  if (left != 0 || right != 0 || top != 0 || bottom != 0) {
-    cv::copyMakeBorder(resized, padded, top, bottom, left, right,
-                       cv::BORDER_CONSTANT, cv::Scalar(114, 114, 114));
-  } else {
-    padded = resized;
-  }
-
-  const int hw = target_w * target_h;
-  float* r_ptr = dst_nchw;
-  float* g_ptr = dst_nchw + hw;
-  float* b_ptr = dst_nchw + 2 * hw;
-  constexpr float inv255 = 1.0f / 255.0f;
-
-  for (int y = 0; y < target_h; ++y) {
-    const cv::Vec3b* row = padded.ptr<cv::Vec3b>(y);
-    float* r_row = r_ptr + y * target_w;
-    float* g_row = g_ptr + y * target_w;
-    float* b_row = b_ptr + y * target_w;
-    for (int x = 0; x < target_w; ++x) {
-      b_row[x] = static_cast<float>(row[x][0]) * inv255;
-      g_row[x] = static_cast<float>(row[x][1]) * inv255;
-      r_row[x] = static_cast<float>(row[x][2]) * inv255;
-    }
+    src.copyTo(roi);
   }
 
   return LetterboxMeta{r, left, top};
@@ -227,21 +254,24 @@ std::vector<RawDet> decode_and_nms(const float* data,
 
 }  // namespace
 
-OpenVinoCarDetector::OpenVinoCarDetector(const std::string& model_path,
+OpenVinoCarDetector::OpenVinoCarDetector(ov::Core& core,
+                                         const std::string& model_path,
                                          int input_w,
                                          int input_h,
                                          const std::string& device,
                                          const std::string& fallback_yaml)
-    : input_w_(input_w), input_h_(input_h) {
+    : core_(core), input_w_(input_w), input_h_(input_h) {
   std::string xml = resolve_xml_path(model_path);
   class_names_ = load_class_names(xml, fallback_yaml);
   auto model = core_.read_model(xml);
-  compiled_ = compile_with_fallback(core_, model, device, ov::hint::PerformanceMode::LATENCY);
+  apply_bgr_u8_preprocess(model);
+  compiled_ = compile_with_fallback(core_, model, device, ov::hint::PerformanceMode::LATENCY, resolved_device_);
   request_ = compiled_.create_infer_request();
-  input_tensor_ = ov::Tensor(ov::element::f32, {1, 3, static_cast<size_t>(input_h_), static_cast<size_t>(input_w_)});
+  input_tensor_ = ov::Tensor(ov::element::u8, {1, static_cast<size_t>(input_h_), static_cast<size_t>(input_w_), 3});
+  std::cout << "[OpenVINO] Car detector ready on " << resolved_device_ << "\n";
 
   // Warmup once
-  std::fill_n(input_tensor_.data<float>(), input_tensor_.get_size(), 0.0f);
+  std::fill_n(input_tensor_.data<std::uint8_t>(), input_tensor_.get_size(), static_cast<std::uint8_t>(0));
   request_.set_input_tensor(input_tensor_);
   request_.infer();
 }
@@ -251,7 +281,7 @@ std::vector<CarDetection> OpenVinoCarDetector::detect(const cv::Mat& frame,
                                                       float iou_thres,
                                                       int max_det) {
   if (frame.empty()) return {};
-  LetterboxMeta lb = letterbox_bgr_to_nchw_f32(frame, input_w_, input_h_, input_tensor_.data<float>());
+  LetterboxMeta lb = letterbox_bgr_to_nhwc_u8(frame, input_w_, input_h_, input_tensor_.data<std::uint8_t>());
   request_.set_input_tensor(input_tensor_);
   request_.infer();
   ov::Tensor out = request_.get_output_tensor(0);
@@ -274,30 +304,33 @@ std::vector<CarDetection> OpenVinoCarDetector::detect(const cv::Mat& frame,
   return result;
 }
 
-OpenVinoArmorAsyncDetector::OpenVinoArmorAsyncDetector(const std::string& model_path,
+OpenVinoArmorAsyncDetector::OpenVinoArmorAsyncDetector(ov::Core& core,
+                                                       const std::string& model_path,
                                                        int roi_size,
                                                        const std::string& device,
                                                        size_t pool_size,
                                                        const std::string& fallback_yaml)
-    : roi_size_(roi_size) {
+    : core_(core), roi_size_(roi_size) {
   std::string xml = resolve_xml_path(model_path);
   class_names_ = load_class_names(xml, fallback_yaml);
   auto model = core_.read_model(xml);
   // Reshape dynamic batch to static batch=1 so THROUGHPUT multi-stream async requests run in parallel
   model->reshape({1, 3, static_cast<int64_t>(roi_size_), static_cast<int64_t>(roi_size_)});
-  compiled_ = compile_with_fallback(core_, model, device, ov::hint::PerformanceMode::THROUGHPUT);
+  apply_bgr_u8_preprocess(model);
+  compiled_ = compile_with_fallback(core_, model, device, ov::hint::PerformanceMode::THROUGHPUT, resolved_device_);
+  std::cout << "[OpenVINO] Armor async detector ready on " << resolved_device_ << "\n";
 
   requests_.reserve(pool_size);
   input_tensors_.reserve(pool_size);
   for (size_t i = 0; i < pool_size; ++i) {
     requests_.push_back(compiled_.create_infer_request());
     input_tensors_.emplace_back(
-        ov::element::f32,
-        ov::Shape{1, 3, static_cast<size_t>(roi_size_), static_cast<size_t>(roi_size_)});
+        ov::element::u8,
+        ov::Shape{1, static_cast<size_t>(roi_size_), static_cast<size_t>(roi_size_), 3});
   }
 
   // Warmup first request
-  std::fill_n(input_tensors_[0].data<float>(), input_tensors_[0].get_size(), 0.0f);
+  std::fill_n(input_tensors_[0].data<std::uint8_t>(), input_tensors_[0].get_size(), static_cast<std::uint8_t>(0));
   requests_[0].set_input_tensor(input_tensors_[0]);
   requests_[0].infer();
 }
@@ -321,7 +354,7 @@ std::vector<std::vector<ArmorDetection>> OpenVinoArmorAsyncDetector::detect_rois
   std::vector<LetterboxMeta> lb_metas(n_rois);
   std::vector<cv::Size> crop_sizes(n_rois);
 
-  // Preprocess & fire async OpenVINO requests across CPU streams
+  // Preprocess & fire async OpenVINO requests across device streams
   for (size_t i = 0; i < n_rois; ++i) {
     int track_id = track_boxes[i].first;
     const Box& b = track_boxes[i].second;
@@ -339,7 +372,7 @@ std::vector<std::vector<ArmorDetection>> OpenVinoArmorAsyncDetector::detect_rois
 
     cv::Mat crop = frame(cv::Rect(x1, y1, x2 - x1, y2 - y1));
     crop_sizes[i] = crop.size();
-    lb_metas[i] = letterbox_bgr_to_nchw_f32(crop, roi_size_, roi_size_, input_tensors_[i].data<float>());
+    lb_metas[i] = letterbox_bgr_to_nhwc_u8(crop, roi_size_, roi_size_, input_tensors_[i].data<std::uint8_t>());
 
     RoiTransform tf;
     tf.track_id = track_id;

@@ -108,6 +108,10 @@ class IdentityManager {
 
   void begin_frame(const std::vector<int>& track_ids);
   void add_evidence(const ArmorEvidence& evidence);
+  bool has_confirmed_identity(int track_id) const {
+    auto it = track_states_.find(track_id);
+    return it != track_states_.end() && !it->second.confirmed_label.empty();
+  }
   std::map<std::string, VehicleTrack*> assign(const std::vector<VehicleTrack*>& tracks,
                                               const std::map<int, Point2d>& world_positions);
 

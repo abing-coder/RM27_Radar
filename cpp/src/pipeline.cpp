@@ -7,12 +7,29 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <iostream>
 #include <limits>
 #include <set>
+
+namespace fs = std::filesystem;
 
 namespace radar {
 
 namespace {
+
+ov::Core make_ov_core(const RadarConfig& cfg) {
+  ov::Core core;
+  if (!cfg.openvino_cache_dir.empty()) {
+    try {
+      fs::create_directories(cfg.openvino_cache_dir);
+      core.set_property(ov::cache_dir(cfg.openvino_cache_dir));
+    } catch (const std::exception& e) {
+      std::cerr << "[OpenVINO] Cache dir disabled (" << e.what() << ")\n";
+    }
+  }
+  return core;
+}
 
 std::vector<std::string> filter_robot_class_names(const std::vector<std::string>& raw) {
   std::vector<std::string> out;
@@ -28,8 +45,11 @@ std::vector<std::string> filter_robot_class_names(const std::vector<std::string>
 
 RadarVisionPipeline::RadarVisionPipeline(const RadarConfig& cfg)
     : cfg_(cfg),
-      car_detector_(cfg.car_model, cfg.car_img_w, cfg.car_img_h, cfg.openvino_device, "configs/car.yaml"),
-      armor_detector_(cfg.armor_batch_model, cfg.armor_roi.size, cfg.openvino_device, 16, "configs/armor.yaml"),
+      ov_core_(make_ov_core(cfg)),
+      car_detector_(ov_core_, cfg.car_model, cfg.car_img_w, cfg.car_img_h,
+                    cfg.car_openvino_device, "configs/car.yaml"),
+      armor_detector_(ov_core_, cfg.armor_batch_model, cfg.armor_roi.size,
+                      cfg.armor_openvino_device, 16, "configs/armor.yaml"),
       projector_(cfg),
       tracker_(cfg.vehicle_tracker.high_confidence,
                cfg.vehicle_tracker.low_confidence,
@@ -116,7 +136,9 @@ std::optional<Point2d> RadarVisionPipeline::blind_point(const std::string& name,
   return points[best_idx];
 }
 
-AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame, double timestamp) {
+AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
+                                                  double timestamp,
+                                                  bool render_visuals) {
   using Clock = std::chrono::steady_clock;
   auto t_start = Clock::now();
   frame_index_ += 1;
@@ -130,7 +152,9 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame, double t
 
   std::vector<VehicleTrack*> tracks = tracker_.update(car_dets, timestamp);
 
-  std::vector<std::pair<int, Box>> observed_boxes;
+  std::vector<std::pair<int, Box>> armor_query_boxes;
+  std::set<int> queried_track_ids;
+  const int refresh_interval = std::max(1, cfg_.armor_roi.refresh_interval);
   for (VehicleTrack* tr : tracks) {
     if (!tr->observed) continue;
     Box mbox = tr->measurement_box();
@@ -140,13 +164,18 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame, double t
     auto [display, referee] = projector_.convert_map_point(projected);
     tr->display_measurement = display;
     tr->world_measurement = referee;
-    observed_boxes.emplace_back(tr->track_id, mbox);
+    if (refresh_interval <= 1 ||
+        !identity_->has_confirmed_identity(tr->track_id) ||
+        ((frame_index_ + tr->track_id) % refresh_interval == 0)) {
+      armor_query_boxes.emplace_back(tr->track_id, mbox);
+      queried_track_ids.insert(tr->track_id);
+    }
   }
 
   std::vector<RoiTransform> transforms;
   auto armor_dets = armor_detector_.detect_rois_async(
       frame,
-      observed_boxes,
+      armor_query_boxes,
       static_cast<float>(cfg_.armor_roi.margin_ratio),
       static_cast<float>(cfg_.armor_conf_threshold),
       0.20f,
@@ -155,13 +184,16 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame, double t
   auto t_armor = Clock::now();
 
   std::map<int, VehicleTrack*> track_by_id;
-  std::vector<int> confirmed_ids;
+  std::vector<int> decay_ids;
   for (VehicleTrack* tr : tracks) {
     track_by_id[tr->track_id] = tr;
-    if (tr->state == TrackState::CONFIRMED) confirmed_ids.push_back(tr->track_id);
+    if (tr->state == TrackState::CONFIRMED &&
+        (!tr->observed || queried_track_ids.count(tr->track_id) > 0)) {
+      decay_ids.push_back(tr->track_id);
+    }
   }
 
-  identity_->begin_frame(confirmed_ids);
+  identity_->begin_frame(decay_ids);
   int total_armors = 0;
 
   for (size_t i = 0; i < transforms.size(); ++i) {
@@ -282,58 +314,63 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame, double t
     out.targets.emplace(name, std::move(tout));
   }
 
-  // Render camera & map overlays
-  out.annotated_camera = frame.clone();
-  std::map<int, std::string> names_by_track;
-  for (const auto& [name, tr] : assignments) {
-    names_by_track[tr->track_id] = name;
-  }
-
   int visible_tracks = 0;
   for (VehicleTrack* tr : tracks) {
     if (tr->state == TrackState::CONFIRMED && tr->observed) ++visible_tracks;
-    if (tr->state == TrackState::TENTATIVE && !cfg_.vehicle_tracker.draw_tentative) continue;
-    if (tr->state == TrackState::LOST && !cfg_.vehicle_tracker.draw_lost) continue;
-    Box mbox = tr->measurement_box();
-    cv::Scalar col = tr->observed ? cv::Scalar(30, 210, 30) : cv::Scalar(0, 170, 255);
-    cv::rectangle(out.annotated_camera,
-                  cv::Point(static_cast<int>(mbox.x1), static_cast<int>(mbox.y1)),
-                  cv::Point(static_cast<int>(mbox.x2), static_cast<int>(mbox.y2)),
-                  col, 2);
-    std::string id_str = names_by_track.count(tr->track_id) ? names_by_track[tr->track_id] : "UNKNOWN";
-    char label_buf[96];
-    std::snprintf(label_buf, sizeof(label_buf), "T%d %s %s %.2f",
-                  tr->track_id, id_str.c_str(), track_state_str(tr->state), tr->confidence);
-    cv::putText(out.annotated_camera, label_buf,
-                cv::Point(static_cast<int>(mbox.x1), std::max(18, static_cast<int>(mbox.y1) - 7)),
-                cv::FONT_HERSHEY_SIMPLEX, 0.55, col, 2);
-    if (tr->last_armor_box.has_value() && tr->observed) {
-      const Box& ab = *tr->last_armor_box;
-      cv::rectangle(out.annotated_camera,
-                    cv::Point(static_cast<int>(ab.x1), static_cast<int>(ab.y1)),
-                    cv::Point(static_cast<int>(ab.x2), static_cast<int>(ab.y2)),
-                    cv::Scalar(255, 220, 20), 2);
-    }
   }
 
-  out.annotated_map = projector_.map_background().clone();
-  for (const auto& [name, tout] : out.targets) {
-    if (!tout.valid() || !tout.display_xy.has_value()) continue;
-    cv::Scalar col = (name[0] == 'R') ? cv::Scalar(0, 0, 255) : cv::Scalar(255, 180, 0);
-    if (tout.state == TargetState::BLIND_PREDICTION) col = cv::Scalar(0, 215, 255);
-    else if (tout.state == TargetState::OCCLUSION_HOLD) col = cv::Scalar(255, 255, 0);
-    cv::Point pt(static_cast<int>(tout.display_xy->x), static_cast<int>(tout.display_xy->y));
-    int thickness = (name[0] != cfg_.side) ? -1 : 8;
-    cv::circle(out.annotated_map, pt, 18, col, thickness);
-    cv::putText(out.annotated_map, name, cv::Point(pt.x - 5, pt.y + 5),
-                cv::FONT_HERSHEY_SIMPLEX, 2.5, cv::Scalar(255, 255, 255), 5);
-    char pos_buf[96];
-    std::snprintf(pos_buf, sizeof(pos_buf), "(%d,%d) %s",
-                  static_cast<int>(tout.position_cm->x),
-                  static_cast<int>(tout.position_cm->y),
-                  target_state_str(tout.state));
-    cv::putText(out.annotated_map, pos_buf, cv::Point(pt.x - 100, pt.y + 60),
-                cv::FONT_HERSHEY_SIMPLEX, 1.2, cv::Scalar(255, 255, 255), 3);
+  if (render_visuals) {
+    // Render camera & map overlays
+    out.annotated_camera = frame.clone();
+    std::map<int, std::string> names_by_track;
+    for (const auto& [name, tr] : assignments) {
+      names_by_track[tr->track_id] = name;
+    }
+
+    for (VehicleTrack* tr : tracks) {
+      if (tr->state == TrackState::TENTATIVE && !cfg_.vehicle_tracker.draw_tentative) continue;
+      if (tr->state == TrackState::LOST && !cfg_.vehicle_tracker.draw_lost) continue;
+      Box mbox = tr->measurement_box();
+      cv::Scalar col = tr->observed ? cv::Scalar(30, 210, 30) : cv::Scalar(0, 170, 255);
+      cv::rectangle(out.annotated_camera,
+                    cv::Point(static_cast<int>(mbox.x1), static_cast<int>(mbox.y1)),
+                    cv::Point(static_cast<int>(mbox.x2), static_cast<int>(mbox.y2)),
+                    col, 2);
+      std::string id_str = names_by_track.count(tr->track_id) ? names_by_track[tr->track_id] : "UNKNOWN";
+      char label_buf[96];
+      std::snprintf(label_buf, sizeof(label_buf), "T%d %s %s %.2f",
+                    tr->track_id, id_str.c_str(), track_state_str(tr->state), tr->confidence);
+      cv::putText(out.annotated_camera, label_buf,
+                  cv::Point(static_cast<int>(mbox.x1), std::max(18, static_cast<int>(mbox.y1) - 7)),
+                  cv::FONT_HERSHEY_SIMPLEX, 0.55, col, 2);
+      if (tr->last_armor_box.has_value() && tr->observed) {
+        const Box& ab = *tr->last_armor_box;
+        cv::rectangle(out.annotated_camera,
+                      cv::Point(static_cast<int>(ab.x1), static_cast<int>(ab.y1)),
+                      cv::Point(static_cast<int>(ab.x2), static_cast<int>(ab.y2)),
+                      cv::Scalar(255, 220, 20), 2);
+      }
+    }
+
+    out.annotated_map = projector_.map_background().clone();
+    for (const auto& [name, tout] : out.targets) {
+      if (!tout.valid() || !tout.display_xy.has_value()) continue;
+      cv::Scalar col = (name[0] == 'R') ? cv::Scalar(0, 0, 255) : cv::Scalar(255, 180, 0);
+      if (tout.state == TargetState::BLIND_PREDICTION) col = cv::Scalar(0, 215, 255);
+      else if (tout.state == TargetState::OCCLUSION_HOLD) col = cv::Scalar(255, 255, 0);
+      cv::Point pt(static_cast<int>(tout.display_xy->x), static_cast<int>(tout.display_xy->y));
+      int thickness = (name[0] != cfg_.side) ? -1 : 8;
+      cv::circle(out.annotated_map, pt, 18, col, thickness);
+      cv::putText(out.annotated_map, name, cv::Point(pt.x - 5, pt.y + 5),
+                  cv::FONT_HERSHEY_SIMPLEX, 2.5, cv::Scalar(255, 255, 255), 5);
+      char pos_buf[96];
+      std::snprintf(pos_buf, sizeof(pos_buf), "(%d,%d) %s",
+                    static_cast<int>(tout.position_cm->x),
+                    static_cast<int>(tout.position_cm->y),
+                    target_state_str(tout.state));
+      cv::putText(out.annotated_map, pos_buf, cv::Point(pt.x - 100, pt.y + 60),
+                  cv::FONT_HERSHEY_SIMPLEX, 1.2, cv::Scalar(255, 255, 255), 3);
+    }
   }
 
   auto t_end = Clock::now();

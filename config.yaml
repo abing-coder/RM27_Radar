@@ -29,6 +29,7 @@ algorithm:
     margin_ratio: 0.08  # 车辆 ROI 外扩比例
     top_k: 2  # 每辆车最多保留的装甲板候选数
     fallback_canvas_size: 1280  # 静态 armor.engine 回退为 4x4 的 320 方格画布
+    refresh_interval: 1  # 已确认身份车辆的装甲板复检间隔帧数（1=每帧全检；设为2~3可大幅提升多车帧率，未确认目标仍每帧检测）
   identity:
     decay: 0.85  # 历史类别证据逐帧衰减
     min_confidence: 0.60
@@ -69,7 +70,10 @@ inference:
   armor_img_size: [1280, 1280]  # 装甲板模型输入 [高, 宽]，需与 armor 模型一致
   armor_canvas_size: [640, 640]  # 保持原 ROI 画布，推理前放大到 1280，使装甲板像素实际翻倍
   armor_conf_threshold: 0.32  # 适度提高远距离/暗装甲板召回，后续仍需连续帧与颜色确认
-  openvino_device: 'CPU'  # OpenVINO 推理设备: CPU / AUTO / GPU（Intel核显需安装OpenCL/Level-Zero驱动）
+  openvino_device: 'GPU'  # OpenVINO 推理设备: CPU / AUTO / GPU（Intel核显需安装OpenCL/Level-Zero驱动）
+  car_openvino_device: 'GPU'       # C++ 车辆检测设备（留空继承 openvino_device；Core Ultra 推荐 GPU）
+  armor_openvino_device: 'NPU'     # C++ 装甲板异步池设备（留空继承 openvino_device；Core Ultra 推荐 NPU，不可用自动回退 GPU/CPU）
+  openvino_cache_dir: '.runtime/ov_cache'  # OpenVINO 模型编译缓存目录，显著缩短 GPU/NPU 二次启动耗时
 
 armor_selection:
   # 每个车框ROI内装甲板的选择方式：
