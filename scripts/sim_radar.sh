@@ -127,13 +127,20 @@ PIDS=()
 cleanup() {
   trap - EXIT INT TERM
   echo "[sim_radar] Stopping simulation processes..."
+  local all_pids=()
+  local pid cpid
   for pid in "${PIDS[@]:-}"; do
-    pkill -TERM -P "$pid" 2>/dev/null || true
+    all_pids+=("$pid")
+    while read -r cpid; do
+      [[ -n "$cpid" ]] && all_pids+=("$cpid")
+    done < <(pgrep -P "$pid" 2>/dev/null || true)
+  done
+  for pid in "${all_pids[@]:-}"; do
     kill -TERM "$pid" 2>/dev/null || true
   done
-  for _ in 1 2 3 4 5; do
+  for _ in 1 2 3 4 5 6; do
     local any_alive=false
-    for pid in "${PIDS[@]:-}"; do
+    for pid in "${all_pids[@]:-}"; do
       if kill -0 "$pid" 2>/dev/null; then
         any_alive=true
         break
@@ -144,8 +151,7 @@ cleanup() {
     fi
     sleep 0.3
   done
-  for pid in "${PIDS[@]:-}"; do
-    pkill -KILL -P "$pid" 2>/dev/null || true
+  for pid in "${all_pids[@]:-}"; do
     if kill -0 "$pid" 2>/dev/null; then
       kill -KILL "$pid" 2>/dev/null || true
     fi
