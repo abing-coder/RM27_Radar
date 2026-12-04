@@ -9,6 +9,7 @@ HEADLESS=false
 NO_VISION=false
 CALIBRATE=false
 FREEZE=false
+GUI_SOFTWARE=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -18,6 +19,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --headless)
       HEADLESS=true
+      shift
+      ;;
+    --software-gui)
+      GUI_SOFTWARE=true
       shift
       ;;
     --no-vision)
@@ -38,11 +43,12 @@ while [[ $# -gt 0 ]]; do
 Usage: ./scripts/sim_radar.sh [OPTIONS]
 
 Options:
-  --side B|R      Radar pedestal side: B (Blue, default) or R (Red)
-  --headless      Run Gazebo without gzclient GUI and run C++ radar headless
-  --no-vision     Launch Gazebo + patrolling robots only (skip radar_vision_cpp)
-  --calibrate     Launch Gazebo + frozen robots + python/calibration.py --config configs/sim.yaml
-  --freeze        Keep simulated robots stationary
+  --side B|R        Radar pedestal side: B (Blue, default) or R (Red)
+  --headless        Run Gazebo without gzclient GUI and run C++ radar headless
+  --software-gui    Force software OpenGL (LIBGL_ALWAYS_SOFTWARE=1) for gzclient GUI
+  --no-vision       Launch Gazebo + patrolling robots only (skip radar_vision_cpp)
+  --calibrate       Launch Gazebo + frozen robots + python/calibration.py --config configs/sim.yaml
+  --freeze          Keep simulated robots stationary
 EOF
       exit 0
       ;;
@@ -97,12 +103,52 @@ export GAZEBO_MODEL_PATH="$REPO_ROOT/sim/gazebo/models:${GAZEBO_MODEL_PATH:-}"
 export GAZEBO_MODEL_DATABASE_URI=""
 export GDK_BACKEND=x11
 export DISPLAY="${DISPLAY:-:0}"
+if [[ "$HEADLESS" == false ]]; then
+  unset LIBGL_ALWAYS_SOFTWARE
+fi
+
+if python3 - <<'PYPORT'
+import os, socket
+from urllib.parse import urlparse
+master = urlparse(os.environ.get("GAZEBO_MASTER_URI", "http://127.0.0.1:11345"))
+try:
+    with socket.create_connection((master.hostname or "127.0.0.1", master.port or 11345), timeout=0.3):
+        pass
+except OSError:
+    raise SystemExit(1)
+PYPORT
+then
+  echo "[sim_radar] Gazebo master port (${GAZEBO_MASTER_URI:-127.0.0.1:11345}) is already in use." >&2
+  echo "[sim_radar] Please stop existing gzserver/gzclient processes first or set a distinct GAZEBO_MASTER_URI." >&2
+  exit 2
+fi
 
 PIDS=()
 cleanup() {
+  trap - EXIT INT TERM
   echo "[sim_radar] Stopping simulation processes..."
   for pid in "${PIDS[@]:-}"; do
-    kill "$pid" 2>/dev/null || true
+    pkill -TERM -P "$pid" 2>/dev/null || true
+    kill -TERM "$pid" 2>/dev/null || true
+  done
+  for _ in 1 2 3 4 5; do
+    local any_alive=false
+    for pid in "${PIDS[@]:-}"; do
+      if kill -0 "$pid" 2>/dev/null; then
+        any_alive=true
+        break
+      fi
+    done
+    if [[ "$any_alive" == false ]]; then
+      break
+    fi
+    sleep 0.3
+  done
+  for pid in "${PIDS[@]:-}"; do
+    pkill -KILL -P "$pid" 2>/dev/null || true
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
   done
   wait 2>/dev/null || true
 }
@@ -120,12 +166,7 @@ fi
 GZ_PID=$!
 PIDS+=("$GZ_PID")
 
-if [[ "$HEADLESS" == false ]]; then
-  gzclient >/tmp/rm27_gzclient.log 2>&1 &
-  PIDS+=($!)
-fi
-
-# Wait for /radar/camera/image_raw topic to appear
+# Wait for /radar/camera/image_raw topic to appear before starting gzclient GUI / patrol
 echo "[sim_radar] Waiting for Gazebo camera topic /radar/camera/image_raw..."
 TOPIC_READY=false
 for _ in $(seq 1 40); do
@@ -144,6 +185,25 @@ if [[ "$TOPIC_READY" != true ]]; then
   echo "[sim_radar] Timed out waiting for /radar/camera/image_raw. Log tail:" >&2
   tail -n 30 /tmp/rm27_gzserver.log >&2 || true
   exit 1
+fi
+
+if [[ "$HEADLESS" == false ]]; then
+  GUI_SW_VAL=0
+  if [[ "$GUI_SOFTWARE" == true ]]; then
+    GUI_SW_VAL=1
+  fi
+  echo "[sim_radar] Starting gzclient GUI (DISPLAY=$DISPLAY, software_gl=$GUI_SW_VAL)..."
+  QT_QPA_PLATFORM=xcb \
+  QT_X11_NO_MITSHM=1 \
+  LIBGL_ALWAYS_SOFTWARE="$GUI_SW_VAL" \
+  gzclient --verbose >/tmp/rm27_gzclient.log 2>&1 &
+  GZCLIENT_PID=$!
+  PIDS+=("$GZCLIENT_PID")
+  sleep 1.5
+  if ! kill -0 "$GZCLIENT_PID" 2>/dev/null; then
+    echo "[sim_radar] Warning: gzclient exited early! Log (/tmp/rm27_gzclient.log):" >&2
+    tail -n 25 /tmp/rm27_gzclient.log >&2 || true
+  fi
 fi
 
 PATROL_ARGS=(--rate 20.0)

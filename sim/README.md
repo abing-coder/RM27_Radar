@@ -84,6 +84,9 @@ cmake --build cpp/build -j
 
 # 5. 冻结车辆用于演练手动现场标定流程
 ./scripts/sim_radar.sh --side B --calibrate
+
+# 6. 如 WSLg 下 Gazebo GUI 视图黑屏或闪烁，可单独为 gzclient 开启软件渲染
+./scripts/sim_radar.sh --side B --software-gui
 ```
 
 如需重新生成仿真机器人、World 文件与解析标定矩阵：
@@ -96,5 +99,7 @@ python3 sim/scripts/generate_sim_assets.py
 
 ## 5. WSL2 / WSLg 说明
 
-- 一键脚本已默认设置 `GDK_BACKEND=x11` 与 `GAZEBO_MODEL_DATABASE_URI=""`（禁止联网拉取外部 Gazebo 模型库，避免启动卡顿）。
+- 一键脚本已默认设置 `GDK_BACKEND=x11`、`QT_QPA_PLATFORM=xcb`、`QT_X11_NO_MITSHM=1` 与 `GAZEBO_MODEL_DATABASE_URI=""`（禁止联网拉取外部 Gazebo 模型库，避免启动卡顿并兼容 WSLg X11 Qt 渲染）。
+- 启动顺序会先等待 `gzserver` 就绪并发布 `/radar/camera/image_raw` 后再拉起 `gzclient` GUI，避免并发连接 `:0` / `11345` 导致窗口闪退。
 - `--headless` 模式下脚本会自动启用 `xvfb-run` 与 `LIBGL_ALWAYS_SOFTWARE=1`，确保无独立显示器环境下相机传感器也能稳定渲染图像。
+- 若本机桌面渲染异常（如视口黑屏），可追加 `--software-gui` 仅让 `gzclient` 使用软件 OpenGL。
