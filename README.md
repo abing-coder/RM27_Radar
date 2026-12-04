@@ -129,7 +129,7 @@ python3 -c "import openvino as ov; c = ov.Core(); print(c.available_devices)"
 # 1. 加载 OpenVINO（若使用 ROS 2 遥测，请先 source /opt/ros/humble/setup.sh）
 source /opt/intel/openvino2025.3/setupvars.sh
 
-# 2. 编译（如需开启 ROS 2 遥测发布，追加 -DRADAR_ENABLE_ROS2=ON）
+# 2. 编译（如需开启 ROS 2 遥测发布或 Gazebo 仿真取图，追加 -DRADAR_ENABLE_ROS2=ON）
 cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release
 cmake --build cpp/build -j
 
@@ -189,6 +189,25 @@ python python/launcher.py
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests -v
 ```
 
+### 7. Gazebo 11 + ROS 2 Humble 2027 仿真环境
+
+仓库已集成基于官方 **RMUC 2027 3D CAD 场地** 的 Gazebo 11 + ROS 2 Humble 仿真环境（含红/蓝方雷达基座视角相机 `/radar/camera/image_raw`、6 台带装甲板贴图与红蓝灯条的巡逻机器人、精确解析标定矩阵及实时真值误差评估）：
+
+```bash
+# 1. 先开启 ROS 2 编译 C++ 核心
+source /opt/ros/humble/setup.bash
+cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release -DRADAR_ENABLE_ROS2=ON
+cmake --build cpp/build -j
+
+# 2. 一键启动蓝方雷达基座 Gazebo 仿真 + 机器人巡逻 + C++ 视觉核心 + 真值误差评估
+./scripts/sim_radar.sh --side B
+
+# 切换红方视角 / 无界面测试 / 仅启动仿真做交互式标定演练
+./scripts/sim_radar.sh --side R
+./scripts/sim_radar.sh --side B --headless
+./scripts/sim_radar.sh --side B --calibrate
+```
+
 ---
 
 ## RMUC 2027 赛季适配清单
@@ -230,6 +249,7 @@ RM27_Radar/
 ├── third_party/                  # 第三方 SDK 绑定（海康 MvImport / MvImport_Linux）
 ├── scripts/                      # Intel GPU/NPU 驱动安装、udev 规则与开机自启脚本
 ├── docs/images/                  # 文档运行效果图
+├── sim/                          # RMUC 2027 Gazebo 11 + ROS 2 仿真资产、世界与真值评估节点
 ├── tests/                        # 单元测试集（python -m pytest tests -v）
 ├── raw/                          # 本地大型数据集、测试视频与官方 STEP CAD 模型（已 gitignore）
 ├── config.yaml                   # 全局运行配置文件
@@ -257,3 +277,5 @@ RM27_Radar/
    提供 Intel NUC 平台高性能 CPU/iGPU 同步与异步多流深度学习推理引擎。
 5. **[OpenCV](https://opencv.org/)**、**[Eigen](https://eigen.tuxfamily.org/)**、**[yaml-cpp](https://github.com/jbeder/yaml-cpp)**、**[nlohmann/json](https://github.com/nlohmann/json)**  
    为 C++17 实时视觉核心提供图像处理、矩阵滤波、配置解析与遥测序列化支持。
+6. **[abing-coder/RM27_DRONE](https://github.com/abing-coder/RM27_DRONE)**  
+   提供 RMUC 2027 赛季官方 STEP CAD 转换的 Gazebo 3D 场地模型与静态基础装甲板材质。

@@ -1,0 +1,43 @@
+<?xml version="1.0"?>
+<sdf version="1.6">
+  <model name="radar_camera">
+    <static>true</static>
+    <link name="camera_link">
+      <visual name="housing">
+        <pose>-0.08 0 0 0 0 0</pose>
+        <geometry><box><size>0.10 0.08 0.08</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/MechanismShell</name></script></material>
+      </visual>
+      <visual name="lens">
+        <pose>-0.01 0 0 0 1.5707963 0</pose>
+        <geometry><cylinder><radius>0.032</radius><length>0.04</length></cylinder></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/ArmorBody</name></script></material>
+      </visual>
+      <sensor name="camera" type="camera">
+        <always_on>true</always_on>
+        <update_rate>20.0</update_rate>
+        <visualize>false</visualize>
+        <camera name="radar">
+          <horizontal_fov>1.24</horizontal_fov>
+          <image>
+            <width>1600</width>
+            <height>1000</height>
+            <format>R8G8B8</format>
+          </image>
+          <clip>
+            <near>0.1</near>
+            <far>80.0</far>
+          </clip>
+        </camera>
+        <plugin name="radar_camera_controller" filename="libgazebo_ros_camera.so">
+          <ros>
+            <namespace>/radar</namespace>
+          </ros>
+          <camera_name>camera</camera_name>
+          <frame_name>radar_camera_optical_frame</frame_name>
+          <hack_baseline>0.0</hack_baseline>
+        </plugin>
+      </sensor>
+    </link>
+  </model>
+</sdf>

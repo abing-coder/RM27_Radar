@@ -89,12 +89,17 @@ else()
   message(STATUS "Hikvision MVS SDK not found: building without hik camera input")
 endif()
 
-# Optional ROS 2 Humble publisher
+# Optional ROS 2 Humble publisher & image subscriber
 if(RADAR_ENABLE_ROS2)
   find_package(ament_cmake QUIET)
   find_package(rclcpp REQUIRED)
   find_package(std_msgs REQUIRED)
-  target_link_libraries(radar_vision_cpp PRIVATE rclcpp::rclcpp ${std_msgs_TARGETS})
+  find_package(sensor_msgs REQUIRED)
+  target_link_libraries(radar_vision_cpp PRIVATE
+    rclcpp::rclcpp
+    ${std_msgs_TARGETS}
+    ${sensor_msgs_TARGETS}
+  )
   target_compile_definitions(radar_vision_cpp PRIVATE RADAR_HAS_ROS2=1)
 endif()
 

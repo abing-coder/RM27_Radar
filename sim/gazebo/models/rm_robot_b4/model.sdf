@@ -1,0 +1,154 @@
+<?xml version="1.0"?>
+<sdf version="1.6">
+  <model name="rm_robot_b4">
+    <static>false</static>
+    <link name="base_link">
+      <kinematic>true</kinematic>
+      <gravity>false</gravity>
+      <inertial>
+        <mass>18.0</mass>
+        <inertia><ixx>0.4</ixx><iyy>0.5</iyy><izz>0.6</izz></inertia>
+      </inertial>
+      <visual name="chassis">
+        <pose>0 0 0.145 0 0 0</pose>
+        <geometry><box><size>0.58 0.50 0.14</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/MechanismEdge</name></script></material>
+      </visual>
+      <visual name="bumper_ring">
+        <pose>0 0 0.095 0 0 0</pose>
+        <geometry><box><size>0.63 0.55 0.04</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/ArmorBody</name></script></material>
+      </visual>
+      <visual name="chassis_top_frame">
+        <pose>0 0 0.222 0 0 0</pose>
+        <geometry><box><size>0.48 0.42 0.018</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/Screw</name></script></material>
+      </visual>
+      <visual name="turret_base">
+        <pose>0 0 0.29 0 0 0</pose>
+        <geometry><cylinder><radius>0.155</radius><length>0.12</length></cylinder></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/MechanismEdge</name></script></material>
+      </visual>
+      <visual name="turret_head">
+        <pose>-0.02 0 0.405 0 0 0</pose>
+        <geometry><box><size>0.27 0.24 0.17</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/Screw</name></script></material>
+      </visual>
+      <visual name="turret_cage_top">
+        <pose>-0.02 0 0.495 0 0 0</pose>
+        <geometry><box><size>0.21 0.19 0.02</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/ArmorBody</name></script></material>
+      </visual>
+      <visual name="referee_light">
+        <pose>-0.08 0 0.525 0 0 0</pose>
+        <geometry><box><size>0.03 0.14 0.018</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/GreenGuide</name></script></material>
+      </visual>
+      <visual name="barrel">
+        <pose>0.25 0 0.395 0 1.5707963 0</pose>
+        <geometry><cylinder><radius>0.018</radius><length>0.30</length></cylinder></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/Screw</name></script></material>
+      </visual>
+      <visual name="wheel_fl">
+        <pose>0.210 0.280 0.085 1.5707963 0 0</pose>
+        <geometry><cylinder><radius>0.085</radius><length>0.060</length></cylinder></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/Rubber</name></script></material>
+      </visual>
+      <visual name="wheel_fr">
+        <pose>0.210 -0.280 0.085 1.5707963 0 0</pose>
+        <geometry><cylinder><radius>0.085</radius><length>0.060</length></cylinder></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/Rubber</name></script></material>
+      </visual>
+      <visual name="wheel_rl">
+        <pose>-0.210 0.280 0.085 1.5707963 0 0</pose>
+        <geometry><cylinder><radius>0.085</radius><length>0.060</length></cylinder></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/Rubber</name></script></material>
+      </visual>
+      <visual name="wheel_rr">
+        <pose>-0.210 -0.280 0.085 1.5707963 0 0</pose>
+        <geometry><cylinder><radius>0.085</radius><length>0.060</length></cylinder></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/Rubber</name></script></material>
+      </visual>
+      <visual name="armor_front_plate">
+        <pose>0.3150 0.0000 0.1750 0 -0.4400 0.0000</pose>
+        <geometry><box><size>0.014 0.195 0.155</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/ArmorBody</name></script></material>
+      </visual>
+      <visual name="armor_front_sticker">
+        <pose>0.3231 0.0000 0.1788 0 -0.4400 0.0000</pose>
+        <geometry><mesh><uri>model://rm_field/meshes/armor_face.dae</uri><scale>1 0.150 0.138</scale></mesh></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><uri>model://rm_field/materials/textures</uri><name>RM/ArmorNum4</name></script></material>
+      </visual>
+      <visual name="armor_front_light_l">
+        <pose>0.3250 -0.0820 0.1797 0 -0.4400 0.0000</pose>
+        <geometry><box><size>0.014 0.025 0.095</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/BlueLightBar</name></script></material>
+      </visual>
+      <visual name="armor_front_light_r">
+        <pose>0.3250 0.0820 0.1797 0 -0.4400 0.0000</pose>
+        <geometry><box><size>0.014 0.025 0.095</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/BlueLightBar</name></script></material>
+      </visual>
+      <visual name="armor_back_plate">
+        <pose>-0.3150 0.0000 0.1750 0 -0.4400 3.1416</pose>
+        <geometry><box><size>0.014 0.195 0.155</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/ArmorBody</name></script></material>
+      </visual>
+      <visual name="armor_back_sticker">
+        <pose>-0.3231 0.0000 0.1788 0 -0.4400 3.1416</pose>
+        <geometry><mesh><uri>model://rm_field/meshes/armor_face.dae</uri><scale>1 0.150 0.138</scale></mesh></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><uri>model://rm_field/materials/textures</uri><name>RM/ArmorNum4</name></script></material>
+      </visual>
+      <visual name="armor_back_light_l">
+        <pose>-0.3250 0.0820 0.1797 0 -0.4400 3.1416</pose>
+        <geometry><box><size>0.014 0.025 0.095</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/BlueLightBar</name></script></material>
+      </visual>
+      <visual name="armor_back_light_r">
+        <pose>-0.3250 -0.0820 0.1797 0 -0.4400 3.1416</pose>
+        <geometry><box><size>0.014 0.025 0.095</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/BlueLightBar</name></script></material>
+      </visual>
+      <visual name="armor_left_plate">
+        <pose>0.0000 0.2750 0.1750 0 -0.4400 1.5708</pose>
+        <geometry><box><size>0.014 0.195 0.155</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/ArmorBody</name></script></material>
+      </visual>
+      <visual name="armor_left_sticker">
+        <pose>0.0000 0.2831 0.1788 0 -0.4400 1.5708</pose>
+        <geometry><mesh><uri>model://rm_field/meshes/armor_face.dae</uri><scale>1 0.150 0.138</scale></mesh></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><uri>model://rm_field/materials/textures</uri><name>RM/ArmorNum4</name></script></material>
+      </visual>
+      <visual name="armor_left_light_l">
+        <pose>0.0820 0.2850 0.1797 0 -0.4400 1.5708</pose>
+        <geometry><box><size>0.014 0.025 0.095</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/BlueLightBar</name></script></material>
+      </visual>
+      <visual name="armor_left_light_r">
+        <pose>-0.0820 0.2850 0.1797 0 -0.4400 1.5708</pose>
+        <geometry><box><size>0.014 0.025 0.095</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/BlueLightBar</name></script></material>
+      </visual>
+      <visual name="armor_right_plate">
+        <pose>0.0000 -0.2750 0.1750 0 -0.4400 -1.5708</pose>
+        <geometry><box><size>0.014 0.195 0.155</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/ArmorBody</name></script></material>
+      </visual>
+      <visual name="armor_right_sticker">
+        <pose>0.0000 -0.2831 0.1788 0 -0.4400 -1.5708</pose>
+        <geometry><mesh><uri>model://rm_field/meshes/armor_face.dae</uri><scale>1 0.150 0.138</scale></mesh></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><uri>model://rm_field/materials/textures</uri><name>RM/ArmorNum4</name></script></material>
+      </visual>
+      <visual name="armor_right_light_l">
+        <pose>-0.0820 -0.2850 0.1797 0 -0.4400 -1.5708</pose>
+        <geometry><box><size>0.014 0.025 0.095</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/BlueLightBar</name></script></material>
+      </visual>
+      <visual name="armor_right_light_r">
+        <pose>0.0820 -0.2850 0.1797 0 -0.4400 -1.5708</pose>
+        <geometry><box><size>0.014 0.025 0.095</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/BlueLightBar</name></script></material>
+      </visual>
+    </link>
+  </model>
+</sdf>

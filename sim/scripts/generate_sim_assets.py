@@ -1,0 +1,517 @@
+#!/usr/bin/env python3
+"""
+Generate RMUC 2027 Gazebo radar simulation assets (idempotent & self-contained):
+  1. Armor number sticker textures (1, 3, 4, 7) and OGRE materials
+  2. Radar station camera model (radar_camera) publishing /radar/camera/image_raw
+  3. Six RM27 ground robot models (rm_robot_{r,b}{1,3,4})
+  4. Blue & Red RMUC 2027 radar worlds (rmuc2027_radar_{blue,red}.world)
+  5. Exact 2-layer homography matrices (sim/calibration/arrays_sim_{blue,red}.npy)
+"""
+from __future__ import annotations
+
+import math
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+import cv2
+import numpy as np
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SIM_DIR = REPO_ROOT / "sim"
+MODELS_DIR = SIM_DIR / "gazebo" / "models"
+WORLDS_DIR = SIM_DIR / "gazebo" / "worlds"
+CALIB_DIR = SIM_DIR / "calibration"
+RM_FIELD_DIR = MODELS_DIR / "rm_field"
+
+CAM_WIDTH = 1600
+CAM_HEIGHT = 1000
+CAM_HFOV = 1.24  # rad (~71.0 deg)
+CAM_FPS = 20.0
+
+CAMERA_POSES = {
+    "blue": (14.8, 0.0, 4.3, 0.0, 0.38, math.pi),
+    "red": (-14.8, 0.0, 4.3, 0.0, 0.38, 0.0),
+}
+
+# Initial poses (x, y, z, yaw) inside open lanes well within both camera FOVs
+ROBOT_SPECS = [
+    ("r1", "red", "1", (-7.5, -1.6, 0.0, 0.15)),
+    ("r3", "red", "3", (-3.2, 2.6, 0.0, -0.35)),
+    ("r4", "red", "4", (-2.2, -2.2, 0.30, 0.20)),
+    ("b1", "blue", "1", (6.2, 1.6, 0.0, math.pi - 0.15)),
+    ("b3", "blue", "3", (3.2, -2.6, 0.0, math.pi + 0.35)),
+    ("b4", "blue", "4", (2.2, 2.2, 0.30, math.pi + 0.20)),
+]
+
+# Official RMUC 2027 base & outpost standard armor visual poses (CAD-audited, meters)
+STATIC_FIELD_ARMORS = [
+    ("red_base_armor_0", "RM/BaseArmorFace", "0.1149925", "RM/RedLightBar",
+     "-11.454730816 0.000039751 1.078304558 0.000000000 -1.090830781 0.000023612"),
+    ("red_base_armor_1", "RM/BaseArmorFace", "0.1149925", "RM/RedLightBar",
+     "-11.650920559 -0.113309943 1.078304558 -0.000000000 -1.090830781 -2.094371490"),
+    ("red_base_armor_2", "RM/BaseArmorFace", "0.1149925", "RM/RedLightBar",
+     "-11.650989402 0.113270205 1.078304558 -0.000000000 -1.090830781 2.094418715"),
+    ("blue_base_armor_0", "RM/BaseArmorFace", "0.1149925", "RM/BlueLightBar",
+     "11.456321443 -0.000039707 1.078304558 0.000000000 -1.090830781 -3.141569041"),
+    ("blue_base_armor_1", "RM/BaseArmorFace", "0.1149925", "RM/BlueLightBar",
+     "11.652511186 0.113309987 1.078304558 -0.000000000 -1.090830781 1.047221163"),
+    ("blue_base_armor_2", "RM/BaseArmorFace", "0.1149925", "RM/BlueLightBar",
+     "11.652580029 -0.113270161 1.078304558 -0.000000000 -1.090830781 -1.047173939"),
+    ("red_outpost_armor_0", "RM/OutpostArmorFace", "0.1141791", "RM/RedLightBar",
+     "-3.374337565 -3.890619444 1.355539204 -0.027103023 0.261707569 3.134578676"),
+    ("red_outpost_armor_1", "RM/OutpostArmorFace", "0.1141791", "RM/RedLightBar",
+     "-2.962852160 -4.133480348 1.553377736 0.013636854 0.284448128 -1.043518848"),
+    ("red_outpost_armor_2", "RM/OutpostArmorFace", "0.1141791", "RM/RedLightBar",
+     "-2.962875576 -3.655804179 1.463401871 0.013472147 0.239104718 1.050536777"),
+    ("blue_outpost_armor_0", "RM/OutpostArmorFace", "0.1141791", "RM/BlueLightBar",
+     "3.374323152 3.890619491 1.355539204 -0.027103023 0.261707569 -0.007013977"),
+    ("blue_outpost_armor_1", "RM/OutpostArmorFace", "0.1141791", "RM/BlueLightBar",
+     "2.962837747 4.133480395 1.553377736 0.013636854 0.284448128 2.098073806"),
+    ("blue_outpost_armor_2", "RM/OutpostArmorFace", "0.1141791", "RM/BlueLightBar",
+     "2.962861163 3.655804226 1.463401871 0.013472147 0.239104718 -2.091055877"),
+]
+
+
+def generate_armor_textures_and_materials() -> None:
+    tex_dir = RM_FIELD_DIR / "materials" / "textures"
+    mat_path = RM_FIELD_DIR / "materials" / "scripts" / "rm_field.material"
+    tex_dir.mkdir(parents=True, exist_ok=True)
+
+    for num in ("1", "3", "4", "7"):
+        img = np.full((256, 256, 3), 12, dtype=np.uint8)
+        cv2.rectangle(img, (8, 8), (247, 247), (35, 35, 38), 2)
+        font = cv2.FONT_HERSHEY_DUPLEX
+        scale = 6.2
+        thickness = 18
+        (tw, th), baseline = cv2.getTextSize(num, font, scale, thickness)
+        org = ((256 - tw) // 2, (256 + th) // 2 - 4)
+        cv2.putText(img, num, org, font, scale, (245, 245, 245), thickness, cv2.LINE_AA)
+        cv2.imwrite(str(tex_dir / f"rm_armor_num_{num}.png"), img)
+
+    marker_start = "// --- SIM_ROBOT_ARMOR_NUMBERS_START ---"
+    marker_end = "// --- SIM_ROBOT_ARMOR_NUMBERS_END ---"
+    raw = mat_path.read_text(encoding="utf-8")
+    if marker_start in raw and marker_end in raw:
+        raw = raw[: raw.index(marker_start)].rstrip()
+
+    extra_blocks = [marker_start]
+    for num in ("1", "3", "4", "7"):
+        extra_blocks.append(
+            f"""
+material RM/ArmorNum{num}
+{{
+  technique
+  {{
+    pass
+    {{
+      ambient 1 1 1 1
+      diffuse 0.85 0.85 0.85 1
+      emissive 0.45 0.45 0.45 1
+      texture_unit
+      {{
+        texture rm_armor_num_{num}.png
+        tex_address_mode clamp
+      }}
+    }}
+  }}
+}}""".rstrip()
+        )
+    extra_blocks.append(marker_end)
+    mat_path.write_text(raw + "\n\n" + "\n".join(extra_blocks) + "\n", encoding="utf-8")
+
+
+def write_radar_camera_model() -> None:
+    cam_dir = MODELS_DIR / "radar_camera"
+    cam_dir.mkdir(parents=True, exist_ok=True)
+    (cam_dir / "model.config").write_text(
+        """<?xml version="1.0"?>
+<model>
+  <name>radar_camera</name>
+  <version>1.0</version>
+  <sdf version="1.6">model.sdf</sdf>
+  <description>RM27 radar station overhead pinhole camera publishing /radar/camera/image_raw</description>
+</model>
+""",
+        encoding="utf-8",
+    )
+    (cam_dir / "model.sdf").write_text(
+        f"""<?xml version="1.0"?>
+<sdf version="1.6">
+  <model name="radar_camera">
+    <static>true</static>
+    <link name="camera_link">
+      <visual name="housing">
+        <pose>-0.08 0 0 0 0 0</pose>
+        <geometry><box><size>0.10 0.08 0.08</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/MechanismShell</name></script></material>
+      </visual>
+      <visual name="lens">
+        <pose>-0.01 0 0 0 1.5707963 0</pose>
+        <geometry><cylinder><radius>0.032</radius><length>0.04</length></cylinder></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/ArmorBody</name></script></material>
+      </visual>
+      <sensor name="camera" type="camera">
+        <always_on>true</always_on>
+        <update_rate>{CAM_FPS}</update_rate>
+        <visualize>false</visualize>
+        <camera name="radar">
+          <horizontal_fov>{CAM_HFOV}</horizontal_fov>
+          <image>
+            <width>{CAM_WIDTH}</width>
+            <height>{CAM_HEIGHT}</height>
+            <format>R8G8B8</format>
+          </image>
+          <clip>
+            <near>0.1</near>
+            <far>80.0</far>
+          </clip>
+        </camera>
+        <plugin name="radar_camera_controller" filename="libgazebo_ros_camera.so">
+          <ros>
+            <namespace>/radar</namespace>
+          </ros>
+          <camera_name>camera</camera_name>
+          <frame_name>radar_camera_optical_frame</frame_name>
+          <hack_baseline>0.0</hack_baseline>
+        </plugin>
+      </sensor>
+    </link>
+  </model>
+</sdf>
+""",
+        encoding="utf-8",
+    )
+
+
+def build_robot_model_sdf(model_name: str, team: str, number: str) -> str:
+    light_mat = "RM/RedLightBar" if team == "red" else "RM/BlueLightBar"
+    paint_mat = "RM/RedPaint" if team == "red" else "RM/BluePaint"
+    sticker_mat = f"RM/ArmorNum{number}"
+
+    wheels = [
+        ("wheel_fl", 0.21, 0.28, 0.085),
+        ("wheel_fr", 0.21, -0.28, 0.085),
+        ("wheel_rl", -0.21, 0.28, 0.085),
+        ("wheel_rr", -0.21, -0.28, 0.085),
+    ]
+    wheel_xml = "\n".join(
+        f"""      <visual name="{wn}">
+        <pose>{wx:.3f} {wy:.3f} {wz:.3f} 1.5707963 0 0</pose>
+        <geometry><cylinder><radius>0.085</radius><length>0.060</length></cylinder></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/Rubber</name></script></material>
+      </visual>"""
+        for wn, wx, wy, wz in wheels
+    )
+
+    # 4 armor plates around chassis, pitched -0.44 rad (~25 deg upward tilt) so overhead radar sees light bars + digit
+    armors = [
+        ("front", 0.315, 0.0, 0.175, 0.0),
+        ("back", -0.315, 0.0, 0.175, math.pi),
+        ("left", 0.0, 0.275, 0.175, math.pi / 2.0),
+        ("right", 0.0, -0.275, 0.175, -math.pi / 2.0),
+    ]
+    armor_xml_parts = []
+    for side_name, ax, ay, az, ayaw in armors:
+        ca, sa = math.cos(ayaw), math.sin(ayaw)
+        p = -0.44
+
+        def world_off(lx: float, ly: float, lz: float) -> tuple[float, float, float]:
+            xp = lx * math.cos(p) + lz * math.sin(p)
+            yp = ly
+            zp = -lx * math.sin(p) + lz * math.cos(p)
+            return ax + xp * ca - yp * sa, ay + xp * sa + yp * ca, az + zp
+
+        bx, by, bz = world_off(0.0, 0.0, 0.0)
+        sx, sy, sz = world_off(0.009, 0.0, 0.0)
+        l1x, l1y, l1z = world_off(0.011, -0.082, 0.0)
+        l2x, l2y, l2z = world_off(0.011, 0.082, 0.0)
+        armor_xml_parts.append(
+            f"""      <visual name="armor_{side_name}_plate">
+        <pose>{bx:.4f} {by:.4f} {bz:.4f} 0 {p:.4f} {ayaw:.4f}</pose>
+        <geometry><box><size>0.014 0.195 0.155</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/ArmorBody</name></script></material>
+      </visual>
+      <visual name="armor_{side_name}_sticker">
+        <pose>{sx:.4f} {sy:.4f} {sz:.4f} 0 {p:.4f} {ayaw:.4f}</pose>
+        <geometry><mesh><uri>model://rm_field/meshes/armor_face.dae</uri><scale>1 0.150 0.138</scale></mesh></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><uri>model://rm_field/materials/textures</uri><name>{sticker_mat}</name></script></material>
+      </visual>
+      <visual name="armor_{side_name}_light_l">
+        <pose>{l1x:.4f} {l1y:.4f} {l1z:.4f} 0 {p:.4f} {ayaw:.4f}</pose>
+        <geometry><box><size>0.014 0.025 0.095</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>{light_mat}</name></script></material>
+      </visual>
+      <visual name="armor_{side_name}_light_r">
+        <pose>{l2x:.4f} {l2y:.4f} {l2z:.4f} 0 {p:.4f} {ayaw:.4f}</pose>
+        <geometry><box><size>0.014 0.025 0.095</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>{light_mat}</name></script></material>
+      </visual>"""
+        )
+
+    armor_xml = "\n".join(armor_xml_parts)
+    return f"""<?xml version="1.0"?>
+<sdf version="1.6">
+  <model name="{model_name}">
+    <static>false</static>
+    <link name="base_link">
+      <kinematic>true</kinematic>
+      <gravity>false</gravity>
+      <inertial>
+        <mass>18.0</mass>
+        <inertia><ixx>0.4</ixx><iyy>0.5</iyy><izz>0.6</izz></inertia>
+      </inertial>
+      <visual name="chassis">
+        <pose>0 0 0.145 0 0 0</pose>
+        <geometry><box><size>0.58 0.50 0.14</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/MechanismEdge</name></script></material>
+      </visual>
+      <visual name="bumper_ring">
+        <pose>0 0 0.095 0 0 0</pose>
+        <geometry><box><size>0.63 0.55 0.04</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/ArmorBody</name></script></material>
+      </visual>
+      <visual name="chassis_top_frame">
+        <pose>0 0 0.222 0 0 0</pose>
+        <geometry><box><size>0.48 0.42 0.018</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/Screw</name></script></material>
+      </visual>
+      <visual name="turret_base">
+        <pose>0 0 0.29 0 0 0</pose>
+        <geometry><cylinder><radius>0.155</radius><length>0.12</length></cylinder></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/MechanismEdge</name></script></material>
+      </visual>
+      <visual name="turret_head">
+        <pose>-0.02 0 0.405 0 0 0</pose>
+        <geometry><box><size>0.27 0.24 0.17</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/Screw</name></script></material>
+      </visual>
+      <visual name="turret_cage_top">
+        <pose>-0.02 0 0.495 0 0 0</pose>
+        <geometry><box><size>0.21 0.19 0.02</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/ArmorBody</name></script></material>
+      </visual>
+      <visual name="referee_light">
+        <pose>-0.08 0 0.525 0 0 0</pose>
+        <geometry><box><size>0.03 0.14 0.018</size></box></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/GreenGuide</name></script></material>
+      </visual>
+      <visual name="barrel">
+        <pose>0.25 0 0.395 0 1.5707963 0</pose>
+        <geometry><cylinder><radius>0.018</radius><length>0.30</length></cylinder></geometry>
+        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/Screw</name></script></material>
+      </visual>
+{wheel_xml}
+{armor_xml}
+    </link>
+  </model>
+</sdf>
+"""
+
+
+def write_robot_models() -> None:
+    for code, team, number, _ in ROBOT_SPECS:
+        model_name = f"rm_robot_{code}"
+        robot_dir = MODELS_DIR / model_name
+        robot_dir.mkdir(parents=True, exist_ok=True)
+        (robot_dir / "model.config").write_text(
+            f"""<?xml version="1.0"?>
+<model>
+  <name>{model_name}</name>
+  <version>1.0</version>
+  <sdf version="1.6">model.sdf</sdf>
+  <description>RM27 simulated {team} #{number} ground robot</description>
+</model>
+""",
+            encoding="utf-8",
+        )
+        (robot_dir / "model.sdf").write_text(
+            build_robot_model_sdf(model_name, team, number),
+            encoding="utf-8",
+        )
+
+
+def write_worlds() -> None:
+    WORLDS_DIR.mkdir(parents=True, exist_ok=True)
+
+    static_armors_xml = []
+    for name, face_mat, scale_y, light_mat, pose in STATIC_FIELD_ARMORS:
+        static_armors_xml.append(
+            f"""    <model name="{name}_model">
+      <static>true</static>
+      <link name="{name}">
+        <pose>{pose}</pose>
+        <visual name="sticker">
+          <pose>.0023 0 0 0 0 0</pose>
+          <geometry><mesh><uri>model://rm_field/meshes/armor_face.dae</uri><scale>1 {scale_y} 0.1000000</scale></mesh></geometry>
+          <material><script><uri>model://rm_field/materials/scripts</uri><uri>model://rm_field/materials/textures</uri><name>{face_mat}</name></script></material>
+        </visual>
+        <visual name="light_-1">
+          <pose>.0028 -0.0625000 0 0 0 0</pose>
+          <geometry><box><size>.0008 .012 0.0560000</size></box></geometry>
+          <material><script><uri>model://rm_field/materials/scripts</uri><uri>model://rm_field/materials/textures</uri><name>{light_mat}</name></script></material>
+        </visual>
+        <visual name="light_1">
+          <pose>.0028 0.0625000 0 0 0 0</pose>
+          <geometry><box><size>.0008 .012 0.0560000</size></box></geometry>
+          <material><script><uri>model://rm_field/materials/scripts</uri><uri>model://rm_field/materials/textures</uri><name>{light_mat}</name></script></material>
+        </visual>
+      </link>
+    </model>"""
+        )
+
+    robots_xml = []
+    for code, _, _, (rx, ry, rz, ryaw) in ROBOT_SPECS:
+        robots_xml.append(
+            f"""    <include>
+      <uri>model://rm_robot_{code}</uri>
+      <pose>{rx:.3f} {ry:.3f} {rz:.3f} 0 0 {ryaw:.4f}</pose>
+    </include>"""
+        )
+
+    for side_key, cam_pose in CAMERA_POSES.items():
+        cx, cy, cz, cr, cp, cyaw = cam_pose
+        gui_pose = "18.5 0 9.5 0 0.45 3.14159" if side_key == "blue" else "-18.5 0 9.5 0 0.45 0"
+        world_xml = f"""<?xml version="1.0"?>
+<sdf version="1.6">
+  <world name="rmuc2027_radar_{side_key}">
+    <plugin name="gazebo_ros_state" filename="libgazebo_ros_state.so">
+      <ros>
+        <namespace>/gazebo</namespace>
+      </ros>
+      <update_rate>25.0</update_rate>
+    </plugin>
+    <physics name="default" type="ode">
+      <max_step_size>0.005</max_step_size>
+      <real_time_update_rate>200</real_time_update_rate>
+    </physics>
+    <gravity>0 0 -9.81</gravity>
+    <scene>
+      <ambient>0.26 0.26 0.28 1</ambient>
+      <background>0.04 0.04 0.06 1</background>
+      <shadows>false</shadows>
+      <grid>false</grid>
+    </scene>
+    <light name="sun_main" type="directional">
+      <pose>0 0 22 0 0 0</pose>
+      <diffuse>0.36 0.36 0.38 1</diffuse>
+      <specular>0.08 0.08 0.08 1</specular>
+      <direction>-0.25 0.15 -1</direction>
+      <cast_shadows>false</cast_shadows>
+    </light>
+    <include>
+      <uri>model://rmuc2027_official</uri>
+    </include>
+{chr(10).join(static_armors_xml)}
+    <include>
+      <uri>model://radar_camera</uri>
+      <pose>{cx:.4f} {cy:.4f} {cz:.4f} {cr:.4f} {cp:.4f} {cyaw:.9f}</pose>
+    </include>
+{chr(10).join(robots_xml)}
+    <gui fullscreen="0">
+      <camera name="user_camera">
+        <pose>{gui_pose}</pose>
+      </camera>
+    </gui>
+  </world>
+</sdf>
+"""
+        world_path = WORLDS_DIR / f"rmuc2027_radar_{side_key}.world"
+        ET.fromstring(world_xml)  # validate well-formed XML
+        world_path.write_text(world_xml, encoding="utf-8")
+
+
+def rot_z(yaw: float) -> np.ndarray:
+    c, s = math.cos(yaw), math.sin(yaw)
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+
+def rot_y(pitch: float) -> np.ndarray:
+    c, s = math.cos(pitch), math.sin(pitch)
+    return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], dtype=np.float64)
+
+
+def rot_x(roll: float) -> np.ndarray:
+    c, s = math.cos(roll), math.sin(roll)
+    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]], dtype=np.float64)
+
+
+def world_to_vertical_map_cm(wx: float, wy: float, side: str) -> tuple[float, float]:
+    """Match cpp/src/projector.cpp 1500x2800 vertical map coordinates exactly."""
+    ref_x = (wx + 14.0) * 100.0
+    ref_y = (wy + 7.5) * 100.0
+    if side == "B":
+        return ref_y, ref_x
+    return 1500.0 - ref_y, 2800.0 - ref_x
+
+
+def compute_exact_homography(cam_pose: tuple[float, ...], side: str, z_plane: float) -> np.ndarray:
+    cx, cy, cz, roll, pitch, yaw = cam_pose
+    pos_w = np.array([cx, cy, cz], dtype=np.float64)
+    r_wc = rot_z(yaw) @ rot_y(pitch) @ rot_x(roll)
+
+    # Gazebo camera link (+X forward, +Y left, +Z up) -> OpenCV optical (+X right, +Y down, +Z forward)
+    # p_opt = R_opt_cam @ p_cam
+    r_opt_cam = np.array(
+        [
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    r_ow = r_opt_cam @ r_wc.T
+    t_ow = -r_ow @ pos_w
+
+    fx = (CAM_WIDTH / 2.0) / math.tan(CAM_HFOV / 2.0)
+    fy = fx
+    px = CAM_WIDTH / 2.0
+    py = CAM_HEIGHT / 2.0
+    k = np.array([[fx, 0.0, px], [0.0, fy, py], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+    # Project 4 widely spaced points on world Z = z_plane -> image (u, v) -> map (mx, my)
+    sample_world_xy = [(-8.0, -4.5), (-8.0, 4.5), (8.0, -4.5), (8.0, 4.5), (0.0, 0.0)]
+    src_pts = []
+    dst_pts = []
+    for wx, wy in sample_world_xy:
+        p_w = np.array([wx, wy, z_plane], dtype=np.float64)
+        p_o = r_ow @ p_w + t_ow
+        assert p_o[2] > 0.5, f"Sample point {(wx, wy, z_plane)} behind camera for side={side}"
+        uv_h = k @ p_o
+        u, v = uv_h[0] / uv_h[2], uv_h[1] / uv_h[2]
+        mx, my = world_to_vertical_map_cm(wx, wy, side)
+        src_pts.append([u, v])
+        dst_pts.append([mx, my])
+
+    h, _ = cv2.findHomography(np.array(src_pts, dtype=np.float64), np.array(dst_pts, dtype=np.float64), 0)
+    # Self-check reprojection accuracy
+    src_h = np.hstack([np.array(src_pts), np.ones((len(src_pts), 1))])
+    pred = (h @ src_h.T).T
+    pred_xy = pred[:, :2] / pred[:, 2:3]
+    err = np.linalg.norm(pred_xy - np.array(dst_pts), axis=1).max()
+    assert err < 1e-3, f"Homography verification error too high: {err}"
+    return h.astype(np.float64)
+
+
+def write_sim_calibrations() -> None:
+    CALIB_DIR.mkdir(parents=True, exist_ok=True)
+    for side_key, side_char in (("blue", "B"), ("red", "R")):
+        pose = CAMERA_POSES[side_key]
+        h_ground = compute_exact_homography(pose, side_char, z_plane=0.0)
+        h_high = compute_exact_homography(pose, side_char, z_plane=0.30)
+        arr = np.stack([h_ground, h_high], axis=0).astype(np.float64)
+        out = CALIB_DIR / f"arrays_sim_{side_key}.npy"
+        np.save(out, arr)
+
+
+def main() -> None:
+    generate_armor_textures_and_materials()
+    write_radar_camera_model()
+    write_robot_models()
+    write_worlds()
+    write_sim_calibrations()
+    print(f"Generated RM27 Gazebo simulation assets under {SIM_DIR}")
+
+
+if __name__ == "__main__":
+    main()

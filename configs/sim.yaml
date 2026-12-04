@@ -1,0 +1,130 @@
+# Gazebo 11 + ROS 2 Humble RMUC 2027 仿真配置
+global:
+  state: 'B'                      # 仿真阵营: 'B'（蓝方雷达基座）/ 'R'（红方雷达基座）
+  map_season: '2027'              # 使用 2027 赛季官方地图与高度掩码
+  camera_mode: 'ros2'             # 直接订阅 Gazebo 发布的 ROS 2 图像话题
+  ros2_image_topic: '/radar/camera/image_raw'
+  map_size: [2800, 1500]
+
+algorithm:
+  mode: 'tracker'
+  vehicle_tracker:
+    high_confidence: 0.22         # 适度放宽以兼容仿真渲染车身
+    low_confidence: 0.08
+    confirm_hits: 2
+    remove_seconds: 3.0
+    draw_tentative: false
+    draw_lost: false
+  armor_roi:
+    size: 320
+    margin_ratio: 0.10
+    top_k: 2
+    refresh_interval: 1
+  identity:
+    decay: 0.85
+    min_confidence: 0.55
+    min_margin: 0.12
+    confirm_hits: 2
+    switch_hits: 5
+  lost_target:
+    predict_seconds: 1.5
+
+projection:
+  point_source: 'car_bottom'
+  car_x_ratio: 0.5
+  car_y_ratio: 0.92
+
+inference:
+  car_img_size: [640, 640]
+  armor_conf_threshold: 0.22
+  openvino_device: 'GPU'
+  car_openvino_device: 'GPU'
+  armor_openvino_device: 'NPU'
+  openvino_cache_dir: '.runtime/ov_cache'
+
+vehicle_color_hold:
+  enabled: true
+  confirmation_count: 2
+  switch_confirmation_count: 5
+  single_bar_confirmation_count: 3
+  compact_pair_confirmation_count: 3
+  model_only_confirmation_count: 3
+  model_only_min_confidence: 0.70
+  model_only_max_conflicting_light_confidence: 0.4
+  require_model_agreement: false
+  min_saturation: 60
+  min_value: 50
+  min_pixels: 3
+  dominance_ratio: 1.4
+  side_strip_ratio: 0.4
+  yellow_as_red: true
+  yellow_hue_min: 16
+  yellow_hue_max: 40
+  require_light_bar_pair: true
+  allow_single_light_bar: true
+  single_bar_confidence_scale: 0.55
+  allow_compact_light_pair: true
+  compact_pair_max_armor_height: 20
+  compact_pair_min_aspect_ratio: 1.0
+  compact_pair_confidence_scale: 0.7
+  bar_min_aspect_ratio: 1.2
+  bar_min_height_ratio: 0.10
+  bar_min_height_similarity: 0.35
+  bar_max_y_offset_ratio: 0.8
+  bar_max_angle_difference: 35
+  max_center_distance: 120
+  max_size_change_ratio: 0.5
+  min_box_iou: 0.3
+  max_missed_frames: 4
+
+paths:
+  test_img: 'assets/test_images/test_image.jpg'
+  calibration:
+    red: 'sim/calibration/arrays_sim_red.npy'
+    blue: 'sim/calibration/arrays_sim_blue.npy'
+  map_presets:
+    '2027':
+      red: 'assets/maps/2027/red.jpg'
+      blue: 'assets/maps/2027/blue.jpg'
+      mask: 'assets/maps/2027/map_mask27.png'
+      backup: 'assets/maps/2027/image_2027.jpg'
+  map_images:
+    red: 'assets/maps/2027/red.jpg'
+    blue: 'assets/maps/2027/blue.jpg'
+    mask: 'assets/maps/2027/map_mask27.png'
+    backup: 'assets/maps/2027/image_2027.jpg'
+  models:
+    car: 'models/car_openvino_model'
+    armor_batch: 'models/armor_batch_openvino_model'
+
+blind_zone:
+  enabled: true
+  roles: [1, 2, 7]
+  base_time: 3.0
+  offset_time: 1.7
+  points:
+    R1: [[1091, 1087], [1014, 375]]
+    R2: [[890, 748], [235, 105]]
+    R7: [[670, 758], [401, 815]]
+    B1: [[1706, 402], [1792, 1131]]
+    B2: [[1906, 748], [2559, 1398]]
+    B7: [[2126, 755], [2400, 671]]
+
+calibration:
+  points_per_layer: 6
+  run_after_save: false
+
+referee:
+  transport: 'radio_ros'
+  telemetry_rate_hz: 20.0
+
+camera_params:
+  exposure_time: 11000.0
+  gain: 17.9
+  device_serial: ''
+
+ui:
+  info_panel_size: [420, 500]
+  map_display_size: [900, 480]
+  img_display_size: [980, 700]
+  show_armor_canvas: false

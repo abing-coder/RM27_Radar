@@ -57,13 +57,22 @@ from calibration_presets import (
     save_preset,
 )
 
+import argparse
 import yaml
-with open("config.yaml", "r", encoding="utf-8") as f:  # 指定 UTF-8 编码
+
+_cli_parser = argparse.ArgumentParser(add_help=False)
+_cli_parser.add_argument("--config", default=os.environ.get("RADAR_CONFIG_PATH", "config.yaml"))
+_cli_args, _qt_remaining_argv = _cli_parser.parse_known_args()
+CONFIG_PATH = _cli_args.config
+
+with open(CONFIG_PATH, "r", encoding="utf-8") as f:  # 指定 UTF-8 编码
     config = yaml.safe_load(f)
 
 
-def update_config_state(selected_state, config_path="config.yaml"):
+def update_config_state(selected_state, config_path=None):
     """Update global.state atomically while preserving the existing YAML comments."""
+    if config_path is None:
+        config_path = CONFIG_PATH
     if selected_state not in ('R', 'B'):
         raise ValueError(f"无效的己方阵营: {selected_state}")
 
@@ -278,6 +287,46 @@ def video_capture_get():
         if ret:
             camera_image = img
             time.sleep(0.016)  # 60fps
+
+
+def ros2_camera_get():
+    global camera_image
+    import rclpy
+    from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
+    from sensor_msgs.msg import Image
+
+    topic = config.get('global', {}).get('ros2_image_topic', '/radar/camera/image_raw')
+    if not rclpy.ok():
+        rclpy.init()
+    node = rclpy.create_node('uprising_radar_calibration_sub')
+    qos = QoSProfile(
+        reliability=ReliabilityPolicy.BEST_EFFORT,
+        history=HistoryPolicy.KEEP_LAST,
+        depth=5,
+    )
+
+    def _cb(msg: Image):
+        global camera_image
+        arr = np.frombuffer(msg.data, dtype=np.uint8)
+        channels = 4 if msg.encoding in ('rgba8', 'bgra8') else (1 if msg.encoding == 'mono8' else 3)
+        img = arr.reshape((msg.height, msg.step // channels, channels))[:, :msg.width]
+        if msg.encoding == 'rgb8':
+            camera_image = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+        elif msg.encoding == 'bgr8':
+            camera_image = img.copy()
+        elif msg.encoding == 'rgba8':
+            camera_image = cv2.cvtColor(img, cv2.COLOR_RGBA2BGR)
+        elif msg.encoding == 'bgra8':
+            camera_image = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+        elif msg.encoding == 'mono8':
+            camera_image = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+
+    node.create_subscription(Image, topic, _cb, qos)
+    try:
+        while rclpy.ok():
+            rclpy.spin_once(node, timeout_sec=0.05)
+    finally:
+        node.destroy_node()
 
 
 color = [(255, 255, 255), (0, 255, 0), (0, 0, 255)]
@@ -958,10 +1007,14 @@ if __name__ == '__main__':
         # USB相机图像获取线程
         thread_camera = threading.Thread(target=video_capture_get, daemon=True)
         thread_camera.start()
+    elif camera_mode == 'ros2':
+        # ROS 2 图像订阅线程（用于 Gazebo 仿真/ROS 相机）
+        thread_camera = threading.Thread(target=ros2_camera_get, daemon=True)
+        thread_camera.start()
 
     while camera_image is None:
         print("等待图像。。。")
         time.sleep(0.5)
-    app = QApplication(sys.argv)
+    app = QApplication([sys.argv[0]] + _qt_remaining_argv)
     myui = MyUI()
     sys.exit(app.exec_())

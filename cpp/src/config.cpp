@@ -30,6 +30,10 @@ RadarConfig load_radar_config(const std::string& path) {
     cfg.side = st.empty() ? 'R' : static_cast<char>(std::toupper(static_cast<unsigned char>(st[0])));
     cfg.map_season = read_or<std::string>(g, "map_season", "");
     cfg.camera_mode = read_or<std::string>(g, "camera_mode", "test");
+    cfg.ros2_image_topic = read_or<std::string>(g, "ros2_image_topic", "/radar/camera/image_raw");
+    if (auto r2 = g["ros2"]) {
+      cfg.ros2_image_topic = read_or<std::string>(r2, "image_topic", cfg.ros2_image_topic);
+    }
     if (g["map_size"] && g["map_size"].IsSequence() && g["map_size"].size() == 2) {
       cfg.map_size = {g["map_size"][0].as<int>(), g["map_size"][1].as<int>()};
     }

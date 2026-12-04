@@ -3,9 +3,12 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
+#include <atomic>
+#include <condition_variable>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 
@@ -13,9 +16,30 @@
 #include <MvCameraControl.h>
 #endif
 
+#ifdef RADAR_HAS_ROS2
+#include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/image.hpp>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace radar {
+
+struct FrameSource::Ros2Impl {
+#ifdef RADAR_HAS_ROS2
+  rclcpp::Node::SharedPtr node;
+  rclcpp::executors::SingleThreadedExecutor::SharedPtr executor;
+  rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr sub;
+  std::thread spin_thread;
+  std::atomic<bool> stop{false};
+  bool owns_init = false;
+  std::mutex mtx;
+  std::condition_variable cv;
+  cv::Mat latest_frame;
+  uint64_t frame_seq = 0;
+  uint64_t consumed_seq = 0;
+#endif
+};
 
 FrameSource::FrameSource(const RadarConfig& cfg) : cfg_(cfg) {
   if (cfg_.camera_mode == "test") {
@@ -54,6 +78,66 @@ FrameSource::FrameSource(const RadarConfig& cfg) : cfg_(cfg) {
     throw std::runtime_error(
         "Binary built without Hikvision MVS SDK (/opt/MVS not present). Use camera_mode='test' or 'video', or install MVS SDK and rebuild.");
 #endif
+  } else if (cfg_.camera_mode == "ros2") {
+#ifdef RADAR_HAS_ROS2
+    ros2_ = std::make_unique<Ros2Impl>();
+    if (!rclcpp::ok()) {
+      int argc = 0;
+      rclcpp::init(argc, nullptr);
+      ros2_->owns_init = true;
+    }
+    ros2_->node = rclcpp::Node::make_shared("uprising_radar_image_sub");
+    ros2_->executor = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
+    ros2_->executor->add_node(ros2_->node);
+
+    auto qos = rclcpp::QoS(rclcpp::KeepLast(5)).best_effort();
+    Ros2Impl* impl = ros2_.get();
+    ros2_->sub = ros2_->node->create_subscription<sensor_msgs::msg::Image>(
+        cfg_.ros2_image_topic, qos,
+        [impl](const sensor_msgs::msg::Image::SharedPtr msg) {
+          if (!msg || msg->width == 0 || msg->height == 0 || msg->data.empty()) return;
+          cv::Mat converted;
+          int h = static_cast<int>(msg->height);
+          int w = static_cast<int>(msg->width);
+          size_t step = static_cast<size_t>(msg->step);
+          if (msg->encoding == "bgr8") {
+            cv::Mat view(h, w, CV_8UC3, const_cast<uint8_t*>(msg->data.data()), step);
+            converted = view.clone();
+          } else if (msg->encoding == "rgb8") {
+            cv::Mat view(h, w, CV_8UC3, const_cast<uint8_t*>(msg->data.data()), step);
+            cv::cvtColor(view, converted, cv::COLOR_RGB2BGR);
+          } else if (msg->encoding == "bgra8") {
+            cv::Mat view(h, w, CV_8UC4, const_cast<uint8_t*>(msg->data.data()), step);
+            cv::cvtColor(view, converted, cv::COLOR_BGRA2BGR);
+          } else if (msg->encoding == "rgba8") {
+            cv::Mat view(h, w, CV_8UC4, const_cast<uint8_t*>(msg->data.data()), step);
+            cv::cvtColor(view, converted, cv::COLOR_RGBA2BGR);
+          } else if (msg->encoding == "mono8") {
+            cv::Mat view(h, w, CV_8UC1, const_cast<uint8_t*>(msg->data.data()), step);
+            cv::cvtColor(view, converted, cv::COLOR_GRAY2BGR);
+          } else {
+            std::cerr << "[FrameSource] Unsupported ROS2 image encoding: " << msg->encoding << "\n";
+            return;
+          }
+          {
+            std::lock_guard<std::mutex> lk(impl->mtx);
+            impl->latest_frame = std::move(converted);
+            ++impl->frame_seq;
+          }
+          impl->cv.notify_one();
+        });
+
+    ros2_->spin_thread = std::thread([impl]() {
+      while (!impl->stop.load() && rclcpp::ok()) {
+        impl->executor->spin_some(std::chrono::milliseconds(10));
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+    });
+    mode_desc_ = "ros2:" + cfg_.ros2_image_topic;
+#else
+    throw std::runtime_error(
+        "Binary built without ROS 2 support. Rebuild with -DRADAR_ENABLE_ROS2=ON after sourcing /opt/ros/humble/setup.bash.");
+#endif
   } else {
     throw std::runtime_error("Unknown camera_mode: " + cfg_.camera_mode);
   }
@@ -63,6 +147,21 @@ FrameSource::~FrameSource() {
   if (cap_.isOpened()) cap_.release();
 #ifdef RADAR_HAS_HIK_MVS
   close_hik();
+#endif
+#ifdef RADAR_HAS_ROS2
+  if (ros2_) {
+    ros2_->stop.store(true);
+    ros2_->cv.notify_all();
+    if (ros2_->spin_thread.joinable()) {
+      ros2_->spin_thread.join();
+    }
+    ros2_->sub.reset();
+    ros2_->executor.reset();
+    ros2_->node.reset();
+    if (ros2_->owns_init && rclcpp::ok()) {
+      rclcpp::shutdown();
+    }
+  }
 #endif
 }
 
@@ -74,6 +173,26 @@ bool FrameSource::next_frame(cv::Mat& out_frame) {
 #ifdef RADAR_HAS_HIK_MVS
   if (cfg_.camera_mode == "hik") {
     return read_hik(out_frame);
+  }
+#endif
+#ifdef RADAR_HAS_ROS2
+  if (cfg_.camera_mode == "ros2" && ros2_) {
+    std::unique_lock<std::mutex> lk(ros2_->mtx);
+    while (!ros2_->stop.load() && rclcpp::ok()) {
+      if (ros2_->cv.wait_for(lk, std::chrono::seconds(5), [this]() {
+            return ros2_->stop.load() || ros2_->frame_seq > ros2_->consumed_seq;
+          })) {
+        if (ros2_->stop.load()) return false;
+        if (ros2_->frame_seq > ros2_->consumed_seq && !ros2_->latest_frame.empty()) {
+          out_frame = ros2_->latest_frame.clone();
+          ros2_->consumed_seq = ros2_->frame_seq;
+          return true;
+        }
+      } else {
+        std::cout << "[FrameSource] Waiting for ROS2 image on " << cfg_.ros2_image_topic << "...\n";
+      }
+    }
+    return false;
   }
 #endif
   if (!cap_.isOpened()) return false;

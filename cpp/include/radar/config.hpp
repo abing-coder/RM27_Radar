@@ -13,6 +13,7 @@ struct RadarConfig {
   char side = 'R';
   std::string map_season;
   std::string camera_mode = "test";
+  std::string ros2_image_topic = "/radar/camera/image_raw";
   std::vector<int> map_size = {2800, 1500};
   std::string test_video_path;
   bool test_loop = true;

@@ -6,7 +6,9 @@
 #include <opencv2/videoio.hpp>
 
 #include <chrono>
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace radar {
 
@@ -28,6 +30,9 @@ class FrameSource {
   double frame_interval_ms_ = 0.0;
   std::chrono::steady_clock::time_point last_frame_time_;
   bool has_last_frame_ = false;
+
+  struct Ros2Impl;
+  std::unique_ptr<Ros2Impl> ros2_;
 
 #ifdef RADAR_HAS_HIK_MVS
   void* hik_handle_ = nullptr;

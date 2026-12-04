@@ -148,3 +148,4 @@ cpp/build/
 *.stp
 *.step
 .idea/
+/tmp/rm27_gz*.log
