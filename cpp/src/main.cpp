@@ -185,6 +185,7 @@ int main(int argc, char** argv) {
     double steady_post_ms = 0.0;
     int steady_count = 0;
     int frame_idx = 0;
+    bool windows_initialized = false;
 
     while (!g_stop.load()) {
       if (!source.next_frame(frame)) break;
@@ -224,6 +225,15 @@ int main(int argc, char** argv) {
       }
 
       if (!headless) {
+        if (!windows_initialized) {
+          cv::namedWindow("img", cv::WINDOW_NORMAL);
+          cv::namedWindow("map_main", cv::WINDOW_NORMAL);
+          cv::resizeWindow("img", cfg.img_display_size[0], cfg.img_display_size[1]);
+          cv::resizeWindow("map_main", cfg.map_display_size[0], cfg.map_display_size[1]);
+          cv::moveWindow("img", 20, 40);
+          cv::moveWindow("map_main", cfg.img_display_size[0] + 40, 40);
+          windows_initialized = true;
+        }
         cv::Mat map_disp, cam_disp;
         cv::resize(last_res.annotated_map, map_disp,
                    cv::Size(cfg.map_display_size[0], cfg.map_display_size[1]));

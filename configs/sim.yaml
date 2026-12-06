@@ -125,6 +125,6 @@ camera_params:
 
 ui:
   info_panel_size: [420, 500]
-  map_display_size: [900, 480]
-  img_display_size: [980, 700]
+  map_display_size: [860, 460]
+  img_display_size: [960, 600]
   show_armor_canvas: false

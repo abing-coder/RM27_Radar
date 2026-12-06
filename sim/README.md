@@ -85,9 +85,17 @@ cmake --build cpp/build -j
 # 5. 冻结车辆用于演练手动现场标定流程
 ./scripts/sim_radar.sh --side B --calibrate
 
-# 6. 如 WSLg 下 Gazebo GUI 视图黑屏或闪烁，可单独为 gzclient 开启软件渲染
+# 6. 仅看第一视角雷达相机 + 2D 战术地图（类似视频测试模式，不开 Gazebo 3D 大窗口）
+./scripts/sim_radar.sh --side B --no-gazebo-gui
+
+# 7. 不跑视觉识别时，仍单独弹出第一视角相机画面
+./scripts/sim_radar.sh --side B --no-vision --show-camera
+
+# 8. 如 WSLg 下 Gazebo GUI 视图黑屏或闪烁，可单独为 gzclient 开启软件渲染
 ./scripts/sim_radar.sh --side B --software-gui
 ```
+
+> **提示**：在完整 Gazebo GUI 中如果想在 Gazebo 内部再看一眼相机原始画面，可在顶部菜单打开 `Window -> Topic Visualization`（快捷键 `Ctrl+T`），展开 `Image` 选择 `/radar/camera/image_raw`。而 C++ 识别叠加框第一视角窗口为 `img`，2D 战术地图窗口为 `map_main`。
 
 如需重新生成仿真机器人、World 文件与解析标定矩阵：
 

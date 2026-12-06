@@ -10,6 +10,8 @@ NO_VISION=false
 CALIBRATE=false
 FREEZE=false
 GUI_SOFTWARE=false
+NO_GAZEBO_GUI=false
+SHOW_CAMERA=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -19,6 +21,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --headless)
       HEADLESS=true
+      shift
+      ;;
+    --no-gazebo-gui)
+      NO_GAZEBO_GUI=true
+      shift
+      ;;
+    --show-camera)
+      SHOW_CAMERA=true
       shift
       ;;
     --software-gui)
@@ -45,6 +55,8 @@ Usage: ./scripts/sim_radar.sh [OPTIONS]
 Options:
   --side B|R        Radar pedestal side: B (Blue, default) or R (Red)
   --headless        Run Gazebo without gzclient GUI and run C++ radar headless
+  --no-gazebo-gui   Run gzserver in background without Gazebo 3D window (show only first-person camera img + 2D map)
+  --show-camera     When used with --no-vision, open a standalone first-person ROS 2 camera viewer window
   --software-gui    Force software OpenGL (LIBGL_ALWAYS_SOFTWARE=1) for gzclient GUI
   --no-vision       Launch Gazebo + patrolling robots only (skip radar_vision_cpp)
   --calibrate       Launch Gazebo + frozen robots + python/calibration.py --config configs/sim.yaml
@@ -193,7 +205,7 @@ if [[ "$TOPIC_READY" != true ]]; then
   exit 1
 fi
 
-if [[ "$HEADLESS" == false ]]; then
+if [[ "$HEADLESS" == false && "$NO_GAZEBO_GUI" == false ]]; then
   GUI_SW_VAL=0
   if [[ "$GUI_SOFTWARE" == true ]]; then
     GUI_SW_VAL=1
@@ -205,7 +217,7 @@ if [[ "$HEADLESS" == false ]]; then
   gzclient --verbose >/tmp/rm27_gzclient.log 2>&1 &
   GZCLIENT_PID=$!
   PIDS+=("$GZCLIENT_PID")
-  sleep 1.5
+  sleep 3.0
   if ! kill -0 "$GZCLIENT_PID" 2>/dev/null; then
     echo "[sim_radar] Warning: gzclient exited early! Log (/tmp/rm27_gzclient.log):" >&2
     tail -n 25 /tmp/rm27_gzclient.log >&2 || true
@@ -223,8 +235,13 @@ if [[ "$CALIBRATE" == true ]]; then
   echo "[sim_radar] Launching interactive calibration on sim camera..."
   python3 "$REPO_ROOT/python/calibration.py" --config "$REPO_ROOT/configs/sim.yaml"
 elif [[ "$NO_VISION" == true ]]; then
-  echo "[sim_radar] Gazebo + patrol running (--no-vision). Press Ctrl+C to stop."
-  wait
+  if [[ "$SHOW_CAMERA" == true && "$HEADLESS" == false ]]; then
+    echo "[sim_radar] Launching standalone first-person camera viewer (/radar/camera/image_raw)..."
+    python3 "$REPO_ROOT/sim/scripts/sim_camera_viewer.py"
+  else
+    echo "[sim_radar] Gazebo + patrol running (--no-vision). Press Ctrl+C to stop."
+    wait
+  fi
 else
   BIN="$REPO_ROOT/cpp/build/radar_vision_cpp"
   if [[ ! -x "$BIN" ]]; then
@@ -234,6 +251,8 @@ else
   VISION_ARGS=(--config "$REPO_ROOT/configs/sim.yaml")
   if [[ "$HEADLESS" == true ]]; then
     VISION_ARGS+=(--headless)
+  else
+    echo "[sim_radar] Windows: 'img' (雷达相机第一视角) + 'map_main' (2D 战术地图)"
   fi
   echo "[sim_radar] Starting radar_vision_cpp ${VISION_ARGS[*]}"
   "$BIN" "${VISION_ARGS[@]}"
