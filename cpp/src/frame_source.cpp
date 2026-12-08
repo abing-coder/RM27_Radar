@@ -35,11 +35,58 @@ struct FrameSource::Ros2Impl {
   bool owns_init = false;
   std::mutex mtx;
   std::condition_variable cv;
-  cv::Mat latest_frame;
+  sensor_msgs::msg::Image::ConstSharedPtr latest_msg;
   uint64_t frame_seq = 0;
   uint64_t consumed_seq = 0;
 #endif
 };
+
+#ifdef RADAR_HAS_ROS2
+namespace {
+
+bool decode_ros2_image(const sensor_msgs::msg::Image::ConstSharedPtr& msg, cv::Mat& out) {
+  if (!msg || msg->width == 0 || msg->height == 0 || msg->data.empty()) return false;
+  const int h = static_cast<int>(msg->height);
+  const int w = static_cast<int>(msg->width);
+  const size_t step = static_cast<size_t>(msg->step);
+  if (msg->data.size() < step * static_cast<size_t>(h)) return false;
+
+  if (msg->encoding == "bgr8") {
+    if (step < static_cast<size_t>(w) * 3) return false;
+    cv::Mat view(h, w, CV_8UC3, const_cast<uint8_t*>(msg->data.data()), step);
+    out = view.clone();
+    return true;
+  }
+  if (msg->encoding == "rgb8") {
+    if (step < static_cast<size_t>(w) * 3) return false;
+    cv::Mat view(h, w, CV_8UC3, const_cast<uint8_t*>(msg->data.data()), step);
+    cv::cvtColor(view, out, cv::COLOR_RGB2BGR);
+    return true;
+  }
+  if (msg->encoding == "bgra8") {
+    if (step < static_cast<size_t>(w) * 4) return false;
+    cv::Mat view(h, w, CV_8UC4, const_cast<uint8_t*>(msg->data.data()), step);
+    cv::cvtColor(view, out, cv::COLOR_BGRA2BGR);
+    return true;
+  }
+  if (msg->encoding == "rgba8") {
+    if (step < static_cast<size_t>(w) * 4) return false;
+    cv::Mat view(h, w, CV_8UC4, const_cast<uint8_t*>(msg->data.data()), step);
+    cv::cvtColor(view, out, cv::COLOR_RGBA2BGR);
+    return true;
+  }
+  if (msg->encoding == "mono8") {
+    if (step < static_cast<size_t>(w)) return false;
+    cv::Mat view(h, w, CV_8UC1, const_cast<uint8_t*>(msg->data.data()), step);
+    cv::cvtColor(view, out, cv::COLOR_GRAY2BGR);
+    return true;
+  }
+  std::cerr << "[FrameSource] Unsupported ROS2 image encoding: " << msg->encoding << "\n";
+  return false;
+}
+
+}  // namespace
+#endif
 
 FrameSource::FrameSource(const RadarConfig& cfg) : cfg_(cfg) {
   if (cfg_.camera_mode == "test") {
@@ -90,47 +137,23 @@ FrameSource::FrameSource(const RadarConfig& cfg) : cfg_(cfg) {
     ros2_->executor = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
     ros2_->executor->add_node(ros2_->node);
 
-    auto qos = rclcpp::QoS(rclcpp::KeepLast(5)).best_effort();
+    auto qos = rclcpp::QoS(rclcpp::KeepLast(1)).best_effort();
     Ros2Impl* impl = ros2_.get();
     ros2_->sub = ros2_->node->create_subscription<sensor_msgs::msg::Image>(
         cfg_.ros2_image_topic, qos,
-        [impl](const sensor_msgs::msg::Image::SharedPtr msg) {
+        [impl](const sensor_msgs::msg::Image::ConstSharedPtr msg) {
           if (!msg || msg->width == 0 || msg->height == 0 || msg->data.empty()) return;
-          cv::Mat converted;
-          int h = static_cast<int>(msg->height);
-          int w = static_cast<int>(msg->width);
-          size_t step = static_cast<size_t>(msg->step);
-          if (msg->encoding == "bgr8") {
-            cv::Mat view(h, w, CV_8UC3, const_cast<uint8_t*>(msg->data.data()), step);
-            converted = view.clone();
-          } else if (msg->encoding == "rgb8") {
-            cv::Mat view(h, w, CV_8UC3, const_cast<uint8_t*>(msg->data.data()), step);
-            cv::cvtColor(view, converted, cv::COLOR_RGB2BGR);
-          } else if (msg->encoding == "bgra8") {
-            cv::Mat view(h, w, CV_8UC4, const_cast<uint8_t*>(msg->data.data()), step);
-            cv::cvtColor(view, converted, cv::COLOR_BGRA2BGR);
-          } else if (msg->encoding == "rgba8") {
-            cv::Mat view(h, w, CV_8UC4, const_cast<uint8_t*>(msg->data.data()), step);
-            cv::cvtColor(view, converted, cv::COLOR_RGBA2BGR);
-          } else if (msg->encoding == "mono8") {
-            cv::Mat view(h, w, CV_8UC1, const_cast<uint8_t*>(msg->data.data()), step);
-            cv::cvtColor(view, converted, cv::COLOR_GRAY2BGR);
-          } else {
-            std::cerr << "[FrameSource] Unsupported ROS2 image encoding: " << msg->encoding << "\n";
-            return;
-          }
           {
             std::lock_guard<std::mutex> lk(impl->mtx);
-            impl->latest_frame = std::move(converted);
+            impl->latest_msg = msg;
             ++impl->frame_seq;
           }
           impl->cv.notify_one();
         });
 
     ros2_->spin_thread = std::thread([impl]() {
-      while (!impl->stop.load() && rclcpp::ok()) {
-        impl->executor->spin_some(std::chrono::milliseconds(10));
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      if (!impl->stop.load() && rclcpp::ok()) {
+        impl->executor->spin();
       }
     });
     mode_desc_ = "ros2:" + cfg_.ros2_image_topic;
@@ -152,6 +175,9 @@ FrameSource::~FrameSource() {
   if (ros2_) {
     ros2_->stop.store(true);
     ros2_->cv.notify_all();
+    if (ros2_->executor) {
+      ros2_->executor->cancel();
+    }
     if (ros2_->spin_thread.joinable()) {
       ros2_->spin_thread.join();
     }
@@ -177,19 +203,22 @@ bool FrameSource::next_frame(cv::Mat& out_frame) {
 #endif
 #ifdef RADAR_HAS_ROS2
   if (cfg_.camera_mode == "ros2" && ros2_) {
-    std::unique_lock<std::mutex> lk(ros2_->mtx);
     while (!ros2_->stop.load() && rclcpp::ok()) {
-      if (ros2_->cv.wait_for(lk, std::chrono::seconds(5), [this]() {
-            return ros2_->stop.load() || ros2_->frame_seq > ros2_->consumed_seq;
-          })) {
-        if (ros2_->stop.load()) return false;
-        if (ros2_->frame_seq > ros2_->consumed_seq && !ros2_->latest_frame.empty()) {
-          out_frame = ros2_->latest_frame.clone();
-          ros2_->consumed_seq = ros2_->frame_seq;
-          return true;
+      sensor_msgs::msg::Image::ConstSharedPtr msg;
+      {
+        std::unique_lock<std::mutex> lk(ros2_->mtx);
+        if (!ros2_->cv.wait_for(lk, std::chrono::seconds(5), [this]() {
+              return ros2_->stop.load() || ros2_->frame_seq > ros2_->consumed_seq;
+            })) {
+          std::cout << "[FrameSource] Waiting for ROS2 image on " << cfg_.ros2_image_topic << "...\n";
+          continue;
         }
-      } else {
-        std::cout << "[FrameSource] Waiting for ROS2 image on " << cfg_.ros2_image_topic << "...\n";
+        if (ros2_->stop.load()) return false;
+        msg = ros2_->latest_msg;
+        ros2_->consumed_seq = ros2_->frame_seq;
+      }
+      if (decode_ros2_image(msg, out_frame) && !out_frame.empty()) {
+        return true;
       }
     }
     return false;

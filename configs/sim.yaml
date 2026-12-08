@@ -9,7 +9,7 @@ global:
 algorithm:
   mode: 'tracker'
   vehicle_tracker:
-    high_confidence: 0.22         # 适度放宽以兼容仿真渲染车身
+    high_confidence: 0.18         # 适度放宽以兼容仿真渲染车身并减少远距离闪烁
     low_confidence: 0.08
     confirm_hits: 2
     remove_seconds: 3.0
@@ -19,7 +19,7 @@ algorithm:
     size: 320
     margin_ratio: 0.10
     top_k: 2
-    refresh_interval: 1
+    refresh_interval: 3           # 未确认目标仍每帧检，已确认目标每3帧复检以大幅降低CPU负载与延迟
   identity:
     decay: 0.85
     min_confidence: 0.55
@@ -37,9 +37,9 @@ projection:
 inference:
   car_img_size: [640, 640]
   armor_conf_threshold: 0.22
-  openvino_device: 'GPU'
-  car_openvino_device: 'GPU'
-  armor_openvino_device: 'NPU'
+  openvino_device: 'CPU'          # 默认 CPU（若在已安装 Intel GPU/NPU 驱动的实机/NUC 运行可改为 GPU/NPU）
+  car_openvino_device: 'CPU'
+  armor_openvino_device: 'CPU'
   openvino_cache_dir: '.runtime/ov_cache'
 
 vehicle_color_hold:

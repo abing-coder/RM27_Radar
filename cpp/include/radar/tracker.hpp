@@ -25,6 +25,7 @@ struct VehicleTrack {
   std::optional<Point2d> world_measurement;
   std::optional<Point2d> display_measurement;
   std::optional<Box> last_armor_box;
+  std::optional<Point2d> last_armor_car_center;
   std::optional<Box> last_detection_box;
 
   Box box() const { return filter.box(); }

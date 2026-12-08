@@ -20,6 +20,7 @@ from gazebo_msgs.srv import SetEntityState
 from geometry_msgs.msg import Quaternion
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 from std_msgs.msg import String
 
 
@@ -103,7 +104,8 @@ class SimPatrolAndEvalNode(Node):
         super().__init__("rm27_sim_patrol_eval")
         self.freeze = freeze
         self.rate_hz = max(1.0, rate_hz)
-        self.start_time = time.monotonic()
+        self.last_step_time = time.monotonic()
+        self.sim_elapsed = 0.0
 
         self.cli = self.create_client(SetEntityState, "/gazebo/set_entity_state")
         if not self.cli.service_is_ready():
@@ -149,16 +151,22 @@ class SimPatrolAndEvalNode(Node):
 
     def _on_step(self) -> None:
         self.pending_futures = [f for f in self.pending_futures if not f.done()]
-        elapsed = 0.0 if self.freeze else (time.monotonic() - self.start_time)
+        now = time.monotonic()
+        dt = min(max(now - self.last_step_time, 0.0), 0.10)
+        self.last_step_time = now
+        if not self.freeze:
+            self.sim_elapsed += dt
+        elapsed = self.sim_elapsed
 
         client = self._active_client()
+        can_send = client is not None and not self.freeze and len(self.pending_futures) < 6
         snapshot_gt: Dict[str, Tuple[float, float, float]] = {}
         for model_name, (target_key, waypoints, speed) in PATROL_ROUTES.items():
             x, y, z, yaw = sample_closed_route(waypoints, speed, elapsed)
             rx, ry = world_to_referee_cm(x, y)
             snapshot_gt[target_key] = (rx, ry, z * 100.0)
 
-            if client is not None and not self.freeze and len(self.pending_futures) < 24:
+            if can_send:
                 req = SetEntityState.Request()
                 state = EntityState()
                 state.name = model_name
@@ -213,7 +221,7 @@ def main() -> None:
     node = SimPatrolAndEvalNode(freeze=args.freeze, rate_hz=args.rate)
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()

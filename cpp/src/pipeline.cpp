@@ -156,7 +156,11 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
   std::set<int> queried_track_ids;
   const int refresh_interval = std::max(1, cfg_.armor_roi.refresh_interval);
   for (VehicleTrack* tr : tracks) {
-    if (!tr->observed) continue;
+    if (!tr->observed) {
+      tr->last_armor_box.reset();
+      tr->last_armor_car_center.reset();
+      continue;
+    }
     Box mbox = tr->measurement_box();
     double px = 0.5 * (mbox.x1 + mbox.x2);
     double py = mbox.y1 + (mbox.y2 - mbox.y1) * cfg_.car_y_ratio;
@@ -255,6 +259,11 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
     }
     if (top_armor) {
       tr->last_armor_box = top_armor->box;
+      Box mbox = tr->measurement_box();
+      tr->last_armor_car_center = Point2d{mbox.cx(), mbox.cy()};
+    } else {
+      tr->last_armor_box.reset();
+      tr->last_armor_car_center.reset();
     }
   }
 
@@ -344,7 +353,15 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
                   cv::Point(static_cast<int>(mbox.x1), std::max(18, static_cast<int>(mbox.y1) - 7)),
                   cv::FONT_HERSHEY_SIMPLEX, 0.55, col, 2);
       if (tr->last_armor_box.has_value() && tr->observed) {
-        const Box& ab = *tr->last_armor_box;
+        Box ab = *tr->last_armor_box;
+        if (tr->last_armor_car_center.has_value()) {
+          float dx = mbox.cx() - static_cast<float>(tr->last_armor_car_center->x);
+          float dy = mbox.cy() - static_cast<float>(tr->last_armor_car_center->y);
+          ab.x1 += dx;
+          ab.x2 += dx;
+          ab.y1 += dy;
+          ab.y2 += dy;
+        }
         cv::rectangle(out.annotated_camera,
                       cv::Point(static_cast<int>(ab.x1), static_cast<int>(ab.y1)),
                       cv::Point(static_cast<int>(ab.x2), static_cast<int>(ab.y2)),
