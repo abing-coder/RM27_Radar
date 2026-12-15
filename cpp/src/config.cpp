@@ -66,6 +66,18 @@ RadarConfig load_radar_config(const std::string& path) {
       cfg.identity.min_margin = read_or(id, "min_margin", 0.15);
       cfg.identity.confirm_hits = read_or(id, "confirm_hits", 3);
       cfg.identity.switch_hits = read_or(id, "switch_hits", 5);
+      cfg.identity.require_fresh_evidence_for_confirm =
+          read_or(id, "require_fresh_evidence_for_confirm", false);
+      cfg.identity.min_total_evidence = read_or(id, "min_total_evidence", 0.0);
+      cfg.identity.max_evidence_age_frames = read_or(id, "max_evidence_age_frames", 0);
+      cfg.identity.gate_color_conflict = read_or(id, "gate_color_conflict", false);
+      cfg.identity.gate_motion_unreachable = read_or(id, "gate_motion_unreachable", false);
+      cfg.identity.max_rebind_speed_cm_s = read_or(id, "max_rebind_speed_cm_s", 450.0);
+      cfg.identity.rebind_margin_cm = read_or(id, "rebind_margin_cm", 180.0);
+      cfg.identity.max_motion_gate_age_s = read_or(id, "max_motion_gate_age_s", 3.0);
+      cfg.identity.reset_filter_on_track_switch =
+          read_or(id, "reset_filter_on_track_switch", false);
+      cfg.identity.filter_reset_gap_s = read_or(id, "filter_reset_gap_s", 1.0);
     }
     if (auto lt = alg["lost_target"]) {
       cfg.lost_predict_seconds = read_or(lt, "predict_seconds", 0.8);

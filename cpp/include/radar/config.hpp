@@ -43,6 +43,17 @@ struct RadarConfig {
     double min_margin = 0.15;
     int confirm_hits = 3;
     int switch_hits = 5;
+    // Stage 3 E1b opt-in enhancements (all off/0 by default -> preserves I0 behavior)
+    bool require_fresh_evidence_for_confirm = false;  // I1
+    double min_total_evidence = 0.0;                  // I2a
+    int max_evidence_age_frames = 0;                  // I2b (0 = disabled)
+    bool gate_color_conflict = false;                 // I3a
+    bool gate_motion_unreachable = false;             // I3b
+    double max_rebind_speed_cm_s = 450.0;
+    double rebind_margin_cm = 180.0;
+    double max_motion_gate_age_s = 3.0;
+    bool reset_filter_on_track_switch = false;        // I4
+    double filter_reset_gap_s = 1.0;
   } identity;
 
   double lost_predict_seconds = 0.8;

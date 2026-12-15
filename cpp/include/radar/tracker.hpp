@@ -5,6 +5,7 @@
 
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -77,9 +78,23 @@ struct IdentityTrackState {
   int candidate_count = 0;
   double confidence = 0.0;
   int last_evidence_frame = -1;
+  std::set<std::string> fresh_labels;
 
   std::map<std::string, double> probabilities() const;
   double total_evidence() const;
+};
+
+struct IdentityOptions {
+  bool require_fresh_evidence_for_confirm = false;  // I1
+  double min_total_evidence = 0.0;                  // I2a
+  int max_evidence_age_frames = 0;                  // I2b (0 = disabled)
+  bool gate_color_conflict = false;                 // I3a
+  bool gate_motion_unreachable = false;             // I3b
+  double max_rebind_speed_cm_s = 450.0;
+  double rebind_margin_cm = 180.0;
+  double max_motion_gate_age_s = 3.0;
+  bool reset_filter_on_track_switch = false;        // I4
+  double filter_reset_gap_s = 1.0;
 };
 
 struct IdentityAssignDebug {
@@ -127,10 +142,13 @@ class IdentityManager {
                   double min_confidence = 0.60,
                   double min_margin = 0.15,
                   int confirm_hits = 3,
-                  int switch_hits = 5);
+                  int switch_hits = 5,
+                  const IdentityOptions& options = IdentityOptions{});
 
   void reset();
-  void begin_frame(const std::vector<int>& track_ids);
+  void set_options(const IdentityOptions& options) { options_ = options; }
+  const IdentityOptions& options() const { return options_; }
+  void begin_frame(const std::vector<int>& track_ids, int frame_idx = -1);
   void add_evidence(const ArmorEvidence& evidence, int frame_idx = -1);
   bool has_confirmed_identity(int track_id) const {
     auto it = track_states_.find(track_id);
@@ -139,16 +157,23 @@ class IdentityManager {
   std::map<std::string, VehicleTrack*> assign(
       const std::vector<VehicleTrack*>& tracks,
       const std::map<int, Point2d>& world_positions,
-      std::map<int, IdentityAssignDebug>* out_debug = nullptr);
+      std::map<int, IdentityAssignDebug>* out_debug = nullptr,
+      const std::map<int, char>* committed_colors = nullptr,
+      double timestamp = -1.0);
 
   std::map<std::string, IdentitySlot>& slots() { return slots_; }
   const std::vector<std::string>& class_names() const { return class_names_; }
 
  private:
   IdentityTrackState& state_for(int track_id);
+  bool evidence_stale_or_insufficient(const IdentityTrackState& st,
+                                      std::string* reason_out = nullptr) const;
   double assignment_cost(const VehicleTrack& track,
                          const std::string& class_name,
-                         const std::optional<Point2d>& world_position);
+                         const std::optional<Point2d>& world_position,
+                         char committed_color = '\0',
+                         double timestamp = -1.0,
+                         std::string* gate_reason = nullptr);
 
   std::vector<std::string> class_names_;
   double decay_;
@@ -156,6 +181,8 @@ class IdentityManager {
   double min_margin_;
   int confirm_hits_;
   int switch_hits_;
+  IdentityOptions options_;
+  int current_frame_idx_ = 0;
   std::map<int, IdentityTrackState> track_states_;
   std::map<std::string, IdentitySlot> slots_;
 };

@@ -229,3 +229,49 @@ endif()
 add_test(NAME e1a_projector_detail_and_y_ratio COMMAND test_e1a_diagnostics_cpp e1a_projector_detail_and_y_ratio)
 add_test(NAME e1a_openvino_meta_topk_and_roi_backfill COMMAND test_e1a_diagnostics_cpp e1a_openvino_meta_topk_and_roi_backfill)
 add_test(NAME e1a_out_of_roster_r5_and_trace_diag COMMAND test_e1a_diagnostics_cpp e1a_out_of_roster_r5_and_trace_diag)
+
+add_executable(test_e1b_identity_cpp
+  tests/test_e1b_identity_cpp.cpp
+  src/config.cpp
+  src/kalman.cpp
+  src/tracker.cpp
+  src/vehicle_color.cpp
+)
+target_include_directories(test_e1b_identity_cpp PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${OpenCV_INCLUDE_DIRS}
+)
+target_link_libraries(test_e1b_identity_cpp PRIVATE
+  ${OpenCV_LIBS}
+  Eigen3::Eigen
+  yaml-cpp
+  pthread
+)
+if(TARGET nlohmann_json::nlohmann_json)
+  target_link_libraries(test_e1b_identity_cpp PRIVATE nlohmann_json::nlohmann_json)
+endif()
+target_compile_definitions(test_e1b_identity_cpp PRIVATE
+  RADAR_REPO_ROOT="${_RADAR_REPO_ROOT}"
+)
+target_compile_options(test_e1b_identity_cpp PRIVATE
+  -Wall -Wextra -Wno-unused-parameter
+)
+if(RADAR_RPATHS)
+  set_target_properties(test_e1b_identity_cpp PROPERTIES
+    BUILD_RPATH "${RADAR_RPATHS}"
+    INSTALL_RPATH "${RADAR_RPATHS}"
+  )
+endif()
+add_test(NAME e1b_01_single_evidence_plus_20_empty COMMAND test_e1b_identity_cpp e1b_01_single_evidence_plus_20_empty)
+add_test(NAME e1b_02_multiple_armors_same_frame COMMAND test_e1b_identity_cpp e1b_02_multiple_armors_same_frame)
+add_test(NAME e1b_03_same_color_crossing COMMAND test_e1b_identity_cpp e1b_03_same_color_crossing)
+add_test(NAME e1b_04_opposite_color_crossing_color_gate COMMAND test_e1b_identity_cpp e1b_04_opposite_color_crossing_color_gate)
+add_test(NAME e1b_05_short_occlusion_hold COMMAND test_e1b_identity_cpp e1b_05_short_occlusion_hold)
+add_test(NAME e1b_06_long_loss_and_stale_evidence COMMAND test_e1b_identity_cpp e1b_06_long_loss_and_stale_evidence)
+add_test(NAME e1b_07_scheduled_refresh_skip COMMAND test_e1b_identity_cpp e1b_07_scheduled_refresh_skip)
+add_test(NAME e1b_08_car_box_empty_armors COMMAND test_e1b_identity_cpp e1b_08_car_box_empty_armors)
+add_test(NAME e1b_09_duplicate_zero_dt_frame COMMAND test_e1b_identity_cpp e1b_09_duplicate_zero_dt_frame)
+add_test(NAME e1b_10_track_recreation_and_motion_gate COMMAND test_e1b_identity_cpp e1b_10_track_recreation_and_motion_gate)
+add_test(NAME e1b_11_identity_switch_and_filter_reset COMMAND test_e1b_identity_cpp e1b_11_identity_switch_and_filter_reset)
+add_test(NAME e1b_12_camera_drop_and_recovery COMMAND test_e1b_identity_cpp e1b_12_camera_drop_and_recovery)
+add_test(NAME e1b_13_sim_clock_reset COMMAND test_e1b_identity_cpp e1b_13_sim_clock_reset)

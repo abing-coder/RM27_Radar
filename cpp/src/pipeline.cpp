@@ -56,13 +56,25 @@ RadarVisionPipeline::RadarVisionPipeline(const RadarConfig& cfg)
                cfg.vehicle_tracker.confirm_hits,
                cfg.vehicle_tracker.remove_seconds) {
   auto names = filter_robot_class_names(armor_detector_.class_names());
+  IdentityOptions id_opts;
+  id_opts.require_fresh_evidence_for_confirm = cfg.identity.require_fresh_evidence_for_confirm;
+  id_opts.min_total_evidence = cfg.identity.min_total_evidence;
+  id_opts.max_evidence_age_frames = cfg.identity.max_evidence_age_frames;
+  id_opts.gate_color_conflict = cfg.identity.gate_color_conflict;
+  id_opts.gate_motion_unreachable = cfg.identity.gate_motion_unreachable;
+  id_opts.max_rebind_speed_cm_s = cfg.identity.max_rebind_speed_cm_s;
+  id_opts.rebind_margin_cm = cfg.identity.rebind_margin_cm;
+  id_opts.max_motion_gate_age_s = cfg.identity.max_motion_gate_age_s;
+  id_opts.reset_filter_on_track_switch = cfg.identity.reset_filter_on_track_switch;
+  id_opts.filter_reset_gap_s = cfg.identity.filter_reset_gap_s;
   identity_ = std::make_unique<IdentityManager>(
       names,
       cfg.identity.decay,
       cfg.identity.min_confidence,
       cfg.identity.min_margin,
       cfg.identity.confirm_hits,
-      cfg.identity.switch_hits);
+      cfg.identity.switch_hits,
+      id_opts);
 }
 
 void RadarVisionPipeline::reset_tracking_state() {
@@ -230,7 +242,7 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
     }
   }
 
-  identity_->begin_frame(decay_ids);
+  identity_->begin_frame(decay_ids, frame_index_);
   int total_armors = 0;
   std::map<int, int> roi_idx_by_tid;
   std::map<int, RoiTransform> roi_tf_by_tid;
@@ -327,14 +339,25 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
   }
 
   std::map<int, Point2d> world_positions;
+  std::map<int, char> committed_colors;
   for (VehicleTrack* tr : tracks) {
     if (tr->world_measurement.has_value()) {
       world_positions[tr->track_id] = *tr->world_measurement;
     }
+    if (auto mit = color_memories_.find(tr->track_id); mit != color_memories_.end()) {
+      char cc = mit->second.committed_color();
+      if (cc == 'R' || cc == 'B') {
+        committed_colors[tr->track_id] = cc;
+      }
+    }
   }
   std::map<int, IdentityAssignDebug> id_debug;
   auto assignments = identity_->assign(
-      tracks, world_positions, collect_trace ? &id_debug : nullptr);
+      tracks,
+      world_positions,
+      collect_trace ? &id_debug : nullptr,
+      &committed_colors,
+      timestamp);
 
   AlgorithmFrameResult out;
   std::map<int, std::pair<std::string, TargetOutput>> target_by_tid;
