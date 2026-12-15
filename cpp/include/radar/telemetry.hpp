@@ -1,11 +1,22 @@
 #pragma once
 
 #include "radar/config.hpp"
+#include "radar/frame_clock.hpp"
 #include "radar/types.hpp"
 
+#include <cstdint>
 #include <string>
 
 namespace radar {
+
+struct SimEvalFrameInfo {
+  FrameMeta meta;
+  uint64_t sim_epoch = 1;
+  double fps = 0.0;
+  double inference_ms = 0.0;
+  double proc_done_mono_sec = 0.0;
+  double source_time = 0.0;
+};
 
 std::string build_telemetry_json(const RadarConfig& cfg,
                                  const AlgorithmFrameResult& result,
@@ -13,12 +24,17 @@ std::string build_telemetry_json(const RadarConfig& cfg,
                                  double inference_ms,
                                  double source_time);
 
+std::string build_sim_eval_json(const RadarConfig& cfg,
+                                const AlgorithmFrameResult& result,
+                                const SimEvalFrameInfo& info);
+
 class TelemetryPublisher {
  public:
   explicit TelemetryPublisher(const RadarConfig& cfg);
   ~TelemetryPublisher();
 
   void publish(const AlgorithmFrameResult& result, double fps, double inference_ms);
+  void publish_sim_eval(const AlgorithmFrameResult& result, const SimEvalFrameInfo& info);
 
  private:
   RadarConfig cfg_;

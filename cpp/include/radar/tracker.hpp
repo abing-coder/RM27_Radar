@@ -107,6 +107,7 @@ class IdentityManager {
                   int confirm_hits = 3,
                   int switch_hits = 5);
 
+  void reset();
   void begin_frame(const std::vector<int>& track_ids);
   void add_evidence(const ArmorEvidence& evidence);
   bool has_confirmed_identity(int track_id) const {

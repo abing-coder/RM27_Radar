@@ -65,6 +65,20 @@ RadarVisionPipeline::RadarVisionPipeline(const RadarConfig& cfg)
       cfg.identity.switch_hits);
 }
 
+void RadarVisionPipeline::reset_tracking_state() {
+  tracker_ = VehicleTracker(
+      cfg_.vehicle_tracker.high_confidence,
+      cfg_.vehicle_tracker.low_confidence,
+      cfg_.vehicle_tracker.confirm_hits,
+      cfg_.vehicle_tracker.remove_seconds);
+  if (identity_) {
+    identity_->reset();
+  }
+  color_memories_.clear();
+  blind_progress_.clear();
+  frame_index_ = 0;
+}
+
 Point2d RadarVisionPipeline::display_from_referee(const Point2d& pt) {
   return Point2d{pt.x, 1500.0 - pt.y};
 }

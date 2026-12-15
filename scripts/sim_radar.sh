@@ -12,6 +12,15 @@ FREEZE=false
 GUI_SOFTWARE=false
 NO_GAZEBO_GUI=false
 SHOW_CAMERA=false
+RUN_ID=""
+EVAL_JSONL=""
+MOTION_MODE="discrete"
+GT_RATE=""
+EVAL_TOPIC="/rm_radar_sim/eval_frame"
+SCENE="legacy"
+SCENE_FILE=""
+WORLD_FILE_OVERRIDE=""
+SIM_DIAG_DIR=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -48,6 +57,38 @@ while [[ $# -gt 0 ]]; do
       FREEZE=true
       shift
       ;;
+    --run-id)
+      RUN_ID="${2:-}"
+      shift 2
+      ;;
+    --eval-jsonl)
+      EVAL_JSONL="${2:-}"
+      shift 2
+      ;;
+    --motion-mode)
+      MOTION_MODE="${2:-discrete}"
+      shift 2
+      ;;
+    --gt-rate)
+      GT_RATE="${2:-}"
+      shift 2
+      ;;
+    --scene)
+      SCENE="${2:-legacy}"
+      shift 2
+      ;;
+    --scene-file)
+      SCENE_FILE="${2:-}"
+      shift 2
+      ;;
+    --world-file)
+      WORLD_FILE_OVERRIDE="${2:-}"
+      shift 2
+      ;;
+    --sim-diag-dir)
+      SIM_DIAG_DIR="${2:-}"
+      shift 2
+      ;;
     -h|--help)
       cat <<'EOF'
 Usage: ./scripts/sim_radar.sh [OPTIONS]
@@ -61,6 +102,14 @@ Options:
   --no-vision       Launch Gazebo + patrolling robots only (skip radar_vision_cpp)
   --calibrate       Launch Gazebo + frozen robots + python/calibration.py --config configs/sim.yaml
   --freeze          Keep simulated robots stationary
+  --run-id ID       Shared run_id between sim_patrol_and_eval and radar_vision_cpp
+  --eval-jsonl PATH Save Stage B per-frame pairing records to JSONL
+  --motion-mode M   Stage B GT pairing mode: discrete (default) or continuous
+  --gt-rate HZ      GetEntityState readback rate in Hz (default: 40 patrol / 10 freeze)
+  --scene NAME      Robot scene name: legacy (default) or candidate_c2
+  --scene-file PATH Optional shared scene JSON overriding --scene
+  --world-file PATH Optional .world path overriding default side world
+  --sim-diag-dir D  Optional directory for C++ per-frame forensic JSONL & JPGs
 EOF
       exit 0
       ;;
@@ -71,7 +120,9 @@ EOF
   esac
 done
 
-if [[ "$SIDE" == "R" ]]; then
+if [[ -n "$WORLD_FILE_OVERRIDE" ]]; then
+  WORLD_FILE="$WORLD_FILE_OVERRIDE"
+elif [[ "$SIDE" == "R" ]]; then
   WORLD_FILE="$REPO_ROOT/sim/gazebo/worlds/rmuc2027_radar_red.world"
 elif [[ "$SIDE" == "B" ]]; then
   WORLD_FILE="$REPO_ROOT/sim/gazebo/worlds/rmuc2027_radar_blue.world"
@@ -224,9 +275,29 @@ if [[ "$HEADLESS" == false && "$NO_GAZEBO_GUI" == false ]]; then
   fi
 fi
 
-PATROL_ARGS=(--rate 20.0)
+if [[ -z "$RUN_ID" ]]; then
+  RUN_ID="sim-$(date +%s)-$$"
+fi
+if [[ -z "$GT_RATE" ]]; then
+  if [[ "$FREEZE" == true ]]; then
+    GT_RATE="10.0"
+  else
+    GT_RATE="40.0"
+  fi
+fi
+
+PATROL_ARGS=(--rate 20.0 --gt-rate "$GT_RATE" --side "$SIDE" --run-id "$RUN_ID" --motion-mode "$MOTION_MODE" --scene "$SCENE")
+if [[ -n "$SCENE_FILE" ]]; then
+  PATROL_ARGS+=(--scene-file "$SCENE_FILE")
+fi
 if [[ "$FREEZE" == true ]]; then
   PATROL_ARGS+=(--freeze)
+fi
+if [[ "$NO_VISION" == false && "$CALIBRATE" == false ]]; then
+  PATROL_ARGS+=(--eval-topic "$EVAL_TOPIC")
+  if [[ -n "$EVAL_JSONL" ]]; then
+    PATROL_ARGS+=(--eval-jsonl "$EVAL_JSONL")
+  fi
 fi
 python3 "$REPO_ROOT/sim/scripts/sim_patrol_and_eval.py" "${PATROL_ARGS[@]}" &
 PIDS+=($!)
@@ -248,7 +319,10 @@ else
     echo "C++ binary not found at $BIN. Build with -DRADAR_ENABLE_ROS2=ON first." >&2
     exit 1
   fi
-  VISION_ARGS=(--config "$REPO_ROOT/configs/sim.yaml")
+  VISION_ARGS=(--config "$REPO_ROOT/configs/sim.yaml" --sim-eval-topic "$EVAL_TOPIC" --sim-run-id "$RUN_ID")
+  if [[ -n "$SIM_DIAG_DIR" ]]; then
+    VISION_ARGS+=(--sim-diag-dir "$SIM_DIAG_DIR")
+  fi
   if [[ "$HEADLESS" == true ]]; then
     VISION_ARGS+=(--headless)
   else

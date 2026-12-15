@@ -257,6 +257,14 @@ double IdentityManager::assignment_cost(const VehicleTrack& track,
   return cost;
 }
 
+void IdentityManager::reset() {
+  track_states_.clear();
+  for (auto& [k, slot] : slots_) {
+    (void)k;
+    slot.clear();
+  }
+}
+
 std::map<std::string, VehicleTrack*> IdentityManager::assign(
     const std::vector<VehicleTrack*>& tracks,
     const std::map<int, Point2d>& world_positions) {

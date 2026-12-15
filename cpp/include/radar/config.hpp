@@ -118,9 +118,11 @@ struct RadarConfig {
     std::map<std::string, std::vector<Point2d>> points;
   } blind_zone;
 
-  // referee & camera_params & ui
+  // referee & sim eval & camera_params & ui
   std::string referee_transport = "radio_ros";
   double telemetry_rate_hz = 20.0;
+  std::string sim_eval_topic;
+  std::string sim_run_id;
   double camera_exposure_us = 11000.0;
   double camera_gain = 17.9;
   std::string camera_serial;

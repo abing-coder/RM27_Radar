@@ -18,6 +18,7 @@
 
 #ifdef RADAR_HAS_ROS2
 #include <rclcpp/rclcpp.hpp>
+#include <rosgraph_msgs/msg/clock.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #endif
 
@@ -30,6 +31,7 @@ struct FrameSource::Ros2Impl {
   rclcpp::Node::SharedPtr node;
   rclcpp::executors::SingleThreadedExecutor::SharedPtr executor;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr sub;
+  rclcpp::Subscription<rosgraph_msgs::msg::Clock>::SharedPtr clock_sub;
   std::thread spin_thread;
   std::atomic<bool> stop{false};
   bool owns_init = false;
@@ -38,6 +40,8 @@ struct FrameSource::Ros2Impl {
   sensor_msgs::msg::Image::ConstSharedPtr latest_msg;
   uint64_t frame_seq = 0;
   uint64_t consumed_seq = 0;
+  double latest_rx_mono_sec = 0.0;
+  std::vector<int64_t> pending_clock_ns;
 #endif
 };
 
@@ -146,10 +150,28 @@ FrameSource::FrameSource(const RadarConfig& cfg) : cfg_(cfg) {
           {
             std::lock_guard<std::mutex> lk(impl->mtx);
             impl->latest_msg = msg;
+            impl->latest_rx_mono_sec = std::chrono::duration<double>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
             ++impl->frame_seq;
           }
           impl->cv.notify_one();
         });
+
+    if (!cfg_.sim_eval_topic.empty()) {
+      auto clock_qos = rclcpp::QoS(rclcpp::KeepLast(10)).best_effort();
+      ros2_->clock_sub = ros2_->node->create_subscription<rosgraph_msgs::msg::Clock>(
+          "/clock", clock_qos,
+          [impl](const rosgraph_msgs::msg::Clock::ConstSharedPtr msg) {
+            if (!msg) return;
+            const int64_t ns = ros_stamp_to_ns(msg->clock.sec, msg->clock.nanosec);
+            if (ns < 0) return;
+            std::lock_guard<std::mutex> lk(impl->mtx);
+            if (impl->pending_clock_ns.size() >= 128) {
+              impl->pending_clock_ns.erase(impl->pending_clock_ns.begin());
+            }
+            impl->pending_clock_ns.push_back(ns);
+          });
+    }
 
     ros2_->spin_thread = std::thread([impl]() {
       if (!impl->stop.load() && rclcpp::ok()) {
@@ -181,6 +203,7 @@ FrameSource::~FrameSource() {
     if (ros2_->spin_thread.joinable()) {
       ros2_->spin_thread.join();
     }
+    ros2_->clock_sub.reset();
     ros2_->sub.reset();
     ros2_->executor.reset();
     ros2_->node.reset();
@@ -192,19 +215,54 @@ FrameSource::~FrameSource() {
 }
 
 bool FrameSource::next_frame(cv::Mat& out_frame) {
+  return next_frame(out_frame, nullptr);
+}
+
+void FrameSource::drain_clock_ns(std::vector<int64_t>& out) {
+  out.clear();
+#ifdef RADAR_HAS_ROS2
+  if (ros2_) {
+    std::lock_guard<std::mutex> lk(ros2_->mtx);
+    out.swap(ros2_->pending_clock_ns);
+  }
+#else
+  (void)out;
+#endif
+}
+
+bool FrameSource::next_frame(cv::Mat& out_frame, FrameMeta* out_meta) {
+  auto steady_now = []() -> double {
+    return std::chrono::duration<double>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+  };
+  auto fill_fallback = [&](FrameMeta* meta) {
+    if (!meta) return;
+    meta->rx_seq = ++fallback_rx_seq_;
+    meta->proc_seq = ++proc_seq_;
+    meta->image_stamp_ns = 0;
+    meta->has_image_stamp = false;
+    meta->rx_mono_sec = steady_now();
+    meta->frame_id.clear();
+  };
+
   if (use_static_image_) {
     out_frame = static_image_.clone();
+    fill_fallback(out_meta);
     return true;
   }
 #ifdef RADAR_HAS_HIK_MVS
   if (cfg_.camera_mode == "hik") {
-    return read_hik(out_frame);
+    if (!read_hik(out_frame)) return false;
+    fill_fallback(out_meta);
+    return true;
   }
 #endif
 #ifdef RADAR_HAS_ROS2
   if (cfg_.camera_mode == "ros2" && ros2_) {
     while (!ros2_->stop.load() && rclcpp::ok()) {
       sensor_msgs::msg::Image::ConstSharedPtr msg;
+      uint64_t rx_seq = 0;
+      double rx_mono = 0.0;
       {
         std::unique_lock<std::mutex> lk(ros2_->mtx);
         if (!ros2_->cv.wait_for(lk, std::chrono::seconds(5), [this]() {
@@ -215,9 +273,22 @@ bool FrameSource::next_frame(cv::Mat& out_frame) {
         }
         if (ros2_->stop.load()) return false;
         msg = ros2_->latest_msg;
+        rx_seq = ros2_->frame_seq;
+        rx_mono = ros2_->latest_rx_mono_sec;
         ros2_->consumed_seq = ros2_->frame_seq;
       }
       if (decode_ros2_image(msg, out_frame) && !out_frame.empty()) {
+        if (out_meta) {
+          out_meta->rx_seq = rx_seq;
+          out_meta->proc_seq = ++proc_seq_;
+          out_meta->rx_mono_sec = rx_mono;
+          out_meta->frame_id = msg->header.frame_id;
+          const int64_t stamp_ns =
+              ros_stamp_to_ns(msg->header.stamp.sec, msg->header.stamp.nanosec);
+          const bool allow_zero = !cfg_.sim_eval_topic.empty();
+          out_meta->has_image_stamp = (stamp_ns > 0) || (allow_zero && stamp_ns == 0);
+          out_meta->image_stamp_ns = out_meta->has_image_stamp ? stamp_ns : 0;
+        }
         return true;
       }
     }
@@ -245,6 +316,7 @@ bool FrameSource::next_frame(cv::Mat& out_frame) {
   }
   last_frame_time_ = std::chrono::steady_clock::now();
   has_last_frame_ = true;
+  fill_fallback(out_meta);
   return true;
 }
 

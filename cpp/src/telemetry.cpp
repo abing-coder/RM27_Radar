@@ -20,13 +20,7 @@ double unix_seconds() {
       std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-}  // namespace
-
-std::string build_telemetry_json(const RadarConfig& cfg,
-                                 const AlgorithmFrameResult& result,
-                                 double fps,
-                                 double inference_ms,
-                                 double source_time) {
+nlohmann::json build_robots_json(const AlgorithmFrameResult& result, double source_time) {
   nlohmann::json robots = nlohmann::json::object();
   const char* prefixes[] = {"R", "B"};
   const char* roles[] = {"1", "2", "3", "4", "6", "7"};
@@ -64,7 +58,16 @@ std::string build_telemetry_json(const RadarConfig& cfg,
       robots[name] = std::move(entry);
     }
   }
+  return robots;
+}
 
+}  // namespace
+
+std::string build_telemetry_json(const RadarConfig& cfg,
+                                 const AlgorithmFrameResult& result,
+                                 double fps,
+                                 double inference_ms,
+                                 double source_time) {
   nlohmann::json payload = {
       {"schema", "uprising.radar.telemetry.v1"},
       {"source_time", source_time},
@@ -78,7 +81,31 @@ std::string build_telemetry_json(const RadarConfig& cfg,
           {"inference_ms", std::round(inference_ms * 100.0) / 100.0},
           {"filter_type", "cpp_tracker"},
       }},
-      {"robots", std::move(robots)},
+      {"robots", build_robots_json(result, source_time)},
+  };
+  return payload.dump();
+}
+
+std::string build_sim_eval_json(const RadarConfig& cfg,
+                                const AlgorithmFrameResult& result,
+                                const SimEvalFrameInfo& info) {
+  nlohmann::json payload = {
+      {"schema", "uprising.radar.sim_eval.v1"},
+      {"run_id", cfg.sim_run_id},
+      {"side", (cfg.side == 'R') ? "red" : "blue"},
+      {"sim_epoch", info.sim_epoch},
+      {"rx_seq", info.meta.rx_seq},
+      {"proc_seq", info.meta.proc_seq},
+      {"has_image_stamp", info.meta.has_image_stamp},
+      {"image_stamp_ns",
+       info.meta.has_image_stamp ? nlohmann::json(info.meta.image_stamp_ns)
+                                 : nlohmann::json(nullptr)},
+      {"rx_mono_s", info.meta.rx_mono_sec},
+      {"proc_done_mono_s", info.proc_done_mono_sec},
+      {"infer_ms", std::round(info.inference_ms * 100.0) / 100.0},
+      {"fps", std::round(info.fps * 100.0) / 100.0},
+      {"source_time", info.source_time},
+      {"robots", build_robots_json(result, info.source_time)},
   };
   return payload.dump();
 }
@@ -87,6 +114,7 @@ struct TelemetryPublisher::Impl {
 #ifdef RADAR_HAS_ROS2
   rclcpp::Node::SharedPtr node;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr pub;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr sim_eval_pub;
   bool owns_init = false;
 #endif
 };
@@ -96,7 +124,9 @@ TelemetryPublisher::TelemetryPublisher(const RadarConfig& cfg)
       min_interval_sec_(1.0 / std::clamp(cfg.telemetry_rate_hz, 1.0, 30.0)),
       impl_(new Impl()) {
 #ifdef RADAR_HAS_ROS2
-  if (cfg_.referee_transport == "radio_ros") {
+  const bool need_v1 = (cfg_.referee_transport == "radio_ros");
+  const bool need_sim_eval = !cfg_.sim_eval_topic.empty();
+  if (need_v1 || need_sim_eval) {
     try {
       if (!rclcpp::ok()) {
         int argc = 0;
@@ -104,13 +134,23 @@ TelemetryPublisher::TelemetryPublisher(const RadarConfig& cfg)
         impl_->owns_init = true;
       }
       impl_->node = rclcpp::Node::make_shared("uprising_vision_radar_cpp");
-      impl_->pub = impl_->node->create_publisher<std_msgs::msg::String>(
-          "/rm_radar_algorithm/telemetry", 10);
-      std::cout << "[ROS2] Publishing telemetry on /rm_radar_algorithm/telemetry\n";
+      if (need_v1) {
+        impl_->pub = impl_->node->create_publisher<std_msgs::msg::String>(
+            "/rm_radar_algorithm/telemetry", 10);
+        std::cout << "[ROS2] Publishing telemetry on /rm_radar_algorithm/telemetry\n";
+      }
+      if (need_sim_eval) {
+        auto qos = rclcpp::QoS(rclcpp::KeepLast(50)).reliable();
+        impl_->sim_eval_pub = impl_->node->create_publisher<std_msgs::msg::String>(
+            cfg_.sim_eval_topic, qos);
+        std::cout << "[ROS2] Publishing sim eval frames on " << cfg_.sim_eval_topic
+                  << " (run_id=" << (cfg_.sim_run_id.empty() ? "default" : cfg_.sim_run_id) << ")\n";
+      }
     } catch (const std::exception& e) {
       std::cerr << "[ROS2] Disabled: " << e.what() << "\n";
       impl_->node.reset();
       impl_->pub.reset();
+      impl_->sim_eval_pub.reset();
     }
   }
 #endif
@@ -118,6 +158,7 @@ TelemetryPublisher::TelemetryPublisher(const RadarConfig& cfg)
 
 TelemetryPublisher::~TelemetryPublisher() {
 #ifdef RADAR_HAS_ROS2
+  impl_->sim_eval_pub.reset();
   impl_->pub.reset();
   impl_->node.reset();
   if (impl_->owns_init && rclcpp::ok()) {
@@ -142,6 +183,25 @@ void TelemetryPublisher::publish(const AlgorithmFrameResult& result, double fps,
   (void)result;
   (void)fps;
   (void)inference_ms;
+#endif
+}
+
+void TelemetryPublisher::publish_sim_eval(const AlgorithmFrameResult& result,
+                                          const SimEvalFrameInfo& info) {
+  if (cfg_.sim_eval_topic.empty()) return;
+#ifdef RADAR_HAS_ROS2
+  if (impl_->sim_eval_pub) {
+    SimEvalFrameInfo copy = info;
+    if (copy.source_time <= 0.0) {
+      copy.source_time = unix_seconds();
+    }
+    std_msgs::msg::String msg;
+    msg.data = build_sim_eval_json(cfg_, result, copy);
+    impl_->sim_eval_pub->publish(msg);
+  }
+#else
+  (void)result;
+  (void)info;
 #endif
 }
 

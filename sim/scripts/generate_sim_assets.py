@@ -9,12 +9,17 @@ Generate RMUC 2027 Gazebo radar simulation assets (idempotent & self-contained):
 """
 from __future__ import annotations
 
+import argparse
 import math
+import sys
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
 import cv2
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import sim_scenes  # noqa: E402
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -331,8 +336,16 @@ def write_robot_models() -> None:
         )
 
 
-def write_worlds() -> None:
-    WORLDS_DIR.mkdir(parents=True, exist_ok=True)
+def write_worlds(
+    output_dir: Path | None = None,
+    scene_name: str = "legacy",
+    scene_file: Path | None = None,
+) -> Path:
+    target_worlds_dir = Path(output_dir) if output_dir is not None else WORLDS_DIR
+    target_worlds_dir.mkdir(parents=True, exist_ok=True)
+    specs = sim_scenes.get_scene(scene_name, scene_file)
+    if output_dir is not None:
+        sim_scenes.save_scene_json(target_worlds_dir / "scene.json", scene_name, specs)
 
     static_armors_xml = []
     for name, face_mat, scale_y, light_mat, pose in STATIC_FIELD_ARMORS:
@@ -361,11 +374,16 @@ def write_worlds() -> None:
         )
 
     robots_xml = []
-    for code, _, _, (rx, ry, rz, ryaw) in ROBOT_SPECS:
+    for model_name, rspec in specs.items():
+        rx, ry, rz, rr, rp, ryaw = rspec.spawn_pose
+        if abs(rr) < 1e-9 and abs(rp) < 1e-9 and scene_name == "legacy" and scene_file is None:
+            pose_str = f"{rx:.3f} {ry:.3f} {rz:.3f} 0 0 {ryaw:.4f}"
+        else:
+            pose_str = f"{rx:.6f} {ry:.6f} {rz:.6f} {rr:.6f} {rp:.6f} {ryaw:.6f}"
         robots_xml.append(
             f"""    <include>
-      <uri>model://rm_robot_{code}</uri>
-      <pose>{rx:.3f} {ry:.3f} {rz:.3f} 0 0 {ryaw:.4f}</pose>
+      <uri>model://{model_name}</uri>
+      <pose>{pose_str}</pose>
     </include>"""
         )
 
@@ -416,9 +434,10 @@ def write_worlds() -> None:
   </world>
 </sdf>
 """
-        world_path = WORLDS_DIR / f"rmuc2027_radar_{side_key}.world"
+        world_path = target_worlds_dir / f"rmuc2027_radar_{side_key}.world"
         ET.fromstring(world_xml)  # validate well-formed XML
         world_path.write_text(world_xml, encoding="utf-8")
+    return target_worlds_dir
 
 
 def rot_z(yaw: float) -> np.ndarray:
@@ -505,10 +524,22 @@ def write_sim_calibrations() -> None:
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser(description="Generate RM27 Gazebo radar simulation assets")
+    ap.add_argument("--scene", default="legacy", choices=sorted(sim_scenes.BUILTIN_SCENES), help="Shared robot spawn/route scene")
+    ap.add_argument("--scene-file", type=Path, default=None, help="Optional scene JSON overriding --scene")
+    ap.add_argument("--output-dir", type=Path, default=None, help="Generate worlds & scene.json into isolated output dir without overwriting repo assets")
+    ap.add_argument("--worlds-only", action="store_true", help="Skip regenerating textures, SDF models, and calibrations")
+    args = ap.parse_args()
+
+    if args.output_dir is not None or args.worlds_only:
+        out = write_worlds(output_dir=args.output_dir, scene_name=args.scene, scene_file=args.scene_file)
+        print(f"Generated scene={args.scene!r} worlds under {out}")
+        return
+
     generate_armor_textures_and_materials()
     write_radar_camera_model()
     write_robot_models()
-    write_worlds()
+    write_worlds(output_dir=None, scene_name=args.scene, scene_file=args.scene_file)
     write_sim_calibrations()
     print(f"Generated RM27 Gazebo simulation assets under {SIM_DIR}")
 

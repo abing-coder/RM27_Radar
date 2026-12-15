@@ -49,6 +49,7 @@ set(RADAR_SOURCES
   src/tracker.cpp
   src/projector.cpp
   src/pipeline.cpp
+  src/frame_clock.cpp
   src/frame_source.cpp
   src/telemetry.cpp
   src/main.cpp
@@ -95,10 +96,12 @@ if(RADAR_ENABLE_ROS2)
   find_package(rclcpp REQUIRED)
   find_package(std_msgs REQUIRED)
   find_package(sensor_msgs REQUIRED)
+  find_package(rosgraph_msgs REQUIRED)
   target_link_libraries(radar_vision_cpp PRIVATE
     rclcpp::rclcpp
     ${std_msgs_TARGETS}
     ${sensor_msgs_TARGETS}
+    ${rosgraph_msgs_TARGETS}
   )
   target_compile_definitions(radar_vision_cpp PRIVATE RADAR_HAS_ROS2=1)
 endif()
@@ -112,3 +115,75 @@ if(RADAR_RPATHS)
     INSTALL_RPATH "${RADAR_RPATHS}"
   )
 endif()
+
+# Unit tests (always enabled for both RADAR_ENABLE_ROS2=ON and OFF)
+enable_testing()
+get_filename_component(_RADAR_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}" DIRECTORY)
+add_executable(test_sim_eval_cpp
+  tests/test_sim_eval_cpp.cpp
+  src/frame_clock.cpp
+  src/telemetry.cpp
+  src/config.cpp
+)
+target_include_directories(test_sim_eval_cpp PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${OpenCV_INCLUDE_DIRS}
+)
+target_link_libraries(test_sim_eval_cpp PRIVATE
+  ${OpenCV_LIBS}
+  yaml-cpp
+  pthread
+)
+if(TARGET nlohmann_json::nlohmann_json)
+  target_link_libraries(test_sim_eval_cpp PRIVATE nlohmann_json::nlohmann_json)
+endif()
+target_compile_definitions(test_sim_eval_cpp PRIVATE
+  RADAR_REPO_ROOT="${_RADAR_REPO_ROOT}"
+)
+target_compile_options(test_sim_eval_cpp PRIVATE
+  -Wall -Wextra -Wno-unused-parameter
+)
+if(RADAR_ENABLE_ROS2)
+  target_link_libraries(test_sim_eval_cpp PRIVATE
+    rclcpp::rclcpp
+    ${std_msgs_TARGETS}
+  )
+  target_compile_definitions(test_sim_eval_cpp PRIVATE RADAR_HAS_ROS2=1)
+endif()
+
+add_test(NAME ros_stamp_to_ns_precision COMMAND test_sim_eval_cpp ros_stamp_to_ns_precision)
+add_test(NAME frame_clock_monotonic_dup_ooo_rollback COMMAND test_sim_eval_cpp frame_clock_monotonic_dup_ooo_rollback)
+add_test(NAME telemetry_v1_schema_compat COMMAND test_sim_eval_cpp telemetry_v1_schema_compat)
+add_test(NAME sim_eval_v1_json_schema COMMAND test_sim_eval_cpp sim_eval_v1_json_schema)
+add_test(NAME sim_eval_default_off_in_config COMMAND test_sim_eval_cpp sim_eval_default_off_in_config)
+add_test(NAME frame_clock_sync_missed_reset_via_clock COMMAND test_sim_eval_cpp frame_clock_sync_missed_reset_via_clock)
+add_test(NAME frame_clock_late_old_frame_without_clock_rollback COMMAND test_sim_eval_cpp frame_clock_late_old_frame_without_clock_rollback)
+add_test(NAME frame_clock_reset_to_zero_and_missing_midstream COMMAND test_sim_eval_cpp frame_clock_reset_to_zero_and_missing_midstream)
+add_test(NAME frame_clock_late_old_frame_after_first_new_frame COMMAND test_sim_eval_cpp frame_clock_late_old_frame_after_first_new_frame)
+add_test(NAME frame_clock_zero_stamp_convention COMMAND test_sim_eval_cpp frame_clock_zero_stamp_convention)
+
+add_executable(test_projector_geometry_cpp
+  tests/test_projector_geometry_cpp.cpp
+  src/projector.cpp
+  src/npy_loader.cpp
+  src/config.cpp
+)
+target_include_directories(test_projector_geometry_cpp PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${OpenCV_INCLUDE_DIRS}
+)
+target_link_libraries(test_projector_geometry_cpp PRIVATE
+  ${OpenCV_LIBS}
+  yaml-cpp
+  pthread
+)
+target_compile_definitions(test_projector_geometry_cpp PRIVATE
+  RADAR_REPO_ROOT="${_RADAR_REPO_ROOT}"
+)
+target_compile_options(test_projector_geometry_cpp PRIVATE
+  -Wall -Wextra -Wno-unused-parameter
+)
+add_test(NAME projector_principal_point_convention COMMAND test_projector_geometry_cpp projector_principal_point_convention)
+add_test(NAME projector_ideal_flat_and_elevated_control COMMAND test_projector_geometry_cpp projector_ideal_flat_and_elevated_control)
+add_test(NAME projector_edge_mask_invalid_oob_slope_invisible COMMAND test_projector_geometry_cpp projector_edge_mask_invalid_oob_slope_invisible)
+add_test(NAME projector_r3_diagnostic_point COMMAND test_projector_geometry_cpp projector_r3_diagnostic_point)

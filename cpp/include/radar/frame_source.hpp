@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include "radar/frame_clock.hpp"
+
 namespace radar {
 
 class FrameSource {
@@ -19,6 +21,8 @@ class FrameSource {
 
   /// Reads the next frame. Returns false only if source permanently ended or failed.
   bool next_frame(cv::Mat& out_frame);
+  bool next_frame(cv::Mat& out_frame, FrameMeta* out_meta);
+  void drain_clock_ns(std::vector<int64_t>& out);
   const std::string& mode_description() const { return mode_desc_; }
 
  private:
@@ -32,6 +36,8 @@ class FrameSource {
   bool has_last_frame_ = false;
 
   struct Ros2Impl;
+  uint64_t proc_seq_ = 0;
+  uint64_t fallback_rx_seq_ = 0;
   std::unique_ptr<Ros2Impl> ros2_;
 
 #ifdef RADAR_HAS_HIK_MVS

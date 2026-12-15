@@ -3,6 +3,7 @@
 #include "radar/pipeline.hpp"
 #include "radar/telemetry.hpp"
 
+#include <nlohmann/json.hpp>
 #include <opencv2/highgui.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -13,6 +14,7 @@
 #include <csignal>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -142,6 +144,9 @@ int main(int argc, char** argv) {
   bool headless = false;
   int max_frames = 0;
   std::string save_dir;
+  std::string sim_eval_topic;
+  std::string sim_run_id;
+  std::string sim_diag_dir;
 
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
@@ -153,18 +158,28 @@ int main(int argc, char** argv) {
       max_frames = std::stoi(argv[++i]);
     } else if (arg == "--save-dir" && i + 1 < argc) {
       save_dir = argv[++i];
+    } else if (arg == "--sim-eval-topic" && i + 1 < argc) {
+      sim_eval_topic = argv[++i];
+    } else if (arg == "--sim-run-id" && i + 1 < argc) {
+      sim_run_id = argv[++i];
+    } else if (arg == "--sim-diag-dir" && i + 1 < argc) {
+      sim_diag_dir = argv[++i];
     } else if (arg == "--help" || arg == "-h") {
       std::cout << "Usage: " << argv[0]
-                << " [--config config.yaml] [--headless] [--frames N] [--save-dir DIR]\n";
+                << " [--config config.yaml] [--headless] [--frames N] [--save-dir DIR]"
+                << " [--sim-eval-topic TOPIC] [--sim-run-id ID] [--sim-diag-dir DIR]\n";
       return 0;
     }
   }
 
   try {
     radar::RadarConfig cfg = radar::load_radar_config(config_path);
+    if (!sim_eval_topic.empty()) cfg.sim_eval_topic = sim_eval_topic;
+    if (!sim_run_id.empty()) cfg.sim_run_id = sim_run_id;
     radar::RadarVisionPipeline pipeline(cfg);
     radar::FrameSource source(cfg);
     radar::TelemetryPublisher telemetry(cfg);
+    radar::FrameClockTracker clock_tracker;
     const std::string ov_label = pipeline.car_device() + "+" + pipeline.armor_device();
     const bool render_visuals = (!headless || !save_dir.empty());
     std::cout << "Loaded config: " << config_path
@@ -177,7 +192,14 @@ int main(int argc, char** argv) {
     std::cout << "FrameSource ready: " << source.mode_description() << "\n";
 
     cv::Mat frame;
+    radar::FrameMeta meta;
     radar::AlgorithmFrameResult last_res;
+    std::vector<int64_t> clock_ticks;
+    std::ofstream diag_jsonl;
+    if (!sim_diag_dir.empty()) {
+      fs::create_directories(sim_diag_dir);
+      diag_jsonl.open(fs::path(sim_diag_dir) / "diag_frames.jsonl", std::ios::trunc);
+    }
 
     double steady_total_ms = 0.0;
     double steady_car_ms = 0.0;
@@ -188,17 +210,109 @@ int main(int argc, char** argv) {
     bool windows_initialized = false;
 
     while (!g_stop.load()) {
-      if (!source.next_frame(frame)) break;
-      ++frame_idx;
-      double ts = std::chrono::duration<double>(
+      if (!source.next_frame(frame, &meta)) break;
+      double now_mono = std::chrono::duration<double>(
           std::chrono::steady_clock::now().time_since_epoch()).count();
+      double ts = now_mono;
+      uint64_t sim_epoch = clock_tracker.sim_epoch();
 
+      if (cfg.camera_mode == "ros2") {
+        if (!cfg.sim_eval_topic.empty()) {
+          source.drain_clock_ns(clock_ticks);
+          for (int64_t cns : clock_ticks) {
+            clock_tracker.on_clock(cns);
+          }
+          sim_epoch = clock_tracker.sim_epoch();
+        }
+        auto upd = clock_tracker.on_frame(meta, now_mono);
+        sim_epoch = upd.sim_epoch;
+        if (upd.decision == radar::ClockDecision::DUPLICATE_STAMP ||
+            upd.decision == radar::ClockDecision::OUT_OF_ORDER) {
+          continue;
+        }
+        if (upd.decision == radar::ClockDecision::MISSING_STAMP &&
+            (!cfg.sim_eval_topic.empty() || clock_tracker.has_last_stamp())) {
+          continue;
+        }
+        if (upd.decision == radar::ClockDecision::CLOCK_ROLLBACK) {
+          std::cout << "[FrameClock] Simulation clock rollback detected; resetting tracking state (epoch="
+                    << sim_epoch << ")\n";
+          pipeline.reset_tracking_state();
+        }
+        if (upd.decision == radar::ClockDecision::ACCEPT ||
+            upd.decision == radar::ClockDecision::CLOCK_ROLLBACK) {
+          ts = upd.track_ts_sec;
+        }
+      }
+
+      ++frame_idx;
       last_res = pipeline.process(frame, ts, render_visuals);
+      double proc_done_mono = std::chrono::duration<double>(
+          std::chrono::steady_clock::now().time_since_epoch()).count();
       double fps = (last_res.diagnostics.total_ms > 0.0)
                        ? (1000.0 / last_res.diagnostics.total_ms)
                        : 0.0;
 
       telemetry.publish(last_res, fps, last_res.diagnostics.total_ms);
+      if (!cfg.sim_eval_topic.empty()) {
+        radar::SimEvalFrameInfo eval_info;
+        eval_info.meta = meta;
+        eval_info.sim_epoch = sim_epoch;
+        eval_info.fps = fps;
+        eval_info.inference_ms = last_res.diagnostics.total_ms;
+        eval_info.proc_done_mono_sec = proc_done_mono;
+        eval_info.source_time = std::chrono::duration<double>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        telemetry.publish_sim_eval(last_res, eval_info);
+      }
+      if (!sim_diag_dir.empty() && diag_jsonl.is_open()) {
+        char fname_buf[64];
+        std::snprintf(fname_buf, sizeof(fname_buf), "frame_%06llu.jpg",
+                      static_cast<unsigned long long>(meta.proc_seq));
+        fs::path img_path = fs::path(sim_diag_dir) / fname_buf;
+        cv::imwrite(img_path.string(), frame);
+        nlohmann::json diag_targets = nlohmann::json::object();
+        for (const auto& [tname, tout] : last_res.targets) {
+          if (tout.state == radar::TargetState::MISSING) continue;
+          nlohmann::json tj = {
+              {"state", radar::target_state_str(tout.state)},
+              {"confidence", tout.confidence},
+              {"track_id", tout.track_id.has_value() ? nlohmann::json(*tout.track_id) : nlohmann::json(nullptr)},
+              {"referee_xy", tout.position_cm.has_value()
+                                 ? nlohmann::json::array({tout.position_cm->x, tout.position_cm->y})
+                                 : nlohmann::json(nullptr)},
+              {"display_xy", tout.display_xy.has_value()
+                                 ? nlohmann::json::array({tout.display_xy->x, tout.display_xy->y})
+                                 : nlohmann::json(nullptr)},
+          };
+          if (tout.car_box.has_value()) {
+            const auto& cb = *tout.car_box;
+            const double fx = static_cast<double>(cb.cx());
+            const double fy = static_cast<double>(cb.y2);
+            radar::Point2d mpt = pipeline.projector().project_image_point(fx, fy, frame.cols, frame.rows);
+            auto [dpt, rpt] = pipeline.projector().convert_map_point(mpt);
+            tj["car_box"] = {cb.x1, cb.y1, cb.x2, cb.y2};
+            tj["car_foot_px"] = {fx, fy};
+            tj["raw_proj_map_xy"] = {mpt.x, mpt.y};
+            tj["raw_proj_referee_xy"] = {rpt.x, rpt.y};
+          }
+          if (tout.armor_box.has_value()) {
+            const auto& ab = *tout.armor_box;
+            tj["armor_box"] = {ab.x1, ab.y1, ab.x2, ab.y2};
+          }
+          diag_targets[tname] = std::move(tj);
+        }
+        nlohmann::json row = {
+            {"proc_seq", meta.proc_seq},
+            {"rx_seq", meta.rx_seq},
+            {"sim_epoch", sim_epoch},
+            {"image_stamp_ns", meta.image_stamp_ns},
+            {"image_file", fname_buf},
+            {"targets", std::move(diag_targets)},
+        };
+        diag_jsonl << row.dump() << "\n";
+        diag_jsonl.flush();
+      }
 
       if (frame_idx > 1) {
         steady_total_ms += last_res.diagnostics.total_ms;
