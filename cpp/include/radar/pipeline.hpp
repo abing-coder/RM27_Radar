@@ -18,6 +18,8 @@ class RadarVisionPipeline {
   explicit RadarVisionPipeline(const RadarConfig& cfg);
 
   AlgorithmFrameResult process(const cv::Mat& frame, double timestamp, bool render_visuals = true);
+  void reset();
+  void warmup(int frames);
   void set_blind_progress(const std::map<std::string, double>& progress) {
     blind_progress_ = progress;
   }

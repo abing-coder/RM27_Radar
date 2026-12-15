@@ -13,6 +13,9 @@ struct RadarConfig {
   char side = 'R';
   std::string map_season;
   std::string camera_mode = "test";
+  std::string runtime_profile = "offline";  // competition / demo / offline
+  bool allow_serial_fallback = false;
+  int warmup_frames = 0;
   std::vector<int> map_size = {2800, 1500};
   std::string test_video_path;
   bool test_loop = true;
@@ -101,6 +104,7 @@ struct RadarConfig {
   std::string test_img = "assets/test_images/test_image.jpg";
   std::string calib_red = "assets/calibration/arrays_test_red.npy";
   std::string calib_blue = "assets/calibration/arrays_test_blue.npy";
+  std::string calibration_season;
   std::string map_red = "assets/maps/2027/red.jpg";
   std::string map_blue = "assets/maps/2027/blue.jpg";
   std::string map_mask = "assets/maps/2027/map_mask27.png";
@@ -119,6 +123,7 @@ struct RadarConfig {
 
   // referee & camera_params & ui
   std::string referee_transport = "radio_ros";
+  std::string publish_policy = "fresh_measured_only";  // fresh_measured_only / allow_hold_valid
   double telemetry_rate_hz = 20.0;
   double camera_exposure_us = 11000.0;
   double camera_gain = 17.9;
@@ -129,5 +134,8 @@ struct RadarConfig {
 };
 
 RadarConfig load_radar_config(const std::string& path);
+std::vector<std::string> validate_startup_config(const RadarConfig& cfg,
+                                                 bool has_ros2,
+                                                 bool has_hik_mvs);
 
 }  // namespace radar

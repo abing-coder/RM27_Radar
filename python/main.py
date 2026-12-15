@@ -30,7 +30,8 @@ import numpy as np
 from detect_function import YOLOv5Detector
 from frame_rate import RecentFrameRate
 from RM_serial_py.ser_api import build_send_packet, receive_packet, Radar_decision, \
-    build_data_decision, build_data_radar_all, generate_random_password
+    build_data_decision, build_data_radar_all, generate_random_password, \
+    parse_radar_info, parse_radar_mark_data
 from runtime_status import initialize_runtime_status, update_runtime_status
 from referee_transport import RefereeTransport, normalize_transport_mode
 from recording_storage import prepare_match_recording_directory
@@ -1663,7 +1664,8 @@ def ser_send():
             if referee_mode == 'legacy_serial' and need_send_decision:
                 data = build_data_decision(decision_radar_cmd, state,
                                            password_cmd=decision_password_cmd,
-                                           password=decision_password)
+                                           password=decision_password,
+                                           allow_nonzero=True)
                 packet, seq = build_send_packet(data, seq, [0x03, 0x01])
                 ser1.write(packet)
                 if decision_radar_cmd > chances_flag:
@@ -1736,24 +1738,31 @@ def ser_receive():
                 if progress_result is not None:
                     received_commands.append("0x020C")
                     received_cmd_id1, received_data1, received_seq1 = progress_result
-                    mark_progress = struct.unpack('H', received_data1[:2])[0]
-                    vulnerability = [((mark_progress >> i) & 0x01) * 120 for i in range(6)]
+                    parsed_mark = parse_radar_mark_data(received_data1[:2], side=state)
+                    opp_flags = parsed_mark["opponent"]
+                    role_flags = [
+                        opp_flags.get(f"{opponent_prefix}1", False),
+                        False,
+                        opp_flags.get(f"{opponent_prefix}3", False),
+                        opp_flags.get(f"{opponent_prefix}4", False),
+                        False,
+                        opp_flags.get(f"{opponent_prefix}7", False),
+                    ]
+                    vulnerability = [100 if flag else 0 for flag in role_flags]
                     for bit_idx in range(6):
-                        mark_progress_bit_cache[bit_idx] = vulnerability[bit_idx]
+                        mark_progress_bit_cache[bit_idx] = 1 if role_flags[bit_idx] else 0
 
-                    if state == 'R':
-                        guess_value_now['B1'] = vulnerability[0]
-                        guess_value_now['B2'] = vulnerability[1]
-                        guess_value_now['B7'] = vulnerability[5]
-                    else:
-                        guess_value_now['R1'] = vulnerability[0]
-                        guess_value_now['R2'] = vulnerability[1]
-                        guess_value_now['R7'] = vulnerability[5]
-                if vulnerability_result is not None:
+                    for r_role in ('1', '3', '4', '7'):
+                        r_key = f"{opponent_prefix}{r_role}"
+                        guess_value_now[r_key] = 100 if opp_flags.get(r_key, False) else 0
+                if vulnerability_result is not None and len(vulnerability_result[1]) >= 8:
                     received_commands.append("0x020E")
                     received_cmd_id2, received_data2, received_seq2 = vulnerability_result
-                    received_data2 = list(received_data2)[0]
-                    double_vulnerability_chance, opponent_double_vulnerability, encryption_level, key_modifiable = Radar_decision(received_data2)
+                    info_020e = parse_radar_info(received_data2[:8])
+                    double_vulnerability_chance = info_020e["double_vulnerability_chance"]
+                    opponent_double_vulnerability = info_020e["opponent_double_vulnerability"]
+                    encryption_level = info_020e["encryption_level"]
+                    key_modifiable = info_020e["key_modifiable"]
                 if target_result is not None:
                     received_commands.append("0x0105")
                     received_cmd_id3, received_data3, received_seq3 = target_result

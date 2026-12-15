@@ -34,8 +34,12 @@ ov::Core make_ov_core(const RadarConfig& cfg) {
 std::vector<std::string> filter_robot_class_names(const std::vector<std::string>& raw) {
   std::vector<std::string> out;
   for (const auto& s : raw) {
-    if (s.size() == 2 && (s[0] == 'R' || s[0] == 'B') && s[1] >= '1' && s[1] <= '7') {
-      out.push_back(s);
+    auto mapped = map_armor_class_name(s);
+    if (mapped.accepted) {
+      out.push_back(mapped.role_name);
+    } else {
+      std::cerr << "[ArmorClassMap] ignoring model label '" << s
+                << "' (" << mapped.reason << ")\n";
     }
   }
   return out;
@@ -134,6 +138,23 @@ std::optional<Point2d> RadarVisionPipeline::blind_point(const std::string& name,
   slot.guess_started_at = timestamp;
   slot.blind_last_progress = progress;
   return points[best_idx];
+}
+
+void RadarVisionPipeline::reset() {
+  tracker_.reset();
+  if (identity_) identity_->reset();
+  color_memories_.clear();
+  blind_progress_.clear();
+  frame_index_ = 0;
+}
+
+void RadarVisionPipeline::warmup(int frames) {
+  if (frames <= 0) return;
+  cv::Mat scratch = cv::Mat::zeros(std::max(64, cfg_.car_img_h), std::max(64, cfg_.car_img_w), CV_8UC3);
+  for (int i = 0; i < frames; ++i) {
+    process(scratch, static_cast<double>(i + 1) * 0.05, false);
+  }
+  reset();
 }
 
 AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
@@ -272,6 +293,8 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
     tout.name = name;
     tout.confidence = slot.confidence;
     tout.track_id = slot.track_id;
+    tout.captured_at = timestamp;
+    tout.observed_at = slot.last_measured_time;
 
     VehicleTrack* tr = nullptr;
     if (auto ait = assignments.find(name); ait != assignments.end()) tr = ait->second;
@@ -291,6 +314,7 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
       tout.state = TargetState::MEASURED;
       tout.position_cm = pos;
       tout.display_xy = tr->display_measurement;
+      tout.observed_at = slot.last_measured_time;
     } else if (slot.world_filter.initialized() && slot.last_measured_time.has_value()) {
       auto predicted = slot.world_filter.predict(timestamp);
       double age = timestamp - *slot.last_measured_time;

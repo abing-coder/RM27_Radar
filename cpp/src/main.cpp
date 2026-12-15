@@ -139,6 +139,8 @@ int main(int argc, char** argv) {
   std::signal(SIGTERM, signal_handler);
 
   std::string config_path = "config.yaml";
+  std::string profile_override;
+  int warmup_override = -1;
   bool headless = false;
   int max_frames = 0;
   std::string save_dir;
@@ -147,6 +149,10 @@ int main(int argc, char** argv) {
     std::string arg = argv[i];
     if (arg == "--config" && i + 1 < argc) {
       config_path = argv[++i];
+    } else if (arg == "--profile" && i + 1 < argc) {
+      profile_override = argv[++i];
+    } else if (arg == "--warmup-frames" && i + 1 < argc) {
+      warmup_override = std::max(0, std::stoi(argv[++i]));
     } else if (arg == "--headless") {
       headless = true;
     } else if (arg == "--frames" && i + 1 < argc) {
@@ -155,28 +161,68 @@ int main(int argc, char** argv) {
       save_dir = argv[++i];
     } else if (arg == "--help" || arg == "-h") {
       std::cout << "Usage: " << argv[0]
-                << " [--config config.yaml] [--headless] [--frames N] [--save-dir DIR]\n";
+                << " [--config config.yaml] [--profile competition|demo|offline]"
+                << " [--warmup-frames N] [--headless] [--frames N] [--save-dir DIR]\n";
       return 0;
     }
   }
 
   try {
     radar::RadarConfig cfg = radar::load_radar_config(config_path);
+    if (!profile_override.empty()) cfg.runtime_profile = profile_override;
+    if (warmup_override >= 0) cfg.warmup_frames = warmup_override;
+
+#ifdef RADAR_HAS_ROS2
+    constexpr bool kHasRos2 = true;
+#else
+    constexpr bool kHasRos2 = false;
+#endif
+#ifdef RADAR_HAS_HIK_MVS
+    constexpr bool kHasHikMvs = true;
+#else
+    constexpr bool kHasHikMvs = false;
+#endif
+    auto cfg_errors = radar::validate_startup_config(cfg, kHasRos2, kHasHikMvs);
+    if (!cfg_errors.empty()) {
+      for (const auto& err : cfg_errors) {
+        std::cerr << "[StartupCheck] FAILED: " << err << "\n";
+      }
+      return 2;
+    }
+
     radar::RadarVisionPipeline pipeline(cfg);
+    if (cfg.warmup_frames > 0) {
+      pipeline.warmup(cfg.warmup_frames);
+      std::cout << "[Warmup] Completed " << cfg.warmup_frames << " isolated warmup frames and reset state\n";
+    }
     radar::FrameSource source(cfg);
     radar::TelemetryPublisher telemetry(cfg);
+    if (cfg.runtime_profile == "competition" && !telemetry.is_ready()) {
+      std::cerr << "[StartupCheck] FAILED: telemetry publisher not ready ("
+                << telemetry.last_error() << ")\n";
+      return 2;
+    }
     const std::string ov_label = pipeline.car_device() + "+" + pipeline.armor_device();
     const bool render_visuals = (!headless || !save_dir.empty());
     std::cout << "Loaded config: " << config_path
+              << " | profile=" << cfg.runtime_profile
               << " | side=" << cfg.side
               << " | camera_mode=" << cfg.camera_mode
               << " | openvino=" << ov_label
+              << " | publish_policy=" << cfg.publish_policy
               << " | armor_refresh=" << cfg.armor_roi.refresh_interval
               << " | map_season=" << (cfg.map_season.empty() ? "custom" : cfg.map_season)
               << " | map=" << cfg.map_backup << "\n";
+    std::cout << "Readiness: vision_running=true"
+              << " | telemetry_publisher_ready=" << (telemetry.is_ready() ? "true" : "false")
+              << " | referee_transport=" << cfg.referee_transport
+              << " | external_bridge_online=unknown(external)"
+              << " | external_tx_written=unknown(external)"
+              << " | external_referee_confirmed=unknown(external)\n";
     std::cout << "FrameSource ready: " << source.mode_description() << "\n";
 
     cv::Mat frame;
+    radar::FrameMetadata meta;
     radar::AlgorithmFrameResult last_res;
 
     double steady_total_ms = 0.0;
@@ -187,10 +233,9 @@ int main(int argc, char** argv) {
     int frame_idx = 0;
 
     while (!g_stop.load()) {
-      if (!source.next_frame(frame)) break;
+      if (!source.next_frame(frame, meta)) break;
       ++frame_idx;
-      double ts = std::chrono::duration<double>(
-          std::chrono::steady_clock::now().time_since_epoch()).count();
+      double ts = static_cast<double>(meta.capture_time_ns) * 1e-9;
 
       last_res = pipeline.process(frame, ts, render_visuals);
       double fps = (last_res.diagnostics.total_ms > 0.0)

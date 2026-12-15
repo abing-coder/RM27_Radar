@@ -67,13 +67,33 @@ FrameSource::~FrameSource() {
 }
 
 bool FrameSource::next_frame(cv::Mat& out_frame) {
+  FrameMetadata meta;
+  return next_frame(out_frame, meta);
+}
+
+bool FrameSource::next_frame(cv::Mat& out_frame, FrameMetadata& out_meta) {
+  auto fill_meta = [&](const std::string& src, const std::string& domain, const std::string& fallback) {
+    int64_t mono_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch())
+                          .count();
+    out_meta.source = src;
+    out_meta.seq = ++seq_counter_;
+    out_meta.capture_time_ns = mono_ns;
+    out_meta.clock_domain = domain;
+    out_meta.recv_mono_ns = mono_ns;
+    out_meta.time_fallback_source = fallback;
+  };
+
   if (use_static_image_) {
     out_frame = static_image_.clone();
+    fill_meta(mode_desc_, "steady_mono", "static_image_steady_clock");
     return true;
   }
 #ifdef RADAR_HAS_HIK_MVS
   if (cfg_.camera_mode == "hik") {
-    return read_hik(out_frame);
+    if (!read_hik(out_frame)) return false;
+    fill_meta(mode_desc_, "hik_host_mono", "hik_host_clock");
+    return true;
   }
 #endif
   if (!cap_.isOpened()) return false;
@@ -97,6 +117,7 @@ bool FrameSource::next_frame(cv::Mat& out_frame) {
   }
   last_frame_time_ = std::chrono::steady_clock::now();
   has_last_frame_ = true;
+  fill_meta(mode_desc_, "steady_mono", "video_capture_steady_clock");
   return true;
 }
 
@@ -109,15 +130,20 @@ void FrameSource::init_hik() {
   }
   unsigned int idx = 0;
   if (!cfg_.camera_serial.empty()) {
+    bool found = false;
     for (unsigned int i = 0; i < dev_list.nDeviceNum; ++i) {
       auto* info = dev_list.pDeviceInfo[i];
       const char* serial = (info->nTLayerType == MV_USB_DEVICE)
                                ? reinterpret_cast<const char*>(info->SpecialInfo.stUsb3VInfo.chSerialNumber)
                                : reinterpret_cast<const char*>(info->SpecialInfo.stGigEInfo.chSerialNumber);
-      if (cfg_.camera_serial == serial) {
+      if (serial && cfg_.camera_serial == serial) {
         idx = i;
+        found = true;
         break;
       }
+    }
+    if (!found && !cfg_.allow_serial_fallback) {
+      throw std::runtime_error("Configured Hikvision camera serial not found: " + cfg_.camera_serial);
     }
   }
   ret = MV_CC_CreateHandle(&hik_handle_, dev_list.pDeviceInfo[idx]);

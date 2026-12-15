@@ -44,6 +44,7 @@ class VehicleTracker {
                  double remove_seconds = 3.0);
 
   std::vector<VehicleTrack*> update(const std::vector<CarDetection>& detections, double timestamp);
+  void reset();
 
  private:
   static double pair_cost(const VehicleTrack& track, const CarDetection& det);
@@ -114,6 +115,7 @@ class IdentityManager {
   }
   std::map<std::string, VehicleTrack*> assign(const std::vector<VehicleTrack*>& tracks,
                                               const std::map<int, Point2d>& world_positions);
+  void reset();
 
   std::map<std::string, IdentitySlot>& slots() { return slots_; }
   const std::vector<std::string>& class_names() const { return class_names_; }

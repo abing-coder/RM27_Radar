@@ -1,0 +1,107 @@
+runtime:
+  profile: 'competition'
+  allow_serial_fallback: false
+  warmup_frames: 2
+
+global:
+  state: 'B'
+  map_season: '2027'
+  camera_mode: 'hik'
+  multi_car_recognition: true
+  use_serial: false
+  save_img: false
+  map_size: [2800, 1500]
+
+algorithm:
+  mode: 'tracker'
+  vehicle_tracker:
+    high_confidence: 0.30
+    low_confidence: 0.10
+    confirm_hits: 2
+    remove_seconds: 3.0
+    draw_tentative: false
+    draw_lost: false
+  armor_roi:
+    size: 320
+    margin_ratio: 0.08
+    top_k: 2
+    refresh_interval: 1
+  identity:
+    decay: 0.85
+    min_confidence: 0.60
+    min_margin: 0.15
+    confirm_hits: 2
+    switch_hits: 5
+  lost_target:
+    predict_seconds: 1.8
+
+projection:
+  point_source: 'car_bottom'
+  car_x_ratio: 0.5
+  car_y_ratio: 0.92
+  armor_x_ratio: 0.5
+  armor_y_ratio: 1.5
+
+inference:
+  car_img_size: [640, 640]
+  armor_img_size: [1280, 1280]
+  armor_conf_threshold: 0.32
+  openvino_device: 'GPU'
+  car_openvino_device: 'GPU'
+  armor_openvino_device: 'NPU'
+  openvino_cache_dir: '.runtime/ov_cache'
+
+armor_selection:
+  mode: 'center'
+
+vehicle_color_hold:
+  enabled: true
+  confirmation_count: 2
+  switch_confirmation_count: 5
+
+armor_confirmation:
+  enabled: true
+  required_count: 3
+  allowed_numbers: [1, 3, 4, 7]
+
+referee:
+  transport: 'radio_ros'
+  publish_policy: 'fresh_measured_only'
+  telemetry_rate_hz: 20.0
+
+blind_zone:
+  enabled: false
+  roles: [1, 7]
+
+paths:
+  test_img: 'assets/test_images/test_image.jpg'
+  calibration:
+    season: '2027'
+    red: 'assets/calibration/arrays_test_red.npy'
+    blue: 'assets/calibration/arrays_test_blue.npy'
+  map_presets:
+    '2027':
+      red: 'assets/maps/2027/red.jpg'
+      blue: 'assets/maps/2027/blue.jpg'
+      mask: 'assets/maps/2027/map_mask27.png'
+      backup: 'assets/maps/2027/image_2027.jpg'
+  map_images:
+    red: 'assets/maps/2027/red.jpg'
+    blue: 'assets/maps/2027/blue.jpg'
+    mask: 'assets/maps/2027/map_mask27.png'
+    backup: 'assets/maps/2027/image_2027.jpg'
+  models:
+    car: 'models/car_openvino_model'
+    armor: 'models/armor_openvino_model'
+    armor_batch: 'models/armor_batch_openvino_model'
+
+camera_params:
+  exposure_time: 11000.0
+  gain: 17.9
+  device_serial: 'DA7873943'
+
+ui:
+  info_panel_size: [420, 500]
+  map_display_size: [900, 480]
+  img_display_size: [980, 700]
+  show_armor_canvas: false

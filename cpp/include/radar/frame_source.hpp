@@ -1,11 +1,13 @@
 #pragma once
 
 #include "radar/config.hpp"
+#include "radar/types.hpp"
 
 #include <opencv2/core.hpp>
 #include <opencv2/videoio.hpp>
 
 #include <chrono>
+#include <cstdint>
 #include <string>
 
 namespace radar {
@@ -15,7 +17,8 @@ class FrameSource {
   explicit FrameSource(const RadarConfig& cfg);
   ~FrameSource();
 
-  /// Reads the next frame. Returns false only if source permanently ended or failed.
+  /// Reads the next frame and immutable capture metadata. Returns false on permanent end/failure.
+  bool next_frame(cv::Mat& out_frame, FrameMetadata& out_meta);
   bool next_frame(cv::Mat& out_frame);
   const std::string& mode_description() const { return mode_desc_; }
 
@@ -28,6 +31,7 @@ class FrameSource {
   double frame_interval_ms_ = 0.0;
   std::chrono::steady_clock::time_point last_frame_time_;
   bool has_last_frame_ = false;
+  uint64_t seq_counter_ = 0;
 
 #ifdef RADAR_HAS_HIK_MVS
   void* hik_handle_ = nullptr;

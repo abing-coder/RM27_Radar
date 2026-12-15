@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 import uuid
@@ -10,6 +11,14 @@ from typing import Callable, Optional
 
 
 RADAR_COMMAND_SCHEMA = 'uprising.radar.command.v1'
+
+
+class FakeTransportBlockedError(RuntimeError):
+    """Raised when Python reference mode attempts official ROS telemetry output."""
+
+
+def official_publish_disabled() -> bool:
+    return os.environ.get('RM27_DISABLE_OFFICIAL_PUBLISH', '').strip() == '1'
 
 
 def normalize_transport_mode(value: object) -> str:
@@ -176,9 +185,17 @@ class RadioRosTransport:
         publisher.publish(message)
 
     def publish_telemetry(self, telemetry: dict) -> None:
+        if official_publish_disabled():
+            raise FakeTransportBlockedError(
+                'Python official ROS telemetry publishing is blocked when RM27_DISABLE_OFFICIAL_PUBLISH=1'
+            )
         self._publish_json(self._telemetry_publisher, telemetry)
 
     def request_double_vulnerability(self, request_id: Optional[str] = None) -> Optional[str]:
+        if official_publish_disabled():
+            raise FakeTransportBlockedError(
+                'Python official radar_cmd publishing is blocked when RM27_DISABLE_OFFICIAL_PUBLISH=1'
+            )
         with self._lock:
             if self._pending:
                 return None
@@ -214,14 +231,22 @@ class RadioRosTransport:
                 else None
             )
             referee_status_error = str((status or {}).get('last_error') or '').strip()
+            last_ack = deepcopy(self._last_ack)
+            bridge_online = status_age is not None and status_age <= 2.0
+            tx_written = bool((last_ack or {}).get('written') is True)
+            referee_confirmed = self._last_referee_packet_at is not None
             return {
                 'mode': self.mode,
-                'connected': self._node is not None,
-                'radio_online': status_age is not None and status_age <= 2.0,
+                'connected': self._node is not None and not official_publish_disabled(),
+                'radio_online': bridge_online,
+                'bridge_online': bridge_online,
+                'tx_written': tx_written,
+                'referee_confirmed': referee_confirmed,
+                'official_publish_blocked': official_publish_disabled(),
                 'radio_status_age_sec': status_age,
                 'last_referee_packet_at': self._last_referee_packet_at,
                 'pending_requests': deepcopy(self._pending),
-                'last_ack': deepcopy(self._last_ack),
+                'last_ack': last_ack,
                 'referee_status': status,
                 'strategy': deepcopy(self._strategy),
                 'last_error': self._last_error or referee_status_error,

@@ -2,8 +2,12 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <algorithm>
 #include <cctype>
+#include <filesystem>
 #include <stdexcept>
+
+namespace fs = std::filesystem;
 
 namespace radar {
 
@@ -123,13 +127,19 @@ RadarConfig load_radar_config(const std::string& path) {
     cfg.vehicle_color.max_size_change_ratio = read_or(vc, "max_size_change_ratio", 0.5);
     cfg.vehicle_color.min_box_iou = read_or(vc, "min_box_iou", 0.3);
     cfg.vehicle_color.max_missed_frames = std::max(read_or(vc, "max_missed_frames", 1), 2);
+    cfg.calibration_season = "";
   }
-
+  if (auto rt = root["runtime"]) {
+    cfg.runtime_profile = read_or<std::string>(rt, "profile", cfg.runtime_profile);
+    cfg.allow_serial_fallback = read_or<bool>(rt, "allow_serial_fallback", cfg.allow_serial_fallback);
+    cfg.warmup_frames = std::max(0, read_or<int>(rt, "warmup_frames", cfg.warmup_frames));
+  }
   if (auto p = root["paths"]) {
     cfg.test_img = read_or<std::string>(p, "test_img", cfg.test_img);
     if (auto cal = p["calibration"]) {
       cfg.calib_red = read_or<std::string>(cal, "red", cfg.calib_red);
       cfg.calib_blue = read_or<std::string>(cal, "blue", cfg.calib_blue);
+      cfg.calibration_season = read_or<std::string>(cal, "season", cfg.calibration_season);
     }
     if (auto mi = p["map_images"]) {
       cfg.map_red = read_or<std::string>(mi, "red", cfg.map_red);
@@ -181,6 +191,7 @@ RadarConfig load_radar_config(const std::string& path) {
 
   if (auto rf = root["referee"]) {
     cfg.referee_transport = read_or<std::string>(rf, "transport", "radio_ros");
+    cfg.publish_policy = read_or<std::string>(rf, "publish_policy", "fresh_measured_only");
     cfg.telemetry_rate_hz = read_or(rf, "telemetry_rate_hz", 20.0);
   }
   if (auto cp = root["camera_params"]) {
@@ -201,6 +212,65 @@ RadarConfig load_radar_config(const std::string& path) {
   }
 
   return cfg;
+}
+
+std::vector<std::string> validate_startup_config(const RadarConfig& cfg,
+                                                 bool has_ros2,
+                                                 bool has_hik_mvs) {
+  std::vector<std::string> errors;
+  if (cfg.side != 'R' && cfg.side != 'B') {
+    errors.push_back("global.state must be 'R' or 'B'");
+  }
+  if (cfg.runtime_profile != "competition" &&
+      cfg.runtime_profile != "demo" &&
+      cfg.runtime_profile != "offline") {
+    errors.push_back("runtime.profile must be competition, demo, or offline");
+  }
+  if (cfg.publish_policy != "fresh_measured_only" &&
+      cfg.publish_policy != "allow_hold_valid") {
+    errors.push_back("referee.publish_policy must be fresh_measured_only or allow_hold_valid");
+  }
+
+  if (cfg.runtime_profile == "demo") {
+    if (cfg.referee_transport != "disabled") {
+      errors.push_back("demo profile requires referee.transport='disabled'");
+    }
+    if (cfg.test_img.empty() || !fs::is_regular_file(cfg.test_img)) {
+      errors.push_back("demo profile requires an existing paths.test_img");
+    }
+  }
+
+  if (cfg.runtime_profile == "competition") {
+    if (cfg.camera_mode != "hik") {
+      errors.push_back("competition profile requires global.camera_mode='hik'");
+    }
+    if (!has_hik_mvs) {
+      errors.push_back("competition profile requires Hikvision MVS SDK support");
+    }
+    if (cfg.camera_serial.empty()) {
+      errors.push_back("competition profile requires non-empty camera_params.device_serial");
+    }
+    if (cfg.allow_serial_fallback) {
+      errors.push_back("competition profile forbids runtime.allow_serial_fallback=true");
+    }
+    if (cfg.map_season != "2027") {
+      errors.push_back("competition profile requires global.map_season='2027'");
+    }
+    if (!cfg.calibration_season.empty() && cfg.calibration_season != "2027") {
+      errors.push_back("competition profile rejects non-2027 calibration_season");
+    }
+    const std::string& calib = (cfg.side == 'R') ? cfg.calib_red : cfg.calib_blue;
+    if (calib.empty() || !fs::is_regular_file(calib)) {
+      errors.push_back("competition profile calibration file missing: " + calib);
+    }
+    if (cfg.referee_transport != "radio_ros") {
+      errors.push_back("competition profile requires referee.transport='radio_ros'");
+    }
+    if (!has_ros2) {
+      errors.push_back("competition profile requires binary built with RADAR_ENABLE_ROS2=ON");
+    }
+  }
+  return errors;
 }
 
 }  // namespace radar

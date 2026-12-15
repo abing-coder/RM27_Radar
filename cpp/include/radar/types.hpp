@@ -2,12 +2,62 @@
 
 #include <opencv2/core.hpp>
 
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace radar {
+
+struct FrameMetadata {
+  std::string source;
+  uint64_t seq = 0;
+  int64_t capture_time_ns = 0;
+  std::string clock_domain;
+  int64_t recv_mono_ns = 0;
+  std::string time_fallback_source;
+};
+
+struct ArmorLabelMapResult {
+  std::string raw_label;
+  std::string role_name;
+  bool accepted = false;
+  std::string reason;
+};
+
+inline bool is_valid_2027_robot_name(const std::string& name) {
+  if (name.size() != 2) return false;
+  char side = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+  char role = name[1];
+  return (side == 'R' || side == 'B') &&
+         (role == '1' || role == '3' || role == '4' || role == '7');
+}
+
+inline ArmorLabelMapResult map_armor_class_name(const std::string& label) {
+  std::string clean;
+  for (unsigned char ch : label) {
+    if (!std::isspace(ch)) clean.push_back(static_cast<char>(std::toupper(ch)));
+  }
+  if (clean.size() == 2 && (clean[0] == 'R' || clean[0] == 'B')) {
+    char role = clean[1];
+    if (role == '1' || role == '3' || role == '4' || role == '7') {
+      return ArmorLabelMapResult{clean, clean, true, "ok"};
+    }
+    if (role == '2') {
+      return ArmorLabelMapResult{clean, "", false, "reserved_role_2"};
+    }
+    if (role == '5') {
+      return ArmorLabelMapResult{clean, "", false, "deprecated_role_5"};
+    }
+    if (role == '6') {
+      return ArmorLabelMapResult{clean, "", false, "reserved_role_6"};
+    }
+  }
+  return ArmorLabelMapResult{clean, "", false, "unknown_label"};
+}
 
 struct Box {
   float x1 = 0.0f;
@@ -100,6 +150,8 @@ struct TargetOutput {
   std::optional<Point2d> position_cm;
   std::optional<Point2d> display_xy;
   double confidence = 0.0;
+  std::optional<double> observed_at;
+  double captured_at = 0.0;
   std::optional<int> track_id;
   std::optional<Box> car_box;
   std::optional<Box> armor_box;

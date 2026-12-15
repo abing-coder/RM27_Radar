@@ -56,6 +56,7 @@ from calibration_presets import (
     list_presets,
     save_preset,
 )
+from launch_policy import resolve_vision_launch_command
 
 import yaml
 with open("config.yaml", "r", encoding="utf-8") as f:  # 指定 UTF-8 编码
@@ -872,6 +873,7 @@ class MyUI(QWidget):
         # 按钮4点击事件
         print(self.image_points)
         print(self.map_points)
+        self.T = []
         matrices = []
         for i in range(0, 2):
             if self.image_counts[i] != self.points_per_layer or self.map_counts[i] != self.points_per_layer:
@@ -918,9 +920,16 @@ class MyUI(QWidget):
         print('保存标定点', points_save_path)
         time.sleep(1)
         if bool(config.get('calibration', {}).get('run_after_save', False)):
-            print('标定完成，自动启动 main.py')
+            try:
+                spec = resolve_vision_launch_command(PROJECT_ROOT, config, python_exe=sys.executable)
+            except Exception as exc:
+                print(f'标定完成，但未能启动视觉主程序: {exc}')
+                sys.exit(1)
+            for k, v in spec.env.items():
+                os.environ[str(k)] = str(v)
+            print(f'标定完成，自动启动: {spec.executable} {" ".join(spec.args)}')
             sys.stdout.flush()
-            os.execv(sys.executable, [sys.executable, '-u', str(PROJECT_ROOT / 'python' / 'main.py')])
+            os.execv(spec.executable, [spec.executable, *spec.args])
         sys.exit()
 
     def convert_cvimage_to_pixmap(self, cvimage):

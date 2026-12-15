@@ -107,3 +107,40 @@ if(RADAR_RPATHS)
     INSTALL_RPATH "${RADAR_RPATHS}"
   )
 endif()
+
+enable_testing()
+add_executable(test_main_contract_cpp
+  tests/test_main_contract_cpp.cpp
+  src/config.cpp
+  src/telemetry.cpp
+)
+target_include_directories(test_main_contract_cpp PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${OpenCV_INCLUDE_DIRS}
+)
+target_link_libraries(test_main_contract_cpp PRIVATE
+  ${OpenCV_LIBS}
+  yaml-cpp
+  pthread
+)
+if(TARGET nlohmann_json::nlohmann_json)
+  target_link_libraries(test_main_contract_cpp PRIVATE nlohmann_json::nlohmann_json)
+endif()
+if(RADAR_ENABLE_ROS2)
+  target_link_libraries(test_main_contract_cpp PRIVATE rclcpp::rclcpp ${std_msgs_TARGETS})
+  target_compile_definitions(test_main_contract_cpp PRIVATE RADAR_HAS_ROS2=1)
+endif()
+target_compile_options(test_main_contract_cpp PRIVATE
+  -Wall -Wextra -Wno-unused-parameter
+  $<$<CONFIG:Release>:-O3>
+)
+foreach(_t
+  telemetry_v1_2027_reserved_roles_zeroed
+  telemetry_fresh_measured_only_and_observed_at_preserved
+  armor_class_name_mapping_2027
+  startup_validation_competition_vs_demo
+  latest_frame_hub_seq_single_frame_disconnect_dup
+  bounded_frame_queue_drops_and_eof
+)
+  add_test(NAME ${_t} COMMAND test_main_contract_cpp ${_t})
+endforeach()

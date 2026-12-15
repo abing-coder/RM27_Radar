@@ -189,6 +189,11 @@ std::vector<VehicleTrack*> VehicleTracker::update(const std::vector<CarDetection
   return result;
 }
 
+void VehicleTracker::reset() {
+  tracks_.clear();
+  next_track_id_ = 1;
+}
+
 std::map<std::string, double> IdentityTrackState::probabilities() const {
   double total = 0.0;
   for (const auto& [k, v] : scores) total += std::max(v, 0.0);
@@ -332,6 +337,13 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
     }
   }
   return result;
+}
+
+void IdentityManager::reset() {
+  track_states_.clear();
+  for (auto& [name, slot] : slots_) {
+    slot.clear();
+  }
 }
 
 }  // namespace radar

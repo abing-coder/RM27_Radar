@@ -1,3 +1,8 @@
+runtime:
+  profile: 'offline'  # competition / demo / offline
+  allow_serial_fallback: false
+  warmup_frames: 0
+
 global:
   state: 'B'  # 己方颜色 R/B，由手动标定窗口的“对方阵营”选项自动更新
   map_season: '2027'  # 地图赛季切换: '2027' / '2026' / 'ultra2025'（留空或填 'custom' 则使用下方 paths.map_images）
@@ -121,7 +126,7 @@ armor_confirmation:
   required_count: 3  # 同一车框连续识别到同一完整类别多少帧后才放行
   max_center_distance: 120  # 跨帧匹配同一车框的中心点最大距离，单位像素
   max_missed_frames: 3  # 车框短暂丢失后保留确认状态的帧数
-  allowed_numbers: [1, 2, 3, 4, 7]
+  allowed_numbers: [1, 3, 4, 7]
 
 armor_duplicate:
   enabled: true
@@ -148,7 +153,8 @@ serial: # 串口
 
 referee:
   # 比赛默认通过同机 ROS2 与无线电通信端通信；仅显式选择 legacy_serial 才打开本项目串口。
-  transport: 'radio_ros'  # radio_ros / legacy_serial
+  transport: 'radio_ros'  # radio_ros / legacy_serial / disabled
+  publish_policy: 'fresh_measured_only'  # fresh_measured_only / allow_hold_valid
   telemetry_rate_hz: 20.0  # ROS2 内部同步；裁判 0x0305 仍由无线电侧独立限为 4.8 Hz
 
 filter:
@@ -177,7 +183,7 @@ paths:
   test_img: 'assets/test_images/test_image.jpg' # 测试图片
   calibration:
     red: 'assets/calibration/arrays_test_red.npy' # 加载标定好的仿射变换矩阵
-    blue: 'raw/ultra2025_radar_data/calibration/blue.npy'
+    blue: 'assets/calibration/arrays_test_blue.npy'
   map_presets:
     '2027':
       red: 'assets/maps/2027/red.jpg'
@@ -211,16 +217,14 @@ camera_params:
   device_serial: 'DA7873943'
 
 blind_zone:
-  enabled: true  # 盲区预测开关
-  roles: [1, 2, 7]  # 仅这些对方角色允许进入盲区预报
+  enabled: false  # 盲区预测默认关闭（未以 2027 实拍盲区验证前不启用猜点外推）
+  roles: [1, 7]  # 仅允许符合 2027 协议的有效角色进入盲区候选对照
   base_time: 3.0  # 基础预测时间
   offset_time: 1.7  # 时间偏移量(根据上一帧的信道占用数动态调整单点预测时间)
   points:
     R1: [[1091, 1087], [1014, 375]]  # (两个吊射点) [2645, 700](对面家，防英雄偷家)
-    R2: [[890, 748], [235, 105]]  # (银矿，兑矿区) [1336, 813](金矿)
     R7: [[670, 758], [401, 815]]
     B1: [[1706, 402], [1792, 1131]] # [85, 750]
-    B2: [[1906, 748], [2559, 1398]] # [1460, 688]
     B7: [[2126, 755], [2400, 671]]
 
 double_vulnerability:

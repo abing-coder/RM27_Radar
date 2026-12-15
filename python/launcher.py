@@ -60,6 +60,7 @@ from calibration_presets import (
     list_presets,
 )
 from config_editor import load_config, update_config_values
+from launch_policy import build_readiness_status, resolve_vision_launch_command
 from recording_storage import suggest_recording_storage
 from runtime_status import clear_runtime_status, read_runtime_status
 
@@ -855,13 +856,35 @@ class MatchLauncher(QMainWindow):
             return
 
         clear_runtime_status()
-        script_name = str(PROJECT_ROOT / "python" / ("calibration.py" if kind == "calibration" else "main.py"))
+        if kind == "calibration":
+            executable = sys.executable
+            args = ["-u", str(PROJECT_ROOT / "python" / "calibration.py")]
+            extra_env = {}
+            launch_label = "标定程序"
+        else:
+            try:
+                cfg_data = load_config(PROJECT_ROOT / "config.yaml")
+                spec = resolve_vision_launch_command(
+                    PROJECT_ROOT,
+                    cfg_data,
+                    python_exe=sys.executable,
+                )
+            except Exception as exc:
+                QMessageBox.critical(self, "无法启动视觉主程序", str(exc))
+                return
+            executable = spec.executable
+            args = spec.args
+            extra_env = spec.env
+            launch_label = "C++ 比赛主程序" if spec.is_official_publisher else "Python 参考主程序"
+
         self.process = QProcess(self)
         self.process_kind = kind
         self.process.setWorkingDirectory(str(PROJECT_ROOT))
         self.process.setProcessChannelMode(QProcess.MergedChannels)
         environment = QProcessEnvironment.systemEnvironment()
         environment.insert("PYTHONUNBUFFERED", "1")
+        for env_key, env_val in extra_env.items():
+            environment.insert(str(env_key), str(env_val))
         if kind == "calibration":
             preset_name = str(self.calibration_preset.currentData() or "").strip()
             if preset_name:
@@ -871,10 +894,9 @@ class MatchLauncher(QMainWindow):
         self.process.started.connect(self._process_started)
         self.process.finished.connect(self._process_finished)
         self.process.errorOccurred.connect(self._process_error)
-        self.process.start(sys.executable, ["-u", script_name])
+        self.process.start(executable, args)
         self._set_action_state(True)
-        action = "标定" if kind == "calibration" else "比赛主程序"
-        self._append_log(f"正在启动{action}...")
+        self._append_log(f"正在启动{launch_label}: {executable} {' '.join(args)}")
         self._poll_status()
 
     def _process_started(self):
@@ -995,19 +1017,21 @@ class MatchLauncher(QMainWindow):
             if communication_error:
                 self.referee_status.set_status(f"裁判错误 · {communication_error}", "bad")
                 return
-            if status.get("radio_ros_connected"):
+            readiness = build_readiness_status(running, communication)
+            if status.get("radio_ros_connected") or readiness["bridge_online"]:
                 last_packet = status.get("last_referee_packet_at")
-                if last_packet and time.time() - float(last_packet) <= REFEREE_FRESH_SECONDS:
-                    self.referee_status.set_status("无线电 ROS2 · 裁判在线", "good")
+                tx_note = " · TX已写出" if readiness["tx_written"] else ""
+                if (last_packet and time.time() - float(last_packet) <= REFEREE_FRESH_SECONDS) or readiness["referee_confirmed"]:
+                    self.referee_status.set_status(f"无线电 ROS2 · 裁判已确认{tx_note}", "good")
                 else:
                     started_at = status.get("started_at")
                     waiting_age = time.time() - float(started_at) if started_at else 0.0
                     if waiting_age >= REFEREE_FRESH_SECONDS:
                         self.referee_status.set_status("裁判错误 · 2 秒未收到有效帧", "bad")
                     else:
-                        self.referee_status.set_status("无线电 ROS2 · 等待裁判数据", "warning")
+                        self.referee_status.set_status("无线电 ROS2 · 桥端在线 / 待裁判确认", "warning")
             else:
-                self.referee_status.set_status("无线电未运行 · 推理降级", "bad")
+                self.referee_status.set_status("无线电桥接未在线 · 仅视觉运行", "bad")
             return
 
         port = self._selected_serial_port()
