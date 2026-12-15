@@ -22,6 +22,8 @@ struct VehicleTrack {
   double last_update_time = 0.0;
   double confidence = 0.0;
   bool observed = true;
+  double last_assoc_cost = -1.0;
+  bool has_last_assoc_cost = false;
   std::optional<Point2d> world_measurement;
   std::optional<Point2d> display_measurement;
   std::optional<Box> last_armor_box;
@@ -54,7 +56,10 @@ class VehicleTracker {
                  std::vector<std::pair<int, int>>& out_matches,
                  std::vector<int>& out_unmatched_tracks,
                  std::vector<int>& out_unmatched_dets) const;
-  void apply_match(VehicleTrack& track, const CarDetection& det, double timestamp);
+  void apply_match(VehicleTrack& track,
+                   const CarDetection& det,
+                   double timestamp,
+                   double assoc_cost = -1.0);
   void create_track(const CarDetection& det, double timestamp);
 
   double high_confidence_;
@@ -71,8 +76,25 @@ struct IdentityTrackState {
   std::string candidate_label;
   int candidate_count = 0;
   double confidence = 0.0;
+  int last_evidence_frame = -1;
 
   std::map<std::string, double> probabilities() const;
+  double total_evidence() const;
+};
+
+struct IdentityAssignDebug {
+  int track_id = -1;
+  std::map<std::string, double> raw_scores;
+  double total_evidence = 0.0;
+  int last_evidence_frame = -1;
+  std::string proposed_label;
+  std::string confirmed_before;
+  std::string confirmed_after;
+  std::string candidate_label;
+  int candidate_count = 0;
+  double best_prob = 0.0;
+  double margin = 0.0;
+  std::string reject_reason;
 };
 
 struct IdentitySlot {
@@ -109,13 +131,15 @@ class IdentityManager {
 
   void reset();
   void begin_frame(const std::vector<int>& track_ids);
-  void add_evidence(const ArmorEvidence& evidence);
+  void add_evidence(const ArmorEvidence& evidence, int frame_idx = -1);
   bool has_confirmed_identity(int track_id) const {
     auto it = track_states_.find(track_id);
     return it != track_states_.end() && !it->second.confirmed_label.empty();
   }
-  std::map<std::string, VehicleTrack*> assign(const std::vector<VehicleTrack*>& tracks,
-                                              const std::map<int, Point2d>& world_positions);
+  std::map<std::string, VehicleTrack*> assign(
+      const std::vector<VehicleTrack*>& tracks,
+      const std::map<int, Point2d>& world_positions,
+      std::map<int, IdentityAssignDebug>* out_debug = nullptr);
 
   std::map<std::string, IdentitySlot>& slots() { return slots_; }
   const std::vector<std::string>& class_names() const { return class_names_; }

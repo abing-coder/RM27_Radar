@@ -187,3 +187,45 @@ add_test(NAME projector_principal_point_convention COMMAND test_projector_geomet
 add_test(NAME projector_ideal_flat_and_elevated_control COMMAND test_projector_geometry_cpp projector_ideal_flat_and_elevated_control)
 add_test(NAME projector_edge_mask_invalid_oob_slope_invisible COMMAND test_projector_geometry_cpp projector_edge_mask_invalid_oob_slope_invisible)
 add_test(NAME projector_r3_diagnostic_point COMMAND test_projector_geometry_cpp projector_r3_diagnostic_point)
+
+add_executable(test_e1a_diagnostics_cpp
+  tests/test_e1a_diagnostics_cpp.cpp
+  src/config.cpp
+  src/npy_loader.cpp
+  src/openvino_detector.cpp
+  src/vehicle_color.cpp
+  src/kalman.cpp
+  src/tracker.cpp
+  src/projector.cpp
+  src/pipeline.cpp
+  src/telemetry.cpp
+)
+target_include_directories(test_e1a_diagnostics_cpp PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${OpenCV_INCLUDE_DIRS}
+)
+target_link_libraries(test_e1a_diagnostics_cpp PRIVATE
+  openvino::runtime
+  ${OpenCV_LIBS}
+  Eigen3::Eigen
+  yaml-cpp
+  pthread
+)
+if(TARGET nlohmann_json::nlohmann_json)
+  target_link_libraries(test_e1a_diagnostics_cpp PRIVATE nlohmann_json::nlohmann_json)
+endif()
+target_compile_definitions(test_e1a_diagnostics_cpp PRIVATE
+  RADAR_REPO_ROOT="${_RADAR_REPO_ROOT}"
+)
+target_compile_options(test_e1a_diagnostics_cpp PRIVATE
+  -Wall -Wextra -Wno-unused-parameter
+)
+if(RADAR_RPATHS)
+  set_target_properties(test_e1a_diagnostics_cpp PROPERTIES
+    BUILD_RPATH "${RADAR_RPATHS}"
+    INSTALL_RPATH "${RADAR_RPATHS}"
+  )
+endif()
+add_test(NAME e1a_projector_detail_and_y_ratio COMMAND test_e1a_diagnostics_cpp e1a_projector_detail_and_y_ratio)
+add_test(NAME e1a_openvino_meta_topk_and_roi_backfill COMMAND test_e1a_diagnostics_cpp e1a_openvino_meta_topk_and_roi_backfill)
+add_test(NAME e1a_out_of_roster_r5_and_trace_diag COMMAND test_e1a_diagnostics_cpp e1a_out_of_roster_r5_and_trace_diag)

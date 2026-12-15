@@ -44,6 +44,8 @@ class OpenVinoCarDetector {
 
   const std::vector<std::string>& class_names() const { return class_names_; }
   const std::string& resolved_device() const { return resolved_device_; }
+  const std::string& loaded_yaml_path() const { return loaded_yaml_path_; }
+  const std::vector<size_t>& output_shape() const { return output_shape_; }
 
  private:
   ov::Core& core_;
@@ -53,6 +55,8 @@ class OpenVinoCarDetector {
   int input_w_ = 640;
   int input_h_ = 640;
   std::string resolved_device_;
+  std::string loaded_yaml_path_;
+  std::vector<size_t> output_shape_;
   std::vector<std::string> class_names_;
 };
 
@@ -76,6 +80,9 @@ class OpenVinoArmorAsyncDetector {
 
   const std::vector<std::string>& class_names() const { return class_names_; }
   const std::string& resolved_device() const { return resolved_device_; }
+  const std::string& loaded_yaml_path() const { return loaded_yaml_path_; }
+  const std::vector<size_t>& output_shape() const { return output_shape_; }
+  size_t pool_size() const { return requests_.size(); }
 
  private:
   ov::Core& core_;
@@ -84,6 +91,8 @@ class OpenVinoArmorAsyncDetector {
   std::vector<ov::Tensor> input_tensors_;
   int roi_size_ = 320;
   std::string resolved_device_;
+  std::string loaded_yaml_path_;
+  std::vector<size_t> output_shape_;
   std::vector<std::string> class_names_;
 };
 

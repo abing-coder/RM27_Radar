@@ -147,6 +147,7 @@ int main(int argc, char** argv) {
   std::string sim_eval_topic;
   std::string sim_run_id;
   std::string sim_diag_dir;
+  bool sim_diag_save_crops = false;
 
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
@@ -164,10 +165,13 @@ int main(int argc, char** argv) {
       sim_run_id = argv[++i];
     } else if (arg == "--sim-diag-dir" && i + 1 < argc) {
       sim_diag_dir = argv[++i];
+    } else if (arg == "--sim-diag-save-crops") {
+      sim_diag_save_crops = true;
     } else if (arg == "--help" || arg == "-h") {
       std::cout << "Usage: " << argv[0]
                 << " [--config config.yaml] [--headless] [--frames N] [--save-dir DIR]"
-                << " [--sim-eval-topic TOPIC] [--sim-run-id ID] [--sim-diag-dir DIR]\n";
+                << " [--sim-eval-topic TOPIC] [--sim-run-id ID] [--sim-diag-dir DIR]"
+                << " [--sim-diag-save-crops]\n";
       return 0;
     }
   }
@@ -246,7 +250,8 @@ int main(int argc, char** argv) {
       }
 
       ++frame_idx;
-      last_res = pipeline.process(frame, ts, render_visuals);
+      const bool collect_diag = !sim_diag_dir.empty();
+      last_res = pipeline.process(frame, ts, render_visuals, collect_diag);
       double proc_done_mono = std::chrono::duration<double>(
           std::chrono::steady_clock::now().time_since_epoch()).count();
       double fps = (last_res.diagnostics.total_ms > 0.0)
@@ -265,19 +270,31 @@ int main(int argc, char** argv) {
             std::chrono::system_clock::now().time_since_epoch()).count();
         telemetry.publish_sim_eval(last_res, eval_info);
       }
-      if (!sim_diag_dir.empty() && diag_jsonl.is_open()) {
+      if (collect_diag && diag_jsonl.is_open()) {
         char fname_buf[64];
         std::snprintf(fname_buf, sizeof(fname_buf), "frame_%06llu.jpg",
                       static_cast<unsigned long long>(meta.proc_seq));
         fs::path img_path = fs::path(sim_diag_dir) / fname_buf;
         cv::imwrite(img_path.string(), frame);
-        nlohmann::json diag_targets = nlohmann::json::object();
-        for (const auto& [tname, tout] : last_res.targets) {
-          if (tout.state == radar::TargetState::MISSING) continue;
+
+        const auto& armor_names = pipeline.armor_detector().class_names();
+        const bool write_crops = (sim_diag_save_crops || frame_idx <= 5);
+        fs::path crops_dir = fs::path(sim_diag_dir) / "crops";
+        if (write_crops) {
+          fs::create_directories(crops_dir);
+        }
+
+        std::map<int, const radar::TrackTrace*> trace_by_tid;
+        for (const auto& ttr : last_res.trace.tracks) {
+          trace_by_tid[ttr.track_id] = &ttr;
+        }
+
+        auto target_to_json = [&](const std::string& tname, const radar::TargetOutput& tout) {
           nlohmann::json tj = {
               {"state", radar::target_state_str(tout.state)},
               {"confidence", tout.confidence},
               {"track_id", tout.track_id.has_value() ? nlohmann::json(*tout.track_id) : nlohmann::json(nullptr)},
+              {"in_roster", radar::is_official_roster_role(tname)},
               {"referee_xy", tout.position_cm.has_value()
                                  ? nlohmann::json::array({tout.position_cm->x, tout.position_cm->y})
                                  : nlohmann::json(nullptr)},
@@ -285,29 +302,186 @@ int main(int argc, char** argv) {
                                  ? nlohmann::json::array({tout.display_xy->x, tout.display_xy->y})
                                  : nlohmann::json(nullptr)},
           };
+          const radar::TrackTrace* ttr = tout.track_id.has_value()
+                                             ? (trace_by_tid.count(*tout.track_id) ? trace_by_tid[*tout.track_id] : nullptr)
+                                             : nullptr;
+          if (ttr && ttr->has_projection) {
+            tj["proj_input_px"] = {ttr->proj_input_px.x, ttr->proj_input_px.y};
+            tj["proj_layer"] = ttr->proj_layer;
+            tj["proj_clamped"] = ttr->proj_clamped;
+            tj["raw_proj_map_xy"] = {ttr->raw_proj_map_xy.x, ttr->raw_proj_map_xy.y};
+            tj["raw_clipped_map_xy"] = {ttr->raw_clipped_map_xy.x, ttr->raw_clipped_map_xy.y};
+            tj["raw_proj_referee_xy"] = {ttr->raw_proj_referee_xy.x, ttr->raw_proj_referee_xy.y};
+            tj["raw_clipped_referee_xy"] = {ttr->raw_clipped_referee_xy.x, ttr->raw_clipped_referee_xy.y};
+            tj["box_bottom_foot_px"] = {ttr->box_bottom_px.x, ttr->box_bottom_px.y};
+            tj["box_bottom_proj_referee_xy"] = {ttr->box_bottom_proj_referee_xy.x, ttr->box_bottom_proj_referee_xy.y};
+          } else if (tout.car_box.has_value()) {
+            const auto& cb = *tout.car_box;
+            const double px = 0.5 * (cb.x1 + cb.x2);
+            const double py = cb.y1 + (cb.y2 - cb.y1) * cfg.car_y_ratio;
+            auto det = pipeline.projector().project_image_point_detailed(px, py, frame.cols, frame.rows);
+            auto bot = pipeline.projector().project_image_point_detailed(
+                static_cast<double>(cb.cx()), static_cast<double>(cb.y2), frame.cols, frame.rows);
+            tj["proj_input_px"] = {det.input_px.x, det.input_px.y};
+            tj["proj_layer"] = det.layer;
+            tj["proj_clamped"] = det.clamped;
+            tj["raw_proj_map_xy"] = {det.raw_map_xy.x, det.raw_map_xy.y};
+            tj["raw_clipped_map_xy"] = {det.clipped_map_xy.x, det.clipped_map_xy.y};
+            tj["raw_proj_referee_xy"] = {det.raw_referee_xy.x, det.raw_referee_xy.y};
+            tj["raw_clipped_referee_xy"] = {det.referee_xy.x, det.referee_xy.y};
+            tj["box_bottom_foot_px"] = {bot.input_px.x, bot.input_px.y};
+            tj["box_bottom_proj_referee_xy"] = {bot.referee_xy.x, bot.referee_xy.y};
+          }
           if (tout.car_box.has_value()) {
             const auto& cb = *tout.car_box;
-            const double fx = static_cast<double>(cb.cx());
-            const double fy = static_cast<double>(cb.y2);
-            radar::Point2d mpt = pipeline.projector().project_image_point(fx, fy, frame.cols, frame.rows);
-            auto [dpt, rpt] = pipeline.projector().convert_map_point(mpt);
             tj["car_box"] = {cb.x1, cb.y1, cb.x2, cb.y2};
-            tj["car_foot_px"] = {fx, fy};
-            tj["raw_proj_map_xy"] = {mpt.x, mpt.y};
-            tj["raw_proj_referee_xy"] = {rpt.x, rpt.y};
           }
           if (tout.armor_box.has_value()) {
             const auto& ab = *tout.armor_box;
             tj["armor_box"] = {ab.x1, ab.y1, ab.x2, ab.y2};
           }
+          return tj;
+        };
+
+        nlohmann::json diag_targets = nlohmann::json::object();
+        nlohmann::json out_of_roster = nlohmann::json::object();
+        for (const auto& [tname, tout] : last_res.targets) {
+          if (tout.state == radar::TargetState::MISSING) continue;
+          nlohmann::json tj = target_to_json(tname, tout);
+          if (!radar::is_official_roster_role(tname)) {
+            out_of_roster[tname] = tj;
+          }
           diag_targets[tname] = std::move(tj);
         }
+
+        nlohmann::json raw_cars = nlohmann::json::array();
+        for (const auto& cd : last_res.trace.raw_car_detections) {
+          raw_cars.push_back({
+              {"box", {cd.box.x1, cd.box.y1, cd.box.x2, cd.box.y2}},
+              {"confidence", cd.confidence},
+          });
+        }
+
+        nlohmann::json diag_tracks = nlohmann::json::array();
+        for (const auto& ttr : last_res.trace.tracks) {
+          std::string crop_file;
+          if (write_crops && ttr.armor_queried) {
+            int cx1 = std::clamp(static_cast<int>(std::floor(ttr.roi_crop_box.x1)), 0, frame.cols);
+            int cy1 = std::clamp(static_cast<int>(std::floor(ttr.roi_crop_box.y1)), 0, frame.rows);
+            int cx2 = std::clamp(static_cast<int>(std::ceil(ttr.roi_crop_box.x2)), 0, frame.cols);
+            int cy2 = std::clamp(static_cast<int>(std::ceil(ttr.roi_crop_box.y2)), 0, frame.rows);
+            if (cx2 > cx1 && cy2 > cy1) {
+              char cbuf[80];
+              std::snprintf(cbuf, sizeof(cbuf), "crops/f%06llu_t%d.png",
+                            static_cast<unsigned long long>(meta.proc_seq), ttr.track_id);
+              cv::imwrite((fs::path(sim_diag_dir) / cbuf).string(), frame(cv::Rect(cx1, cy1, cx2 - cx1, cy2 - cy1)));
+              crop_file = cbuf;
+            }
+          }
+
+          nlohmann::json armors_j = nlohmann::json::array();
+          for (size_t ai = 0; ai < ttr.armors.size(); ++ai) {
+            const auto& at = ttr.armors[ai];
+            std::string acrop_file;
+            if (write_crops) {
+              int ax1 = std::clamp(static_cast<int>(std::floor(at.box.x1)), 0, frame.cols);
+              int ay1 = std::clamp(static_cast<int>(std::floor(at.box.y1)), 0, frame.rows);
+              int ax2 = std::clamp(static_cast<int>(std::ceil(at.box.x2)), 0, frame.cols);
+              int ay2 = std::clamp(static_cast<int>(std::ceil(at.box.y2)), 0, frame.rows);
+              if (ax2 > ax1 && ay2 > ay1) {
+                char abuf[96];
+                std::snprintf(abuf, sizeof(abuf), "crops/f%06llu_t%d_a%zu.png",
+                              static_cast<unsigned long long>(meta.proc_seq), ttr.track_id, ai);
+                cv::imwrite((fs::path(sim_diag_dir) / abuf).string(), frame(cv::Rect(ax1, ay1, ax2 - ax1, ay2 - ay1)));
+                acrop_file = abuf;
+              }
+            }
+            nlohmann::json topk_j = nlohmann::json::array();
+            for (const auto& [cid, cscore] : at.top_k_classes) {
+              std::string cname = (cid >= 0 && cid < static_cast<int>(armor_names.size()))
+                                      ? armor_names[cid]
+                                      : ("class" + std::to_string(cid));
+              topk_j.push_back({{"class_id", cid}, {"class_name", cname}, {"score", cscore}});
+            }
+            armors_j.push_back({
+                {"roi_request_idx", at.roi_request_idx},
+                {"class_id", at.class_id},
+                {"raw_class_name", at.raw_class_name},
+                {"confidence", at.confidence},
+                {"top_k", std::move(topk_j)},
+                {"box", {at.box.x1, at.box.y1, at.box.x2, at.box.y2}},
+                {"armor_crop_file", acrop_file},
+                {"light_color", at.light_color ? std::string(1, at.light_color) : ""},
+                {"light_confidence", at.light_confidence},
+                {"light_kind", at.light_kind},
+                {"light_bars", at.light_bars},
+                {"used_color_hold", at.used_color_hold},
+                {"color_committed", at.color_committed},
+                {"resolved_label", at.resolved_label},
+                {"in_roster", at.in_roster},
+            });
+          }
+
+          diag_tracks.push_back({
+              {"track_id", ttr.track_id},
+              {"state", radar::track_state_str(ttr.state)},
+              {"hits", ttr.hits},
+              {"misses", ttr.misses},
+              {"observed", ttr.observed},
+              {"assoc_cost", ttr.has_assoc_cost ? nlohmann::json(ttr.assoc_cost) : nlohmann::json(nullptr)},
+              {"car_box", {ttr.car_box.x1, ttr.car_box.y1, ttr.car_box.x2, ttr.car_box.y2}},
+              {"armor_queried", ttr.armor_queried},
+              {"armor_skip_reason", ttr.armor_skip_reason},
+              {"roi_request_idx", ttr.roi_request_idx},
+              {"roi_crop_box", {ttr.roi_crop_box.x1, ttr.roi_crop_box.y1, ttr.roi_crop_box.x2, ttr.roi_crop_box.y2}},
+              {"roi_scale", ttr.roi_scale},
+              {"roi_pad", {ttr.roi_pad_x, ttr.roi_pad_y}},
+              {"roi_crop_file", crop_file},
+              {"armors", std::move(armors_j)},
+              {"raw_scores", ttr.raw_scores},
+              {"total_evidence", ttr.total_evidence},
+              {"last_evidence_frame", ttr.last_evidence_frame},
+              {"proposed_label", ttr.proposed_label},
+              {"confirmed_before", ttr.confirmed_before},
+              {"confirmed_after", ttr.confirmed_after},
+              {"candidate_label", ttr.candidate_label},
+              {"candidate_count", ttr.candidate_count},
+              {"identity_reject_reason", ttr.identity_reject_reason},
+              {"has_projection", ttr.has_projection},
+              {"proj_input_px", {ttr.proj_input_px.x, ttr.proj_input_px.y}},
+              {"proj_layer", ttr.proj_layer},
+              {"proj_clamped", ttr.proj_clamped},
+              {"raw_proj_referee_xy", {ttr.raw_proj_referee_xy.x, ttr.raw_proj_referee_xy.y}},
+              {"raw_clipped_referee_xy", {ttr.raw_clipped_referee_xy.x, ttr.raw_clipped_referee_xy.y}},
+              {"box_bottom_foot_px", {ttr.box_bottom_px.x, ttr.box_bottom_px.y}},
+              {"box_bottom_proj_referee_xy", {ttr.box_bottom_proj_referee_xy.x, ttr.box_bottom_proj_referee_xy.y}},
+              {"final_target", ttr.final_target},
+              {"final_state", radar::target_state_str(ttr.final_state)},
+              {"final_confidence", ttr.final_confidence},
+              {"filtered_referee_xy", ttr.filtered_referee_xy.has_value()
+                                          ? nlohmann::json::array({ttr.filtered_referee_xy->x, ttr.filtered_referee_xy->y})
+                                          : nlohmann::json(nullptr)},
+          });
+        }
+
         nlohmann::json row = {
             {"proc_seq", meta.proc_seq},
             {"rx_seq", meta.rx_seq},
             {"sim_epoch", sim_epoch},
             {"image_stamp_ns", meta.image_stamp_ns},
+            {"run_id", cfg.sim_run_id},
+            {"side", (cfg.side == 'R') ? "red" : "blue"},
             {"image_file", fname_buf},
+            {"point_source", cfg.point_source},
+            {"car_x_ratio", cfg.car_x_ratio},
+            {"car_y_ratio", cfg.car_y_ratio},
+            {"armor_class_names", armor_names},
+            {"roi_pool_capacity", last_res.trace.roi_pool_capacity},
+            {"roi_queries_requested", last_res.trace.roi_queries_requested},
+            {"roi_queries_executed", last_res.trace.roi_queries_executed},
+            {"raw_car_detections", std::move(raw_cars)},
+            {"tracks", std::move(diag_tracks)},
+            {"out_of_roster_targets", std::move(out_of_roster)},
             {"targets", std::move(diag_targets)},
         };
         diag_jsonl << row.dump() << "\n";

@@ -36,7 +36,14 @@ struct ArmorDetection {
   std::string class_name;
   Box box;
   float confidence = 0.0f;
+  std::vector<std::pair<int, float>> top_k_classes;
 };
+
+inline bool is_official_roster_role(const std::string& label) {
+  if (label.size() != 2) return false;
+  if (label[0] != 'R' && label[0] != 'B') return false;
+  return label[1] == '1' || label[1] == '3' || label[1] == '4' || label[1] == '7';
+}
 
 struct LightColorEvidence {
   char color = '\0';  // 'R', 'B', or '\0'
@@ -120,11 +127,85 @@ struct FrameDiagnostics {
   double total_ms = 0.0;
 };
 
+struct ArmorTrace {
+  int roi_request_idx = -1;
+  int class_id = -1;
+  std::string raw_class_name;
+  float confidence = 0.0f;
+  std::vector<std::pair<int, float>> top_k_classes;
+  Box box;
+  char light_color = '\0';
+  double light_confidence = 0.0;
+  std::string light_kind;
+  int light_bars = 0;
+  bool used_color_hold = false;
+  bool color_committed = false;
+  std::string resolved_label;
+  bool in_roster = false;
+};
+
+struct TrackTrace {
+  int track_id = -1;
+  TrackState state = TrackState::TENTATIVE;
+  int hits = 0;
+  int misses = 0;
+  bool observed = false;
+  double assoc_cost = -1.0;
+  bool has_assoc_cost = false;
+  Box car_box;
+
+  bool armor_queried = false;
+  std::string armor_skip_reason;
+  int roi_request_idx = -1;
+  Box roi_crop_box;
+  float roi_scale = 1.0f;
+  float roi_pad_x = 0.0f;
+  float roi_pad_y = 0.0f;
+  std::vector<ArmorTrace> armors;
+
+  std::map<std::string, double> raw_scores;
+  double total_evidence = 0.0;
+  int last_evidence_frame = -1;
+  std::string proposed_label;
+  std::string confirmed_before;
+  std::string confirmed_after;
+  std::string candidate_label;
+  int candidate_count = 0;
+  std::string identity_reject_reason;
+
+  bool has_projection = false;
+  Point2d proj_input_px;
+  std::string proj_layer;
+  bool proj_clamped = false;
+  Point2d raw_proj_map_xy;
+  Point2d raw_clipped_map_xy;
+  Point2d raw_proj_referee_xy;
+  Point2d raw_clipped_referee_xy;
+  Point2d box_bottom_px;
+  Point2d box_bottom_proj_referee_xy;
+
+  std::string final_target;
+  TargetState final_state = TargetState::MISSING;
+  double final_confidence = 0.0;
+  std::optional<Point2d> filtered_referee_xy;
+};
+
+struct FrameTrace {
+  bool captured = false;
+  size_t roi_pool_capacity = 0;
+  size_t roi_queries_requested = 0;
+  size_t roi_queries_executed = 0;
+  std::vector<CarDetection> raw_car_detections;
+  std::vector<TrackTrace> tracks;
+  std::map<std::string, TargetOutput> out_of_roster_targets;
+};
+
 struct AlgorithmFrameResult {
   std::map<std::string, TargetOutput> targets;
   cv::Mat annotated_camera;
   cv::Mat annotated_map;
   FrameDiagnostics diagnostics;
+  FrameTrace trace;
 };
 
 }  // namespace radar

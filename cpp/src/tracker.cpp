@@ -85,6 +85,8 @@ void VehicleTracker::associate(const std::vector<VehicleTrack*>& tracks,
       out_matches.emplace_back(r, c);
       matched_rows.insert(r);
       matched_cols.insert(c);
+      tracks[r]->last_assoc_cost = costs[r][c];
+      tracks[r]->has_last_assoc_cost = true;
     }
   }
   for (int i = 0; i < n; ++i) {
@@ -95,13 +97,20 @@ void VehicleTracker::associate(const std::vector<VehicleTrack*>& tracks,
   }
 }
 
-void VehicleTracker::apply_match(VehicleTrack& track, const CarDetection& det, double timestamp) {
+void VehicleTracker::apply_match(VehicleTrack& track,
+                                 const CarDetection& det,
+                                 double timestamp,
+                                 double assoc_cost) {
   track.last_detection_box = det.box;
   track.filter.update(det.box);
   track.last_seen_time = timestamp;
   track.last_update_time = timestamp;
   track.confidence = det.confidence;
   track.observed = true;
+  if (assoc_cost >= 0.0) {
+    track.last_assoc_cost = assoc_cost;
+    track.has_last_assoc_cost = true;
+  }
   track.misses = 0;
   track.hits += 1;
   if (track.state == TrackState::LOST || track.state == TrackState::CONFIRMED || track.hits >= confirm_hits_) {
@@ -139,6 +148,8 @@ std::vector<VehicleTrack*> VehicleTracker::update(const std::vector<CarDetection
     tr.filter.predict(timestamp);
     tr.last_update_time = timestamp;
     tr.observed = false;
+    tr.has_last_assoc_cost = false;
+    tr.last_assoc_cost = -1.0;
     tr.world_measurement.reset();
     tr.display_measurement.reset();
     active.push_back(&tr);
@@ -199,6 +210,15 @@ std::map<std::string, double> IdentityTrackState::probabilities() const {
   return probs;
 }
 
+double IdentityTrackState::total_evidence() const {
+  double total = 0.0;
+  for (const auto& [k, v] : scores) {
+    (void)k;
+    total += std::max(v, 0.0);
+  }
+  return total;
+}
+
 IdentityManager::IdentityManager(const std::vector<std::string>& class_names,
                                  double decay,
                                  double min_confidence,
@@ -231,12 +251,13 @@ void IdentityManager::begin_frame(const std::vector<int>& track_ids) {
   }
 }
 
-void IdentityManager::add_evidence(const ArmorEvidence& evidence) {
+void IdentityManager::add_evidence(const ArmorEvidence& evidence, int frame_idx) {
   if (!evidence.color_committed) return;
   auto& st = state_for(evidence.track_id);
   auto it = st.scores.find(evidence.label);
   if (it == st.scores.end()) return;
   it->second += std::clamp(evidence.confidence, 0.0, 1.0);
+  if (frame_idx >= 0) st.last_evidence_frame = frame_idx;
 }
 
 double IdentityManager::assignment_cost(const VehicleTrack& track,
@@ -267,7 +288,8 @@ void IdentityManager::reset() {
 
 std::map<std::string, VehicleTrack*> IdentityManager::assign(
     const std::vector<VehicleTrack*>& tracks,
-    const std::map<int, Point2d>& world_positions) {
+    const std::map<int, Point2d>& world_positions,
+    std::map<int, IdentityAssignDebug>* out_debug) {
   std::vector<VehicleTrack*> eligible;
   for (VehicleTrack* t : tracks) {
     if (t->state == TrackState::CONFIRMED) eligible.push_back(t);
@@ -296,9 +318,32 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
     }
   }
 
+  if (out_debug) {
+    out_debug->clear();
+    for (VehicleTrack* t : eligible) {
+      const auto& st = state_for(t->track_id);
+      IdentityAssignDebug dbg;
+      dbg.track_id = t->track_id;
+      dbg.raw_scores = st.scores;
+      dbg.total_evidence = st.total_evidence();
+      dbg.last_evidence_frame = st.last_evidence_frame;
+      dbg.confirmed_before = st.confirmed_label;
+      dbg.confirmed_after = st.confirmed_label;
+      dbg.candidate_label = st.candidate_label;
+      dbg.candidate_count = st.candidate_count;
+      if (auto pit = proposed.find(t->track_id); pit != proposed.end()) {
+        dbg.proposed_label = pit->second;
+      } else {
+        dbg.reject_reason = (dbg.total_evidence <= 0.0) ? "no_evidence" : "unmatched_col";
+      }
+      out_debug->emplace(t->track_id, std::move(dbg));
+    }
+  }
+
   std::map<std::string, VehicleTrack*> result;
   for (const auto& [tid, cname] : proposed) {
     auto& st = state_for(tid);
+    const std::string confirmed_before = st.confirmed_label;
     auto probs = st.probabilities();
     std::vector<double> ordered;
     ordered.reserve(probs.size());
@@ -308,6 +353,7 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
     double runner_up = (ordered.size() > 1) ? ordered[1] : 0.0;
     bool valid_ev = (prob >= min_confidence_) && ((prob - runner_up) >= min_margin_);
 
+    std::string dbg_reject;
     if (st.confirmed_label == cname) {
       st.candidate_label.clear();
       st.candidate_count = 0;
@@ -323,7 +369,11 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
         st.confirmed_label = cname;
         st.candidate_label.clear();
         st.candidate_count = 0;
+      } else {
+        dbg_reject = "pending_confirm";
       }
+    } else {
+      dbg_reject = (prob < min_confidence_) ? "low_confidence" : "low_margin";
     }
 
     if (st.confirmed_label == cname) {
@@ -337,6 +387,19 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
       auto& slot = slots_[cname];
       slot.track_id = tid;
       slot.confidence = prob;
+    } else if (dbg_reject.empty()) {
+      dbg_reject = "mismatch_kept_old_label";
+    }
+
+    if (out_debug) {
+      auto& dbg = (*out_debug)[tid];
+      dbg.confirmed_before = confirmed_before;
+      dbg.confirmed_after = st.confirmed_label;
+      dbg.candidate_label = st.candidate_label;
+      dbg.candidate_count = st.candidate_count;
+      dbg.best_prob = prob;
+      dbg.margin = prob - runner_up;
+      dbg.reject_reason = dbg_reject;
     }
   }
   return result;

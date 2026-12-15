@@ -152,7 +152,8 @@ std::optional<Point2d> RadarVisionPipeline::blind_point(const std::string& name,
 
 AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
                                                   double timestamp,
-                                                  bool render_visuals) {
+                                                  bool render_visuals,
+                                                  bool collect_trace) {
   using Clock = std::chrono::steady_clock;
   auto t_start = Clock::now();
   frame_index_ += 1;
@@ -168,25 +169,37 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
 
   std::vector<std::pair<int, Box>> armor_query_boxes;
   std::set<int> queried_track_ids;
+  std::map<int, ProjectionDetail> proj_by_tid;
+  std::map<int, ProjectionDetail> box_bot_by_tid;
+  std::map<int, std::string> armor_skip_by_tid;
+
   const int refresh_interval = std::max(1, cfg_.armor_roi.refresh_interval);
   for (VehicleTrack* tr : tracks) {
     if (!tr->observed) {
       tr->last_armor_box.reset();
       tr->last_armor_car_center.reset();
+      if (collect_trace) armor_skip_by_tid[tr->track_id] = "unobserved";
       continue;
     }
     Box mbox = tr->measurement_box();
     double px = 0.5 * (mbox.x1 + mbox.x2);
     double py = mbox.y1 + (mbox.y2 - mbox.y1) * cfg_.car_y_ratio;
-    Point2d projected = projector_.project_image_point(px, py, frame.cols, frame.rows);
-    auto [display, referee] = projector_.convert_map_point(projected);
-    tr->display_measurement = display;
-    tr->world_measurement = referee;
+    ProjectionDetail proj = projector_.project_image_point_detailed(px, py, frame.cols, frame.rows);
+    tr->display_measurement = proj.display_xy;
+    tr->world_measurement = proj.referee_xy;
+    if (collect_trace) {
+      proj_by_tid[tr->track_id] = proj;
+      box_bot_by_tid[tr->track_id] = projector_.project_image_point_detailed(
+          static_cast<double>(mbox.cx()), static_cast<double>(mbox.y2), frame.cols, frame.rows);
+    }
     if (refresh_interval <= 1 ||
         !identity_->has_confirmed_identity(tr->track_id) ||
         ((frame_index_ + tr->track_id) % refresh_interval == 0)) {
       armor_query_boxes.emplace_back(tr->track_id, mbox);
       queried_track_ids.insert(tr->track_id);
+      if (collect_trace) armor_skip_by_tid[tr->track_id] = "";
+    } else if (collect_trace) {
+      armor_skip_by_tid[tr->track_id] = "refresh_skip";
     }
   }
 
@@ -201,6 +214,12 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
       transforms);
   auto t_armor = Clock::now();
 
+  if (collect_trace && armor_query_boxes.size() > transforms.size()) {
+    for (size_t qi = transforms.size(); qi < armor_query_boxes.size(); ++qi) {
+      armor_skip_by_tid[armor_query_boxes[qi].first] = "pool_truncated";
+    }
+  }
+
   std::map<int, VehicleTrack*> track_by_id;
   std::vector<int> decay_ids;
   for (VehicleTrack* tr : tracks) {
@@ -213,9 +232,16 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
 
   identity_->begin_frame(decay_ids);
   int total_armors = 0;
+  std::map<int, int> roi_idx_by_tid;
+  std::map<int, RoiTransform> roi_tf_by_tid;
+  std::map<int, std::vector<ArmorTrace>> armors_trace_by_tid;
 
   for (size_t i = 0; i < transforms.size(); ++i) {
     int tid = transforms[i].track_id;
+    if (collect_trace) {
+      roi_idx_by_tid[tid] = static_cast<int>(i);
+      roi_tf_by_tid[tid] = transforms[i];
+    }
     VehicleTrack* tr = track_by_id[tid];
     auto& dets = armor_dets[i];
     if (static_cast<int>(dets.size()) > cfg_.armor_roi.top_k) {
@@ -240,9 +266,9 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
       }
 
       std::string resolved_label = ad.class_name;
+      bool used_hold = false;
       bool committed = true;
       if (cfg_.vehicle_color.enabled) {
-        bool used_hold = false;
         std::tie(resolved_label, used_hold, committed) = mem_it->second.resolve(
             ad.class_name,
             lev.color,
@@ -252,6 +278,25 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
             lev.confidence,
             std::max(lev.red_bars, lev.blue_bars),
             lev.kind);
+      }
+
+      if (collect_trace) {
+        ArmorTrace at;
+        at.roi_request_idx = static_cast<int>(i);
+        at.class_id = ad.class_id;
+        at.raw_class_name = ad.class_name;
+        at.confidence = ad.confidence;
+        at.top_k_classes = ad.top_k_classes;
+        at.box = ad.box;
+        at.light_color = lev.color;
+        at.light_confidence = lev.confidence;
+        at.light_kind = lev.kind;
+        at.light_bars = std::max(lev.red_bars, lev.blue_bars);
+        at.used_color_hold = used_hold;
+        at.color_committed = committed;
+        at.resolved_label = resolved_label;
+        at.in_roster = is_official_roster_role(resolved_label);
+        armors_trace_by_tid[tid].push_back(std::move(at));
       }
 
       ArmorEvidence ev;
@@ -264,7 +309,7 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
       ev.light_kind = lev.kind;
       ev.light_bars = std::max(lev.red_bars, lev.blue_bars);
       ev.color_committed = committed;
-      identity_->add_evidence(ev);
+      identity_->add_evidence(ev, frame_index_);
       ++total_armors;
 
       if (!top_armor || ad.confidence > top_armor->confidence) {
@@ -287,9 +332,12 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
       world_positions[tr->track_id] = *tr->world_measurement;
     }
   }
-  auto assignments = identity_->assign(tracks, world_positions);
+  std::map<int, IdentityAssignDebug> id_debug;
+  auto assignments = identity_->assign(
+      tracks, world_positions, collect_trace ? &id_debug : nullptr);
 
   AlgorithmFrameResult out;
+  std::map<int, std::pair<std::string, TargetOutput>> target_by_tid;
   for (auto& [name, slot] : identity_->slots()) {
     TargetOutput tout;
     tout.name = name;
@@ -333,8 +381,86 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
     if (tr) {
       tout.car_box = tr->measurement_box();
       tout.armor_box = tr->last_armor_box;
+      if (collect_trace && tout.state != TargetState::MISSING) {
+        target_by_tid[tr->track_id] = {name, tout};
+      }
+    }
+    if (collect_trace && tout.state != TargetState::MISSING && !is_official_roster_role(name)) {
+      out.trace.out_of_roster_targets.emplace(name, tout);
     }
     out.targets.emplace(name, std::move(tout));
+  }
+
+  if (collect_trace) {
+    out.trace.captured = true;
+    out.trace.roi_pool_capacity = armor_detector_.pool_size();
+    out.trace.roi_queries_requested = armor_query_boxes.size();
+    out.trace.roi_queries_executed = transforms.size();
+    out.trace.raw_car_detections = car_dets;
+    out.trace.tracks.reserve(tracks.size());
+    for (VehicleTrack* tr : tracks) {
+      TrackTrace ttr;
+      ttr.track_id = tr->track_id;
+      ttr.state = tr->state;
+      ttr.hits = tr->hits;
+      ttr.misses = tr->misses;
+      ttr.observed = tr->observed;
+      ttr.has_assoc_cost = tr->has_last_assoc_cost;
+      ttr.assoc_cost = tr->last_assoc_cost;
+      ttr.car_box = tr->measurement_box();
+
+      if (auto sit = armor_skip_by_tid.find(tr->track_id); sit != armor_skip_by_tid.end()) {
+        ttr.armor_skip_reason = sit->second;
+      }
+      if (auto rit = roi_idx_by_tid.find(tr->track_id); rit != roi_idx_by_tid.end()) {
+        ttr.armor_queried = true;
+        ttr.roi_request_idx = rit->second;
+        const auto& rtf = roi_tf_by_tid[tr->track_id];
+        ttr.roi_crop_box = rtf.crop_box;
+        ttr.roi_scale = rtf.scale;
+        ttr.roi_pad_x = rtf.pad_x;
+        ttr.roi_pad_y = rtf.pad_y;
+      }
+      if (auto ait = armors_trace_by_tid.find(tr->track_id); ait != armors_trace_by_tid.end()) {
+        ttr.armors = std::move(ait->second);
+      }
+      if (auto dit = id_debug.find(tr->track_id); dit != id_debug.end()) {
+        const auto& d = dit->second;
+        ttr.raw_scores = d.raw_scores;
+        ttr.total_evidence = d.total_evidence;
+        ttr.last_evidence_frame = d.last_evidence_frame;
+        ttr.proposed_label = d.proposed_label;
+        ttr.confirmed_before = d.confirmed_before;
+        ttr.confirmed_after = d.confirmed_after;
+        ttr.candidate_label = d.candidate_label;
+        ttr.candidate_count = d.candidate_count;
+        ttr.identity_reject_reason = d.reject_reason;
+      } else {
+        ttr.identity_reject_reason = (tr->state == TrackState::CONFIRMED) ? "not_in_assign" : "track_not_confirmed";
+      }
+      if (auto pit = proj_by_tid.find(tr->track_id); pit != proj_by_tid.end()) {
+        const auto& pr = pit->second;
+        ttr.has_projection = true;
+        ttr.proj_input_px = pr.input_px;
+        ttr.proj_layer = pr.layer;
+        ttr.proj_clamped = pr.clamped;
+        ttr.raw_proj_map_xy = pr.raw_map_xy;
+        ttr.raw_clipped_map_xy = pr.clipped_map_xy;
+        ttr.raw_proj_referee_xy = pr.raw_referee_xy;
+        ttr.raw_clipped_referee_xy = pr.referee_xy;
+      }
+      if (auto bbit = box_bot_by_tid.find(tr->track_id); bbit != box_bot_by_tid.end()) {
+        ttr.box_bottom_px = bbit->second.input_px;
+        ttr.box_bottom_proj_referee_xy = bbit->second.referee_xy;
+      }
+      if (auto oit = target_by_tid.find(tr->track_id); oit != target_by_tid.end()) {
+        ttr.final_target = oit->second.first;
+        ttr.final_state = oit->second.second.state;
+        ttr.final_confidence = oit->second.second.confidence;
+        ttr.filtered_referee_xy = oit->second.second.position_cm;
+      }
+      out.trace.tracks.push_back(std::move(ttr));
+    }
   }
 
   int visible_tracks = 0;

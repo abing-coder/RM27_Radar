@@ -34,7 +34,9 @@ std::string resolve_xml_path(const std::string& model_path) {
   throw std::runtime_error("OpenVINO .xml model not found at: " + model_path);
 }
 
-std::vector<std::string> load_class_names(const fs::path& xml_path, const std::string& fallback_yaml) {
+std::vector<std::string> load_class_names(const fs::path& xml_path,
+                                         const std::string& fallback_yaml,
+                                         std::string* out_loaded_yaml = nullptr) {
   auto try_yaml = [](const fs::path& ypath) -> std::vector<std::string> {
     if (!fs::is_regular_file(ypath)) return {};
     YAML::Node doc = YAML::LoadFile(ypath.string());
@@ -57,8 +59,14 @@ std::vector<std::string> load_class_names(const fs::path& xml_path, const std::s
   fs::path meta_yaml = xml_path;
   meta_yaml.replace_extension(".yaml");
   auto names = try_yaml(meta_yaml);
-  if (!names.empty()) return names;
+  if (!names.empty()) {
+    if (out_loaded_yaml) *out_loaded_yaml = meta_yaml.string();
+    return names;
+  }
   names = try_yaml(fs::path(fallback_yaml));
+  if (!names.empty() && out_loaded_yaml) {
+    *out_loaded_yaml = fallback_yaml;
+  }
   return names;
 }
 
@@ -171,6 +179,7 @@ struct RawDet {
   int class_id = 0;
   float conf = 0.0f;
   Box box;
+  std::vector<std::pair<int, float>> top_k_classes;
 };
 
 std::vector<RawDet> decode_and_nms(const float* data,
@@ -188,6 +197,7 @@ std::vector<RawDet> decode_and_nms(const float* data,
   // Group per class to match YOLOv5 non_max_suppression(..., agnostic=False)
   std::vector<std::vector<cv::Rect2d>> class_boxes(num_classes);
   std::vector<std::vector<float>> class_scores(num_classes);
+  std::vector<std::vector<std::vector<std::pair<int, float>>>> class_top_k(num_classes);
 
   for (int i = 0; i < rows; ++i) {
     const float* row = data + i * cols;
@@ -220,8 +230,19 @@ std::vector<RawDet> decode_and_nms(const float* data,
     y2 = std::clamp(y2, 0.0f, static_cast<float>(orig_h));
     if (x2 <= x1 || y2 <= y1) continue;
 
+    std::vector<std::pair<int, float>> topk;
+    topk.reserve(num_classes);
+    for (int c = 0; c < num_classes; ++c) {
+      topk.emplace_back(c, obj * row[5 + c]);
+    }
+    const size_t keep_k = std::min<size_t>(3, topk.size());
+    std::partial_sort(topk.begin(), topk.begin() + keep_k, topk.end(),
+                      [](const auto& a, const auto& b) { return a.second > b.second; });
+    topk.resize(keep_k);
+
     class_boxes[best_cls].emplace_back(x1, y1, x2 - x1, y2 - y1);
     class_scores[best_cls].push_back(score);
+    class_top_k[best_cls].push_back(std::move(topk));
   }
 
   std::vector<RawDet> all_kept;
@@ -240,7 +261,8 @@ std::vector<RawDet> decode_and_nms(const float* data,
           static_cast<float>(r.x + r.width),
           static_cast<float>(r.y + r.height),
       };
-      all_kept.push_back(det);
+      det.top_k_classes = class_top_k[c][idx];
+      all_kept.push_back(std::move(det));
     }
   }
 
@@ -262,7 +284,7 @@ OpenVinoCarDetector::OpenVinoCarDetector(ov::Core& core,
                                          const std::string& fallback_yaml)
     : core_(core), input_w_(input_w), input_h_(input_h) {
   std::string xml = resolve_xml_path(model_path);
-  class_names_ = load_class_names(xml, fallback_yaml);
+  class_names_ = load_class_names(xml, fallback_yaml, &loaded_yaml_path_);
   auto model = core_.read_model(xml);
   apply_bgr_u8_preprocess(model);
   compiled_ = compile_with_fallback(core_, model, device, ov::hint::PerformanceMode::LATENCY, resolved_device_);
@@ -274,6 +296,10 @@ OpenVinoCarDetector::OpenVinoCarDetector(ov::Core& core,
   std::fill_n(input_tensor_.data<std::uint8_t>(), input_tensor_.get_size(), static_cast<std::uint8_t>(0));
   request_.set_input_tensor(input_tensor_);
   request_.infer();
+  {
+    auto sh = request_.get_output_tensor(0).get_shape();
+    output_shape_.assign(sh.begin(), sh.end());
+  }
 }
 
 std::vector<CarDetection> OpenVinoCarDetector::detect(const cv::Mat& frame,
@@ -312,7 +338,7 @@ OpenVinoArmorAsyncDetector::OpenVinoArmorAsyncDetector(ov::Core& core,
                                                        const std::string& fallback_yaml)
     : core_(core), roi_size_(roi_size) {
   std::string xml = resolve_xml_path(model_path);
-  class_names_ = load_class_names(xml, fallback_yaml);
+  class_names_ = load_class_names(xml, fallback_yaml, &loaded_yaml_path_);
   auto model = core_.read_model(xml);
   // Reshape dynamic batch to static batch=1 so THROUGHPUT multi-stream async requests run in parallel
   model->reshape({1, 3, static_cast<int64_t>(roi_size_), static_cast<int64_t>(roi_size_)});
@@ -333,6 +359,19 @@ OpenVinoArmorAsyncDetector::OpenVinoArmorAsyncDetector(ov::Core& core,
   std::fill_n(input_tensors_[0].data<std::uint8_t>(), input_tensors_[0].get_size(), static_cast<std::uint8_t>(0));
   requests_[0].set_input_tensor(input_tensors_[0]);
   requests_[0].infer();
+  {
+    auto sh = requests_[0].get_output_tensor(0).get_shape();
+    output_shape_.assign(sh.begin(), sh.end());
+    std::cout << "[OpenVINO] Armor meta=" << (loaded_yaml_path_.empty() ? "none" : loaded_yaml_path_)
+              << " | classes=" << class_names_.size()
+              << " | idx5=" << (class_names_.size() > 5 ? class_names_[5] : "n/a")
+              << " | idx11=" << (class_names_.size() > 11 ? class_names_[11] : "n/a")
+              << " | shape=[";
+    for (size_t si = 0; si < output_shape_.size(); ++si) {
+      std::cout << output_shape_[si] << (si + 1 < output_shape_.size() ? "," : "");
+    }
+    std::cout << "]\n";
+  }
 }
 
 std::vector<std::vector<ArmorDetection>> OpenVinoArmorAsyncDetector::detect_rois_async(
@@ -405,6 +444,7 @@ std::vector<std::vector<ArmorDetection>> OpenVinoArmorAsyncDetector::detect_rois
                           ? class_names_[det.class_id]
                           : ("class" + std::to_string(det.class_id));
       ad.confidence = det.conf;
+      ad.top_k_classes = det.top_k_classes;
       ad.box = Box{
           std::clamp(det.box.x1 + cbox.x1, 0.0f, static_cast<float>(frame.cols)),
           std::clamp(det.box.y1 + cbox.y1, 0.0f, static_cast<float>(frame.rows)),

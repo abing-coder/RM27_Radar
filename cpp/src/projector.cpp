@@ -26,25 +26,45 @@ FieldProjector::FieldProjector(const RadarConfig& cfg) : side_(cfg.side) {
   }
 }
 
-Point2d FieldProjector::project_image_point(double px, double py, int img_w, int img_h) const {
+ProjectionDetail FieldProjector::project_image_point_detailed(
+    double px, double py, int img_w, int img_h) const {
+  ProjectionDetail detail;
   double cx = std::clamp(px, 0.0, static_cast<double>(img_w));
   double cy = std::clamp(py, 0.0, static_cast<double>(img_h));
+  detail.input_px = Point2d{cx, cy};
 
   std::vector<cv::Point2f> src = {cv::Point2f(static_cast<float>(cx), static_cast<float>(cy))};
   std::vector<cv::Point2f> dst;
   cv::perspectiveTransform(src, dst, M_ground_);
+  double raw_gx = static_cast<double>(dst[0].x);
+  double raw_gy = static_cast<double>(dst[0].y);
   int xc = std::clamp(static_cast<int>(dst[0].x), 0, mask_max_x_);
   int yc = std::clamp(static_cast<int>(dst[0].y), 0, mask_max_y_);
 
   const cv::Vec3b color = mask_image_.at<cv::Vec3b>(yc, xc);
   if (color[0] == 0 && color[1] == 0 && color[2] == 0) {
-    return Point2d{static_cast<double>(xc), static_cast<double>(yc)};
+    detail.layer = "ground";
+    detail.raw_map_xy = Point2d{raw_gx, raw_gy};
+    detail.clipped_map_xy = Point2d{static_cast<double>(xc), static_cast<double>(yc)};
+  } else {
+    cv::perspectiveTransform(src, dst, M_height_r_);
+    double raw_hx = static_cast<double>(dst[0].x);
+    double raw_hy = static_cast<double>(dst[0].y);
+    int hxc = std::clamp(static_cast<int>(dst[0].x), 0, mask_max_x_);
+    int hyc = std::clamp(static_cast<int>(dst[0].y), 0, mask_max_y_);
+    detail.layer = "elevated";
+    detail.raw_map_xy = Point2d{raw_hx, raw_hy};
+    detail.clipped_map_xy = Point2d{static_cast<double>(hxc), static_cast<double>(hyc)};
   }
+  detail.clamped = (static_cast<int>(detail.raw_map_xy.x) != static_cast<int>(detail.clipped_map_xy.x)) ||
+                   (static_cast<int>(detail.raw_map_xy.y) != static_cast<int>(detail.clipped_map_xy.y));
+  std::tie(detail.display_xy, detail.referee_xy) = convert_map_point(detail.clipped_map_xy);
+  std::tie(detail.raw_display_xy, detail.raw_referee_xy) = convert_map_point(detail.raw_map_xy);
+  return detail;
+}
 
-  cv::perspectiveTransform(src, dst, M_height_r_);
-  xc = std::clamp(static_cast<int>(dst[0].x), 0, mask_max_x_);
-  yc = std::clamp(static_cast<int>(dst[0].y), 0, mask_max_y_);
-  return Point2d{static_cast<double>(xc), static_cast<double>(yc)};
+Point2d FieldProjector::project_image_point(double px, double py, int img_w, int img_h) const {
+  return project_image_point_detailed(px, py, img_w, img_h).clipped_map_xy;
 }
 
 std::pair<Point2d, Point2d> FieldProjector::convert_map_point(const Point2d& xy) const {

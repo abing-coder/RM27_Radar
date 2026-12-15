@@ -17,7 +17,10 @@ class RadarVisionPipeline {
  public:
   explicit RadarVisionPipeline(const RadarConfig& cfg);
 
-  AlgorithmFrameResult process(const cv::Mat& frame, double timestamp, bool render_visuals = true);
+  AlgorithmFrameResult process(const cv::Mat& frame,
+                               double timestamp,
+                               bool render_visuals = true,
+                               bool collect_trace = false);
   void reset_tracking_state();
   void set_blind_progress(const std::map<std::string, double>& progress) {
     blind_progress_ = progress;
@@ -26,6 +29,8 @@ class RadarVisionPipeline {
   const std::string& car_device() const { return car_detector_.resolved_device(); }
   const std::string& armor_device() const { return armor_detector_.resolved_device(); }
   const FieldProjector& projector() const { return projector_; }
+  const OpenVinoArmorAsyncDetector& armor_detector() const { return armor_detector_; }
+  const RadarConfig& config() const { return cfg_; }
 
  private:
   std::optional<Point2d> blind_point(const std::string& name, double timestamp);
