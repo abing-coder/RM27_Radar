@@ -44,6 +44,7 @@ set(RADAR_SOURCES
   src/config.cpp
   src/npy_loader.cpp
   src/openvino_detector.cpp
+  src/digit_verifier.cpp
   src/vehicle_color.cpp
   src/kalman.cpp
   src/tracker.cpp
@@ -193,6 +194,7 @@ add_executable(test_e1a_diagnostics_cpp
   src/config.cpp
   src/npy_loader.cpp
   src/openvino_detector.cpp
+  src/digit_verifier.cpp
   src/vehicle_color.cpp
   src/kalman.cpp
   src/tracker.cpp
@@ -275,3 +277,37 @@ add_test(NAME e1b_10_track_recreation_and_motion_gate COMMAND test_e1b_identity_
 add_test(NAME e1b_11_identity_switch_and_filter_reset COMMAND test_e1b_identity_cpp e1b_11_identity_switch_and_filter_reset)
 add_test(NAME e1b_12_camera_drop_and_recovery COMMAND test_e1b_identity_cpp e1b_12_camera_drop_and_recovery)
 add_test(NAME e1b_13_sim_clock_reset COMMAND test_e1b_identity_cpp e1b_13_sim_clock_reset)
+
+add_executable(test_e3_digit_verifier_cpp
+  tests/test_e3_digit_verifier_cpp.cpp
+  src/config.cpp
+  src/digit_verifier.cpp
+)
+target_include_directories(test_e3_digit_verifier_cpp PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${OpenCV_INCLUDE_DIRS}
+)
+target_link_libraries(test_e3_digit_verifier_cpp PRIVATE
+  openvino::runtime
+  ${OpenCV_LIBS}
+  yaml-cpp
+  pthread
+)
+if(TARGET nlohmann_json::nlohmann_json)
+  target_link_libraries(test_e3_digit_verifier_cpp PRIVATE nlohmann_json::nlohmann_json)
+endif()
+target_compile_definitions(test_e3_digit_verifier_cpp PRIVATE
+  RADAR_REPO_ROOT="${_RADAR_REPO_ROOT}"
+)
+target_compile_options(test_e3_digit_verifier_cpp PRIVATE
+  -Wall -Wextra -Wno-unused-parameter
+)
+if(RADAR_RPATHS)
+  set_target_properties(test_e3_digit_verifier_cpp PROPERTIES
+    BUILD_RPATH "${RADAR_RPATHS}"
+    INSTALL_RPATH "${RADAR_RPATHS}"
+  )
+endif()
+add_test(NAME e3_01_mode_and_d1_triggers COMMAND test_e3_digit_verifier_cpp e3_01_mode_and_d1_triggers)
+add_test(NAME e3_02_preprocess_square_pad_normalize COMMAND test_e3_digit_verifier_cpp e3_02_preprocess_square_pad_normalize)
+add_test(NAME e3_03_mock_override_and_reject_suppression COMMAND test_e3_digit_verifier_cpp e3_03_mock_override_and_reject_suppression)

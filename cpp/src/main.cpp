@@ -419,6 +419,11 @@ int main(int argc, char** argv) {
                 {"color_committed", at.color_committed},
                 {"resolved_label", at.resolved_label},
                 {"in_roster", at.in_roster},
+                {"digit_verify_triggered", at.digit_verify_triggered},
+                {"digit_verify_reason", at.digit_verify_reason},
+                {"digit_verify_pred", at.digit_verify_pred},
+                {"digit_verify_conf", at.digit_verify_conf},
+                {"digit_verify_applied", at.digit_verify_applied},
             });
           }
 

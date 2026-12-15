@@ -82,6 +82,21 @@ RadarConfig load_radar_config(const std::string& path) {
     if (auto lt = alg["lost_target"]) {
       cfg.lost_predict_seconds = read_or(lt, "predict_seconds", 0.8);
     }
+    if (auto dv = alg["digit_verifier"]) {
+      cfg.digit_verifier.mode = read_or<std::string>(dv, "mode", "off");
+      cfg.digit_verifier.model_path = read_or<std::string>(dv, "model_path", "");
+      cfg.digit_verifier.device = read_or<std::string>(dv, "device", "CPU");
+      cfg.digit_verifier.input_size = std::max(16, read_or(dv, "input_size", 64));
+      cfg.digit_verifier.min_confidence = read_or(dv, "min_confidence", 0.65);
+      cfg.digit_verifier.top2_margin_trigger = read_or(dv, "top2_margin_trigger", 0.20);
+      cfg.digit_verifier.recover_gap_frames = std::max(1, read_or(dv, "recover_gap_frames", 10));
+      if (dv["class_names"] && dv["class_names"].IsSequence()) {
+        cfg.digit_verifier.class_names.clear();
+        for (const auto& item : dv["class_names"]) {
+          cfg.digit_verifier.class_names.push_back(item.as<std::string>());
+        }
+      }
+    }
   }
 
   if (auto pr = root["projection"]) {

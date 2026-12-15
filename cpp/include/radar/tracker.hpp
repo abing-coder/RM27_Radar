@@ -154,6 +154,14 @@ class IdentityManager {
     auto it = track_states_.find(track_id);
     return it != track_states_.end() && !it->second.confirmed_label.empty();
   }
+  std::string confirmed_label(int track_id) const {
+    auto it = track_states_.find(track_id);
+    return (it != track_states_.end()) ? it->second.confirmed_label : std::string{};
+  }
+  int last_evidence_frame(int track_id) const {
+    auto it = track_states_.find(track_id);
+    return (it != track_states_.end()) ? it->second.last_evidence_frame : -1;
+  }
   std::map<std::string, VehicleTrack*> assign(
       const std::vector<VehicleTrack*>& tracks,
       const std::map<int, Point2d>& world_positions,

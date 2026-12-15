@@ -75,6 +75,15 @@ RadarVisionPipeline::RadarVisionPipeline(const RadarConfig& cfg)
       cfg.identity.confirm_hits,
       cfg.identity.switch_hits,
       id_opts);
+  if (parse_digit_verify_mode(cfg.digit_verifier.mode) != DigitVerifyMode::OFF &&
+      !cfg.digit_verifier.model_path.empty()) {
+    digit_verifier_ = std::make_shared<OpenVinoDigitVerifier>(
+        ov_core_,
+        cfg.digit_verifier.model_path,
+        cfg.digit_verifier.device,
+        cfg.digit_verifier.input_size,
+        cfg.digit_verifier.class_names);
+  }
 }
 
 void RadarVisionPipeline::reset_tracking_state() {
@@ -266,27 +275,71 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
     }
 
     const ArmorDetection* top_armor = nullptr;
+    const DigitVerifyMode dv_mode = parse_digit_verify_mode(cfg_.digit_verifier.mode);
     for (const auto& ad : dets) {
       int x1 = std::clamp(static_cast<int>(ad.box.x1), 0, frame.cols);
       int y1 = std::clamp(static_cast<int>(ad.box.y1), 0, frame.rows);
       int x2 = std::clamp(static_cast<int>(ad.box.x2), 0, frame.cols);
       int y2 = std::clamp(static_cast<int>(ad.box.y2), 0, frame.rows);
 
+      cv::Mat armor_roi;
       LightColorEvidence lev;
       if (x2 > x1 && y2 > y1) {
-        lev = analyze_armor_light_color(frame(cv::Rect(x1, y1, x2 - x1, y2 - y1)), cfg_);
+        armor_roi = frame(cv::Rect(x1, y1, x2 - x1, y2 - y1));
+        lev = analyze_armor_light_color(armor_roi, cfg_);
       }
 
-      std::string resolved_label = ad.class_name;
+      std::string model_label = ad.class_name;
+      double model_conf = ad.confidence;
+      bool dv_triggered = false;
+      std::string dv_reason;
+      std::string dv_pred_digit;
+      double dv_pred_conf = 0.0;
+      bool dv_applied = false;
+      bool dv_suppress = false;
+
+      if (dv_mode != DigitVerifyMode::OFF && digit_verifier_ != nullptr && !armor_roi.empty()) {
+        DigitVerifyTriggerContext tctx;
+        tctx.track_confirmed = identity_->has_confirmed_identity(tid);
+        tctx.track_confirmed_label = identity_->confirmed_label(tid);
+        tctx.raw_class_name = ad.class_name;
+        tctx.raw_confidence = ad.confidence;
+        tctx.runner_up_confidence =
+            (ad.top_k_classes.size() >= 2) ? static_cast<double>(ad.top_k_classes[1].second) : 0.0;
+        tctx.light_color = lev.color;
+        int last_ev = identity_->last_evidence_frame(tid);
+        tctx.frames_since_last_evidence = (last_ev >= 0) ? (frame_index_ - last_ev) : 0;
+        tctx.recover_gap_frames = cfg_.digit_verifier.recover_gap_frames;
+        tctx.top2_margin_trigger = cfg_.digit_verifier.top2_margin_trigger;
+
+        auto trig = evaluate_digit_verify_trigger(dv_mode, tctx);
+        dv_triggered = trig.triggered;
+        dv_reason = trig.reason;
+        if (dv_triggered) {
+          DigitPrediction dp = digit_verifier_->predict(armor_roi);
+          dv_pred_digit = dp.digit;
+          dv_pred_conf = dp.confidence;
+          std::tie(model_label, model_conf, dv_applied) = apply_digit_verifier_override(
+              ad.class_name,
+              ad.confidence,
+              lev.color,
+              mem_it->second.committed_color(),
+              dp,
+              cfg_.digit_verifier.min_confidence,
+              &dv_suppress);
+        }
+      }
+
+      std::string resolved_label = model_label;
       bool used_hold = false;
       bool committed = true;
-      if (cfg_.vehicle_color.enabled) {
+      if (!dv_suppress && cfg_.vehicle_color.enabled) {
         std::tie(resolved_label, used_hold, committed) = mem_it->second.resolve(
-            ad.class_name,
+            model_label,
             lev.color,
             tr->measurement_box(),
             frame_index_,
-            ad.confidence,
+            model_conf,
             lev.confidence,
             std::max(lev.red_bars, lev.blue_bars),
             lev.kind);
@@ -305,16 +358,25 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
         at.light_kind = lev.kind;
         at.light_bars = std::max(lev.red_bars, lev.blue_bars);
         at.used_color_hold = used_hold;
-        at.color_committed = committed;
-        at.resolved_label = resolved_label;
-        at.in_roster = is_official_roster_role(resolved_label);
+        at.color_committed = committed && !dv_suppress;
+        at.resolved_label = dv_suppress ? "" : resolved_label;
+        at.in_roster = !dv_suppress && is_official_roster_role(resolved_label);
+        at.digit_verify_triggered = dv_triggered;
+        at.digit_verify_reason = dv_reason;
+        at.digit_verify_pred = dv_pred_digit;
+        at.digit_verify_conf = dv_pred_conf;
+        at.digit_verify_applied = dv_applied;
         armors_trace_by_tid[tid].push_back(std::move(at));
+      }
+
+      if (dv_suppress) {
+        continue;
       }
 
       ArmorEvidence ev;
       ev.track_id = tid;
       ev.label = resolved_label;
-      ev.confidence = ad.confidence;
+      ev.confidence = model_conf;
       ev.box = ad.box;
       ev.light_color = lev.color;
       ev.light_confidence = lev.confidence;

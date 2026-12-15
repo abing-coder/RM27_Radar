@@ -142,6 +142,11 @@ struct ArmorTrace {
   bool color_committed = false;
   std::string resolved_label;
   bool in_roster = false;
+  bool digit_verify_triggered = false;
+  std::string digit_verify_reason;
+  std::string digit_verify_pred;
+  double digit_verify_conf = 0.0;
+  bool digit_verify_applied = false;
 };
 
 struct TrackTrace {

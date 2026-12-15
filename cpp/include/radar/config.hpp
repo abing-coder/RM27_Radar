@@ -58,6 +58,17 @@ struct RadarConfig {
 
   double lost_predict_seconds = 0.8;
 
+  struct {
+    std::string mode = "off";  // "off" (D0), "conditional" (D1), "all" (D2)
+    std::string model_path;
+    std::string device = "CPU";
+    int input_size = 64;
+    double min_confidence = 0.65;
+    double top2_margin_trigger = 0.20;
+    int recover_gap_frames = 10;
+    std::vector<std::string> class_names = {"1", "2", "3", "4", "7", "reject"};
+  } digit_verifier;
+
   // projection
   std::string point_source = "car_bottom";
   double car_x_ratio = 0.5;

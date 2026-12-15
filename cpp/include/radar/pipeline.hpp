@@ -1,6 +1,7 @@
 #pragma once
 
 #include "radar/config.hpp"
+#include "radar/digit_verifier.hpp"
 #include "radar/openvino_detector.hpp"
 #include "radar/projector.hpp"
 #include "radar/tracker.hpp"
@@ -25,6 +26,10 @@ class RadarVisionPipeline {
   void set_blind_progress(const std::map<std::string, double>& progress) {
     blind_progress_ = progress;
   }
+  void set_digit_verifier_for_test(std::shared_ptr<IDigitVerifier> verifier) {
+    digit_verifier_ = std::move(verifier);
+  }
+  bool has_digit_verifier() const { return digit_verifier_ != nullptr; }
 
   const std::string& car_device() const { return car_detector_.resolved_device(); }
   const std::string& armor_device() const { return armor_detector_.resolved_device(); }
@@ -45,6 +50,7 @@ class RadarVisionPipeline {
   std::unique_ptr<IdentityManager> identity_;
   std::map<int, VehicleColorMemory> color_memories_;
   std::map<std::string, double> blind_progress_;
+  std::shared_ptr<IDigitVerifier> digit_verifier_;
   int frame_index_ = 0;
 };
 
