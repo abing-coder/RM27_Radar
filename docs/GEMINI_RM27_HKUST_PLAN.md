@@ -14,8 +14,8 @@
 ## 0　记录基线，建立两条互不污染的任务线
 
 1. 运行 `git status --short --branch`、`git rev-parse main sim/gazebo`、`git merge-base main sim/gazebo`、`git worktree list`、`git ls-files --others --exclude-standard`。核对 `git -C ~/RM27_Radar rev-parse HEAD`。本轮复审基线 main 为 c21e827，sim/gazebo 为 8474061 加工作区。若已变化，保存差异并重新验证，不强制退回。
-2. 禁止在当前有未提交工作的仿真目录切换分支、清理未跟踪文件、stash 用户文件或重置。用分开的 Git worktree 或临时副本。若 main 已在其他 worktree 检出，查清其本地改动。保留各自工作。用户已授权本地提交。每完成一个可独立验收的改动，在对应分支自行执行 `git commit`，无需再次确认。临时导出目录仅供复现，正式提交必须落在对应分支。未经另行授权不 push、不合并、不发布。
-3. 用仓库根目录保存的 `docs/review/rmuc2027_contract_probes.py` 指向 main 的实际目录验证旧编码。仿真用例需包含当前未跟踪文件。各自记录基线命令、退出码、模型、配置、标定与构建哈希，禁止同目录交叉加载。
+2. **单目录开发。** 项目只使用 `~/RM27_Radar_Vision`。禁止新建 worktree、克隆本队仓库或导出第二份源码目录。清理历史附加工作树按[阶段三任务书第 0 节](GEMINI_STAGE_E_PROMPT.md)执行。只读比对用 `git show` / `git diff`。需要运行另一个分支时，先在原分支提交本轮已验收改动，确认没有遗留改动或可能覆盖的文件，再在原目录 `git switch main` 或 `git switch sim/gazebo`。遇到冲突保留用户文件，不强制切换、不清理、不自动 stash 或重置。用户已授权本地提交。每完成一个可独立验收的改动，在对应分支自行执行 `git commit`，无需再次确认。不 push、不合并、不发布。
+3. 赛场协议探针保存在仿真分支，切到 main 后用 `git show` 读取单个测试文件，按附录执行。仿真用例需包含当前相关未跟踪文件。各自记录基线命令、退出码、模型、配置、标定与构建哈希。两分支构建产物和运行日志分别存放，不交叉加载。
 4. 维护 `docs/third_party_radar.md`。记录每个借鉴模块的原路径、提交、采用理由、改动、依赖、授权、测试及回退。保留现有 Uprising、SHARK 来源信息，实际复用 ENTERPRIZE 源码时保留其版权与许可。不要把其摄像机序列号、运行路径、权重、旧地图或未核对的第三方依赖复制进发布包。
 5. 每个缺陷先加可在旧版失败、修复后通过的测试。每次只切换一个算法变量。旧版本已通过的项目保留回归，未通过的项目说明阻塞范围，继续处理独立模块。
 
@@ -107,19 +107,28 @@
 
 ## 附录　第一轮最小复现命令
 
-从含本文的当前工作区根目录执行。以下仅导出干净 main、运行离线测试，不发送任何比赛数据。旧协议探针和仿真测试可能返回非零，分别保存日志，避免前一个失败阻断另一个。
+在唯一项目目录内按当前检出分支分别执行。只在确有任务时切换分支。探针临时文件只保存一份测试，不复制项目。记录每个命令的退出码。
 
 ```bash
-repo="$(git rev-parse --show-toplevel)"
-run="$(mktemp -d)"
-mkdir -p "$run/main"
-git -C "$repo" archive main | tar -x -C "$run/main"
-git -C "$repo" rev-parse main sim/gazebo
+cd "$HOME/RM27_Radar_Vision" || exit 1
+git worktree list
+git rev-parse main sim/gazebo
 git -C "$HOME/RM27_Radar" rev-parse HEAD
 export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
-(cd "$run/main" && PYTHONPATH="python:.:$PYTHONPATH" python3 -m pytest tests -q)
-RM27_SOURCE_ROOT="$run/main" python3 -m pytest -q --tb=line "$repo/docs/review/rmuc2027_contract_probes.py"
-(cd "$repo" && PYTHONPATH="python:sim/scripts:.:$PYTHONPATH" python3 -m pytest -q tests docs/review/stage_b_probes.py)
+case "$(git branch --show-current)" in
+  main)
+    PYTHONPATH="python:.:$PYTHONPATH" python3 -m pytest tests -q
+    probe="$(mktemp /tmp/rm27_contract_XXXXXXXX.py)" || exit 1
+    git show sim/gazebo:docs/review/rmuc2027_contract_probes.py > "$probe" &&
+      RM27_SOURCE_ROOT="$PWD" python3 -m pytest -q --tb=line "$probe"
+    result=$?
+    rm -- "$probe"
+    echo "contract probes exit=$result"
+    ;;
+  sim/gazebo)
+    PYTHONPATH="python:sim/scripts:.:$PYTHONPATH" python3 -m pytest -q tests docs/review/stage_b_probes.py
+    ;;
+esac
 ```
 
-导出目录只用于重现已提交版。开发中的 main 修改应另用其实际目录做复测。当前工作区若不在 sim/gazebo，最后一行应在对应仿真工作区执行。验收时附构建与设备环境，检查 CTest 发现的真实用例数。
+验收时附构建与设备环境，检查 CTest 发现的真实用例数。

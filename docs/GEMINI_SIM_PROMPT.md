@@ -33,7 +33,7 @@
 - 仿真实际使用 `cpp/build/radar_vision_cpp`。Python 的 `main.py` 和 `tracking/` 是另一条运行链路。用实际运行的程序验证改动。
 - 保留现有脚本参数、C++ 的 KeepLast(1) 与 best effort、无 ROS 构建能力，以及 `uprising.radar.telemetry.v1` 的既有字段和时间语义。不要擅改角色表、模型、检测阈值、现场标定、串口或比赛端通信协议。
 - 仿真只在独立 ROS 域和独立 Gazebo master 中运行。设置 `ROS_LOCALHOST_ONLY=1`，核对域内没有比赛节点，不连接实车或裁判桥。只清理本次启动的进程。
-- 当前启动脚本可能改写 `configs/sim.yaml`。修复前用包含待测改动的临时副本运行。不要用只导出 HEAD 的副本来验证未提交的修复。不要覆盖 `sim/calibration/` 中的解析矩阵。
+- 仅在原项目目录开发，不新建工作树或整份源码副本。用 `--run-dir` 隔离运行时 YAML 和日志，前后核对 `configs/sim.yaml` 哈希。不要覆盖 `sim/calibration/` 中的解析矩阵。
 - 运行时的真实位姿只能供评估和测试使用。不得把真值送入视觉算法补齐缺失结果。模拟输入和真实端到端结果分开报告。
 - 每完成一项独立改动，检查测试结果和暂存范围后自行执行本地 `git commit` 并报告哈希。未经另行授权不推送或外部发布。不要为了使测试通过删除原有断言、放宽误差门槛或过滤失败车辆。
 
@@ -149,7 +149,7 @@
 
 ## 测试与交付
 
-从仓库根目录执行，按本机实际安装路径调整。运行前确认操作的是待测副本。系统 Python 要能够导入 rclpy 和 gazebo_msgs，普通单测允许使用项目 Python 环境。
+从仓库根目录执行，按本机实际安装路径调整。运行前确认当前分支为 `sim/gazebo`。系统 Python 要能够导入 rclpy 和 gazebo_msgs，普通单测允许使用项目 Python 环境。
 
 ```bash
 git status --short --branch
