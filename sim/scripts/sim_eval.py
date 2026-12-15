@@ -499,6 +499,47 @@ class GroundTruthTracker:
         self.accepted_count += 1
         return True
 
+    def latest_sample(self, target: str) -> Optional[GtPoseSample]:
+        hist = self._history.get(target)
+        return hist[-1] if hist else None
+
+    def record_cm_sample(
+        self,
+        target: str,
+        *,
+        stamp_ns: int,
+        x_cm: float,
+        y_cm: float,
+        z_cm: float = 0.0,
+        received_at: Optional[float] = None,
+    ) -> bool:
+        """Record a pre-converted referee-cm GT sample directly (used for offline replay)."""
+        if target not in self.model_by_target:
+            return False
+        if isinstance(stamp_ns, bool) or not isinstance(stamp_ns, int) or stamp_ns < 0:
+            return False
+        if not all(is_finite_number(v) for v in (x_cm, y_cm, z_cm)):
+            return False
+        fx, fy, fz = float(x_cm), float(y_cm), float(z_cm)
+        rec_at = float(received_at) if received_at is not None else float(stamp_ns) * 1e-9
+        stamp_f = float(stamp_ns) * 1e-9
+        prev = self._samples.get(target)
+        stable = 1
+        if prev is not None:
+            if stamp_ns <= prev.stamp_ns:
+                return False
+            moved = math.hypot(fx - prev.x_cm, fy - prev.y_cm)
+            if (rec_at - prev.received_at) <= self.gt_ttl_s and moved <= self.freeze_stable_tol_cm:
+                stable = min(prev.stable_count + 1, self.freeze_stable_reads)
+        self._samples[target] = _GtSample(fx, fy, fz, stamp_f, stamp_ns, rec_at, stable)
+        hist = self._history.setdefault(target, deque(maxlen=self.history_maxlen))
+        stamps = self._history_stamps.setdefault(target, deque(maxlen=self.history_maxlen))
+        hist.append(GtPoseSample(stamp_ns, fx, fy, fz, rec_at, stable))
+        stamps.append(stamp_ns)
+        self._last_received_at[target] = rec_at
+        self.accepted_count += 1
+        return True
+
     def gt_health_summary(self) -> Dict[str, Optional[float]]:
         iv = list(self.interval_samples_ms)
         rtt = list(self.rtt_samples_ms)
@@ -1288,6 +1329,7 @@ class StageBConfig:
     window_size: int = 200
     jsonl_path: Optional[str] = None
     expected_models: Optional[Mapping[str, str]] = None
+    gt_jsonl_path: Optional[str] = None
 
 
 @dataclass
@@ -1345,6 +1387,7 @@ class StageBFrameResult:
     errors: Dict[str, float] = field(default_factory=dict)
     dt_ms_by_robot: Dict[str, float] = field(default_factory=dict)
     per_robot: Dict[str, StageBRobotEval] = field(default_factory=dict)
+    unexpected_valid_ids: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -1387,6 +1430,8 @@ class _AggregateAccumulator:
         self.dts: List[float] = []
         self.robot_rejects: Counter = Counter()
         self.measured_rejects: Counter = Counter()
+        self.unexpected_valid_counts: Counter = Counter()
+        self.dropped_counts: Counter = Counter()
 
     def add_frame(self, res: StageBFrameResult) -> None:
         n_targets = len(res.per_robot) if res.per_robot else self.n_targets
@@ -1407,6 +1452,8 @@ class _AggregateAccumulator:
         self.paired_assumed_stationary_samples += res.stationary_paired
         self.errors.extend(res.errors.values())
         self.dts.extend(res.dt_ms_by_robot.values())
+        for uid in res.unexpected_valid_ids:
+            self.unexpected_valid_counts[str(uid)] += 1
         for r in res.per_robot.values():
             if r.reject_reason:
                 self.robot_rejects[r.reject_reason] += 1
@@ -1418,8 +1465,17 @@ class _AggregateAccumulator:
         g_slots = self.gt_valid_slots
         m_meas = self.measured_total
         p_paired = self.paired_samples
+        target_count = (n_slots // self.frames) if self.frames > 0 else self.n_targets
+        out_of_roster = {
+            "unexpected_valid_counts": dict(self.unexpected_valid_counts),
+            "unexpected_valid_total": sum(self.unexpected_valid_counts.values()),
+            "robot_rejects": dict(self.robot_rejects),
+            "measured_rejects": dict(self.measured_rejects),
+            "dropped": dict(self.dropped_counts),
+        }
         return {
             "frames": self.frames,
+            "target_count": target_count,
             "all_missing_frames": self.all_missing_frames,
             "N": n_slots,
             "G": g_slots,
@@ -1432,6 +1488,7 @@ class _AggregateAccumulator:
             "gt_pair_rate": (g_slots / n_slots) if n_slots > 0 else None,
             "measured_pair_rate": (p_paired / m_meas) if m_meas > 0 else None,
             "pair_rate": (p_paired / m_meas) if m_meas > 0 else None,
+            "paired_slot_rate": (p_paired / n_slots) if n_slots > 0 else None,
             "measured": p_paired,
             "coverage": (p_paired / g_slots) if g_slots > 0 else None,
             "hold_samples": self.hold_samples,
@@ -1450,6 +1507,7 @@ class _AggregateAccumulator:
             "dt_max_ms": max(self.dts) if self.dts else None,
             "robot_rejects": dict(self.robot_rejects),
             "measured_rejects": dict(self.measured_rejects),
+            "out_of_roster": out_of_roster,
         }
 
 
@@ -1506,6 +1564,7 @@ class StageBEvaluator:
 
         self._jsonl_file: Optional[TextIO] = None
         self._drop_jsonl_file: Optional[TextIO] = None
+        self._gt_jsonl_file: Optional[TextIO] = None
         if self.cfg.jsonl_path:
             path = Path(self.cfg.jsonl_path)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1527,6 +1586,13 @@ class StageBEvaluator:
             self._jsonl_file = path.open("a", encoding="utf-8")
             drop_path = path.with_name(path.stem + ".drops.jsonl")
             self._drop_jsonl_file = drop_path.open("a", encoding="utf-8")
+            gt_path = Path(self.cfg.gt_jsonl_path) if self.cfg.gt_jsonl_path else path.with_name(path.stem + ".gt.jsonl")
+            gt_path.parent.mkdir(parents=True, exist_ok=True)
+            self._gt_jsonl_file = gt_path.open("a", encoding="utf-8")
+        elif self.cfg.gt_jsonl_path:
+            gt_path = Path(self.cfg.gt_jsonl_path)
+            gt_path.parent.mkdir(parents=True, exist_ok=True)
+            self._gt_jsonl_file = gt_path.open("a", encoding="utf-8")
 
     def close(self, now: Optional[float] = None) -> None:
         if now is None and self.pending_frames:
@@ -1545,6 +1611,10 @@ class StageBEvaluator:
             self._drop_jsonl_file.flush()
             self._drop_jsonl_file.close()
             self._drop_jsonl_file = None
+        if self._gt_jsonl_file is not None:
+            self._gt_jsonl_file.flush()
+            self._gt_jsonl_file.close()
+            self._gt_jsonl_file = None
 
     def on_clock_msg(self, stamp_ns: int, mono_now: float) -> SimClockUpdate:
         upd = self.clock.update(stamp_ns, mono_now)
@@ -1578,6 +1648,25 @@ class StageBEvaluator:
         ok = self.gt.record_readback(model_name, **kwargs)
         if not ok:
             return []
+        if self._gt_jsonl_file is not None:
+            target = self.expected_models.get(model_name)
+            sample = self.gt.latest_sample(target) if target else None
+            if target and sample is not None:
+                rec = {
+                    "schema": "uprising.radar.sim_gt_sample.v1",
+                    "run_id": self.cfg.expected_run_id or "default",
+                    "side": normalize_side(self.cfg.expected_side) if self.cfg.expected_side else None,
+                    "sim_epoch": self.current_epoch,
+                    "model": model_name,
+                    "target": target,
+                    "stamp_ns": sample.stamp_ns,
+                    "x_cm": round(sample.x_cm, 4),
+                    "y_cm": round(sample.y_cm, 4),
+                    "z_cm": round(sample.z_cm, 4),
+                    "received_mono_s": round(sample.received_at, 6),
+                }
+                self._gt_jsonl_file.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                self._gt_jsonl_file.flush()
         now = float(kwargs.get("received_at", 0.0))
         return self.try_settle_pending(now)
 
@@ -1700,6 +1789,7 @@ class StageBEvaluator:
             image_stamp_ns=parsed.image_stamp_ns,
             received_mono_s=received_at,
             settled_mono_s=now,
+            unexpected_valid_ids=list(parsed.unexpected_valid_ids),
         )
 
         for target in self.target_order:
@@ -1845,7 +1935,13 @@ class StageBEvaluator:
             "gt_pair_rate": res.gt_pair_rate,
             "measured_pair_rate": res.pair_rate,
             "pair_rate": res.pair_rate,
+            "paired_slot_rate": (
+                (res.paired_samples / float(len(self.target_order)))
+                if self.target_order
+                else None
+            ),
             "coverage": res.coverage,
+            "unexpected_valid_ids": res.unexpected_valid_ids,
             "assumed_stationary": res.assumed_stationary,
             "mean_cm": res.mean_cm,
             "dt_mean_ms": res.dt_mean_ms,
@@ -1904,9 +2000,8 @@ class StageBEvaluator:
             return None
         return dseq / dt
 
-    @staticmethod
-    def _window_to_dict(frames: List[StageBFrameResult]) -> Dict[str, Any]:
-        acc = _AggregateAccumulator()
+    def _window_to_dict(self, frames: List[StageBFrameResult]) -> Dict[str, Any]:
+        acc = _AggregateAccumulator(n_targets=len(self.target_order))
         for f in frames:
             acc.add_frame(f)
         return acc.to_dict()
@@ -2027,6 +2122,8 @@ def recompute_jsonl_summary(
         )
         acc.frames += 1
         acc.expected_slots += len(row_targets)
+        for uid in row.get("unexpected_valid_ids") or ():
+            acc.unexpected_valid_counts[str(uid)] += 1
         all_missing = True
         for target in row_targets:
             slot = robots[target]
@@ -2069,6 +2166,7 @@ def recompute_jsonl_summary(
                     acc.unpaired_measured += 1
         if all_missing:
             acc.all_missing_frames += 1
+    acc.dropped_counts.update(dropped)
     out = acc.to_dict()
     out["dropped"] = dict(dropped)
     return out
