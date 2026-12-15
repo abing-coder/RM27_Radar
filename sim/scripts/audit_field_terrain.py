@@ -1105,11 +1105,12 @@ def format_markdown(report: Dict[str, Any]) -> str:
         f"- 碰撞网格实例数：{report['mesh_count']} | 采样步长：{report['sample_step_m']} m | 接地容差：{report['grounding_tol_mm']} mm | 总体通过：{report['all_passed']}\n"
     )
     sep = report["inter_robot_separation"]
+    n_cars = len(report["spawns"])
     lines.append(
-        f"- 六车同时运行最小中心距：{sep['min_xy_m']} m (pair={sep['pair']}, t={sep['time_s']}s, >= {MIN_INTER_ROBOT_SEP_M} m: {sep['passed']})\n"
+        f"- {n_cars}车同时运行最小中心距：{sep['min_xy_m']} m (pair={sep['pair']}, t={sep['time_s']}s, >= {MIN_INTER_ROBOT_SEP_M} m: {sep['passed']})\n"
     )
 
-    lines.append("## 1. 六车初始出生点（含中心、轮底、轮缘与整车包络）\n")
+    lines.append(f"## 1. {n_cars}车初始出生点（含中心、轮底、轮缘与整车包络）\n")
     lines.append("| 目标 | 出生位姿 (x,y,z,r,p,yaw) | 状态 | 最大穿入 (mm) | 最大悬空 (mm) | 最大坡度 | 左前轮/左后轮支撑 | 掩码 世界vs反投 (B) | 原因 |")
     lines.append("| --- | --- | --- | ---: | ---: | ---: | --- | --- | --- |")
     for row in report["spawns"]:
@@ -1119,7 +1120,7 @@ def format_markdown(report: Dict[str, Any]) -> str:
             f"| {row['target']} | {row['spawn_pose']} | {row['status']} | {row['max_penetration_mm']:.2f} | {row['max_hover_mm']:.2f} | {row['max_slope_deg']:.2f}° | {wtxt} | {row['mask_blue_layer']} / {row['mask_proj_blue']} | {row['reason']} |"
         )
 
-    lines.append("\n## 2. 六车闭合巡逻路线审计（含入段/出段/拐点旋转扫掠与闭合段）\n")
+    lines.append(f"\n## 2. {n_cars}车闭合巡逻路线审计（含入段/出段/拐点旋转扫掠与闭合段）\n")
     lines.append("| 目标 | 步长 (m) | 总姿态 | 通过率 | 实体占用 / 仅轮占用 | 最大穿入 (mm) | 最大悬空 (mm) | 最大坡度 | 掩码 世界不一致 / 投影不一致 | 最差状态与位置 |")
     lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
     for r in report["routes"]:

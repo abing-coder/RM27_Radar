@@ -314,8 +314,20 @@ def build_robot_model_sdf(model_name: str, team: str, number: str) -> str:
 """
 
 
+ALL_ROBOT_MODEL_SPECS = [
+    ("r1", "red", "1"),
+    ("r3", "red", "3"),
+    ("r4", "red", "4"),
+    ("r7", "red", "7"),
+    ("b1", "blue", "1"),
+    ("b3", "blue", "3"),
+    ("b4", "blue", "4"),
+    ("b7", "blue", "7"),
+]
+
+
 def write_robot_models() -> None:
-    for code, team, number, _ in ROBOT_SPECS:
+    for code, team, number in ALL_ROBOT_MODEL_SPECS:
         model_name = f"rm_robot_{code}"
         robot_dir = MODELS_DIR / model_name
         robot_dir.mkdir(parents=True, exist_ok=True)
@@ -529,7 +541,11 @@ def main() -> None:
     ap.add_argument("--scene-file", type=Path, default=None, help="Optional scene JSON overriding --scene")
     ap.add_argument("--output-dir", type=Path, default=None, help="Generate worlds & scene.json into isolated output dir without overwriting repo assets")
     ap.add_argument("--worlds-only", action="store_true", help="Skip regenerating textures, SDF models, and calibrations")
+    ap.add_argument("--models-only", action="store_true", help="Regenerate robot SDF models only without rewriting worlds or calibrations")
     args = ap.parse_args()
+    if args.models_only:
+        write_robot_models()
+        return
 
     if args.output_dir is not None or args.worlds_only:
         out = write_worlds(output_dir=args.output_dir, scene_name=args.scene, scene_file=args.scene_file)

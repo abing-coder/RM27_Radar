@@ -41,6 +41,24 @@ EXPECTED_MODELS: Dict[str, str] = {
 MODEL_BY_TARGET: Dict[str, str] = {v: k for k, v in EXPECTED_MODELS.items()}
 TARGET_ORDER: Tuple[str, ...] = ("R1", "R3", "R4", "B1", "B3", "B4")
 
+
+def canonical_target_sort_key(target: str) -> Tuple[int, int, str]:
+    team_rank = {"R": 0, "B": 1}.get(target[:1], 2)
+    num_rank = int(target[1:]) if target[1:].isdigit() else 999
+    return (team_rank, num_rank, target)
+
+
+def resolve_expected_models(
+    expected_models: Optional[Mapping[str, str]] = None,
+) -> Tuple[Dict[str, str], Dict[str, str], Tuple[str, ...]]:
+    """Normalize {model_name: target} and derive inverse map + canonical target order."""
+    raw = dict(EXPECTED_MODELS if expected_models is None else expected_models)
+    ordered_pairs = sorted(raw.items(), key=lambda kv: canonical_target_sort_key(kv[1]))
+    norm_models = {str(k): str(v) for k, v in ordered_pairs}
+    model_by_target = {v: k for k, v in norm_models.items()}
+    target_order = tuple(model_by_target.keys())
+    return norm_models, model_by_target, target_order
+
 Waypoint = Tuple[float, float, float]  # (x_m, y_m, z_m)
 
 # 期望巡逻路线：仅用于控制与诊断，评分绝不读取。
@@ -383,11 +401,15 @@ class GroundTruthTracker:
         freeze_stable_tol_cm: float = 1.0,
         freeze_stable_reads: int = 2,
         history_maxlen: int = 400,
+        expected_models: Optional[Mapping[str, str]] = None,
     ) -> None:
         self.gt_ttl_s = float(gt_ttl_s)
         self.freeze_stable_tol_cm = float(freeze_stable_tol_cm)
         self.freeze_stable_reads = max(1, int(freeze_stable_reads))
         self.history_maxlen = max(10, int(history_maxlen))
+        self.expected_models, self.model_by_target, self.target_order = resolve_expected_models(
+            expected_models
+        )
         self._samples: Dict[str, _GtSample] = {}
         self._history: Dict[str, Deque[GtPoseSample]] = {}
         self._history_stamps: Dict[str, Deque[int]] = {}
@@ -418,7 +440,7 @@ class GroundTruthTracker:
         stamp_ns: Optional[int] = None,
         rtt_s: Optional[float] = None,
     ) -> bool:
-        target = EXPECTED_MODELS.get(model_name)
+        target = self.expected_models.get(model_name)
         if target is None:
             self.rejected["unknown_model"] += 1
             return False
@@ -667,8 +689,8 @@ class GroundTruthTracker:
 
     def snapshot(self, now: float, mode: str) -> Dict[str, RobotGroundTruth]:
         out: Dict[str, RobotGroundTruth] = {}
-        for target in TARGET_ORDER:
-            model = MODEL_BY_TARGET[target]
+        for target in self.target_order:
+            model = self.model_by_target[target]
             s = self._samples.get(target)
             if s is None:
                 out[target] = RobotGroundTruth(target, model, "no_gt")
@@ -747,7 +769,9 @@ def _parse_entry(target: str, raw: Any) -> Tuple[Optional[RobotEntry], Optional[
 
 
 def parse_telemetry_payload(
-    raw: Any, expected_side: Optional[str] = None
+    raw: Any,
+    expected_side: Optional[str] = None,
+    target_order: Sequence[str] = TARGET_ORDER,
 ) -> ParsedTelemetry:
     """严格解析遥测，任何输入都不会抛异常。"""
     payload = raw
@@ -782,14 +806,14 @@ def parse_telemetry_payload(
         return ParsedTelemetry(False, "bad_robots", side=side)
 
     result = ParsedTelemetry(True, None, side, float(source_time))
-    for target in TARGET_ORDER:
+    for target in target_order:
         entry, why = _parse_entry(target, robots.get(target))
         if entry is None:
             result.invalid_entries[target] = why or "invalid"
         else:
             result.entries[target] = entry
     for key, val in robots.items():
-        if key not in TARGET_ORDER and isinstance(val, dict) and val.get("valid") is True:
+        if key not in target_order and isinstance(val, dict) and val.get("valid") is True:
             result.unexpected_valid_ids.append(str(key))
     result.unexpected_valid_ids.sort()
     return result
@@ -809,6 +833,7 @@ class EvalConfig:
     window_size: int = 100
     dedup_cache_size: int = 256
     run_id: str = "default"
+    expected_models: Optional[Mapping[str, str]] = None
 
 
 @dataclass
@@ -858,8 +883,14 @@ class SimEvaluator:
         self.cfg = config or EvalConfig()
         if self.cfg.mode not in ("freeze", "patrol"):
             raise ValueError("mode must be 'freeze' or 'patrol'")
+        self.expected_models, self.model_by_target, self.target_order = resolve_expected_models(
+            self.cfg.expected_models
+        )
         self.gt = GroundTruthTracker(
-            self.cfg.gt_ttl_s, self.cfg.freeze_stable_tol_cm, self.cfg.freeze_stable_reads
+            self.cfg.gt_ttl_s,
+            self.cfg.freeze_stable_tol_cm,
+            self.cfg.freeze_stable_reads,
+            expected_models=self.expected_models,
         )
         self._seen: "OrderedDict[Tuple[str, str, str, float], None]" = OrderedDict()
         self._last_source_time: Dict[Tuple[str, str], float] = {}
@@ -880,7 +911,9 @@ class SimEvaluator:
     def ingest_telemetry(
         self, raw: Any, now: float, source_id: str = "telemetry"
     ) -> IngestResult:
-        parsed = parse_telemetry_payload(raw, self.cfg.expected_side)
+        parsed = parse_telemetry_payload(
+            raw, self.cfg.expected_side, target_order=self.target_order
+        )
         if not parsed.ok:
             self.rejected[parsed.reason or "invalid"] += 1
             return IngestResult(False, parsed.reason)
@@ -918,12 +951,17 @@ class SimEvaluator:
     def _settle(self, parsed: ParsedTelemetry, now: float) -> FrameEvalResult:
         mode = self.cfg.mode
         gt = self.gt.snapshot(now, mode)
-        frame = FrameEvalResult(mode=mode, status="ok", source_time=float(parsed.source_time))
+        frame = FrameEvalResult(
+            mode=mode,
+            status="ok",
+            source_time=float(parsed.source_time),
+            expected=len(self.target_order),
+        )
         frame.unexpected_valid_ids = list(parsed.unexpected_valid_ids)
         frame.valid_gt = sum(1 for g in gt.values() if g.valid)
         frame.no_gt = frame.expected - frame.valid_gt
 
-        for target in TARGET_ORDER:
+        for target in self.target_order:
             g = gt[target]
             gt_xy = (g.x_cm, g.y_cm) if g.valid else None
             rob = RobotEval(target, g.status, gt_xy)
@@ -1050,7 +1088,7 @@ class SimEvaluator:
         head += f" settled={self.settled_count} rejected={rejected}{suffix}"
 
         parts = []
-        for t in TARGET_ORDER:
+        for t in self.target_order:
             r = f.per_robot[t]
             gt_txt = f"GT=({r.gt_xy[0]:.1f},{r.gt_xy[1]:.1f})" if r.gt_xy else f"GT=---({r.gt_status})"
             vis_txt = f"Vis=({r.vis_xy[0]:.1f},{r.vis_xy[1]:.1f})" if r.vis_xy else "Vis=---"
@@ -1151,6 +1189,7 @@ def parse_sim_eval_payload(
     raw: Any,
     expected_side: Optional[str] = None,
     expected_run_id: Optional[str] = None,
+    target_order: Sequence[str] = TARGET_ORDER,
 ) -> ParsedSimEval:
     payload = raw
     if isinstance(raw, (bytes, bytearray)):
@@ -1216,7 +1255,7 @@ def parse_sim_eval_payload(
         fps=float(fps) if is_finite_number(fps) else None,
         source_time=float(source_time) if is_finite_number(source_time) else None,
     )
-    for target in TARGET_ORDER:
+    for target in target_order:
         entry, why = _parse_entry(target, robots.get(target))
         if entry is None:
             parsed.invalid_entries[target] = why or "invalid"
@@ -1226,7 +1265,7 @@ def parse_sim_eval_payload(
         return ParsedSimEval(False, "all_invalid_robots", run_id=run_id, side=side, sim_epoch=sim_epoch)
 
     for key, val in robots.items():
-        if key not in TARGET_ORDER and isinstance(val, dict) and val.get("valid") is True:
+        if key not in target_order and isinstance(val, dict) and val.get("valid") is True:
             parsed.unexpected_valid_ids.append(str(key))
     parsed.unexpected_valid_ids.sort()
     return parsed
@@ -1248,6 +1287,7 @@ class StageBConfig:
     pending_maxlen: int = 200
     window_size: int = 200
     jsonl_path: Optional[str] = None
+    expected_models: Optional[Mapping[str, str]] = None
 
 
 @dataclass
@@ -1324,13 +1364,14 @@ class _PendingFrame:
 class _AggregateAccumulator:
     """不可变分桶累计器：分别维护当前 epoch 全量与全程累计统计。"""
 
-    def __init__(self) -> None:
+    def __init__(self, n_targets: int = len(TARGET_ORDER)) -> None:
+        self.n_targets = max(1, int(n_targets))
         self.reset()
 
     def reset(self) -> None:
         self.frames = 0
         self.all_missing_frames = 0
-        self.expected_slots = 0  # N = frames * 6
+        self.expected_slots = 0  # N = frames * N_targets
         self.gt_valid_slots = 0  # G
         self.measured_total = 0  # M
         self.paired_samples = 0  # P
@@ -1348,10 +1389,11 @@ class _AggregateAccumulator:
         self.measured_rejects: Counter = Counter()
 
     def add_frame(self, res: StageBFrameResult) -> None:
+        n_targets = len(res.per_robot) if res.per_robot else self.n_targets
         self.frames += 1
-        if res.missing == len(TARGET_ORDER):
+        if res.missing == n_targets:
             self.all_missing_frames += 1
-        self.expected_slots += len(TARGET_ORDER)
+        self.expected_slots += n_targets
         self.gt_valid_slots += res.gt_valid_slots
         self.measured_total += res.expected_samples
         self.paired_samples += res.paired_samples
@@ -1383,6 +1425,7 @@ class _AggregateAccumulator:
             "G": g_slots,
             "M": m_meas,
             "P": p_paired,
+            "P_pairs": p_paired,
             "expected_samples": m_meas,
             "paired_samples": p_paired,
             "unpaired_measured": self.unpaired_measured,
@@ -1429,10 +1472,14 @@ class StageBEvaluator:
         else:
             self.pairing_policy = "continuous_diag_interp"
 
+        self.expected_models, self.model_by_target, self.target_order = resolve_expected_models(
+            self.cfg.expected_models
+        )
         self.gt = GroundTruthTracker(
             gt_ttl_s=self.cfg.gt_ttl_s,
             freeze_stable_tol_cm=self.cfg.freeze_stable_tol_cm,
             freeze_stable_reads=self.cfg.freeze_stable_reads,
+            expected_models=self.expected_models,
         )
         self.clock = SimClockTracker()
         self.current_epoch = 1
@@ -1450,8 +1497,8 @@ class StageBEvaluator:
         self.dropped_counts: Counter = Counter()
 
         self._window: Deque[StageBFrameResult] = deque(maxlen=max(1, int(self.cfg.window_size)))
-        self._epoch_acc = _AggregateAccumulator()
-        self._total_acc = _AggregateAccumulator()
+        self._epoch_acc = _AggregateAccumulator(n_targets=len(self.target_order))
+        self._total_acc = _AggregateAccumulator(n_targets=len(self.target_order))
 
         self._rx_hist: Deque[Tuple[float, int]] = deque(maxlen=120)
         self._proc_hist: Deque[Tuple[float, int]] = deque(maxlen=120)
@@ -1539,6 +1586,7 @@ class StageBEvaluator:
             raw,
             expected_side=self.cfg.expected_side,
             expected_run_id=self.cfg.expected_run_id,
+            target_order=self.target_order,
         )
         if not parsed.ok:
             reason = parsed.reason or "invalid"
@@ -1601,7 +1649,7 @@ class StageBEvaluator:
             deadline = head.received_at + self.cfg.pending_wait_s
             expired = now >= deadline
             waiting_for_gt = False
-            for target in TARGET_ORDER:
+            for target in self.target_order:
                 q = self.gt.query_at(
                     target,
                     head.parsed.image_stamp_ns,
@@ -1654,7 +1702,7 @@ class StageBEvaluator:
             settled_mono_s=now,
         )
 
-        for target in TARGET_ORDER:
+        for target in self.target_order:
             q = self.gt.query_at(
                 target,
                 parsed.image_stamp_ns,
@@ -1734,7 +1782,7 @@ class StageBEvaluator:
                 if q.valid and gt_xy is not None:
                     rob.err_cm = math.hypot(entry.x_cm - gt_xy[0], entry.y_cm - gt_xy[1])
 
-        res.gt_pair_rate = res.gt_valid_slots / float(len(TARGET_ORDER))
+        res.gt_pair_rate = res.gt_valid_slots / float(len(self.target_order))
         if res.gt_valid_slots > 0:
             res.coverage = res.paired_samples / res.gt_valid_slots
         if res.expected_samples > 0:
@@ -1746,7 +1794,7 @@ class StageBEvaluator:
 
         if res.gt_valid_slots == 0:
             res.status = "pending_expired" if expired else "no_paired_gt"
-        elif res.missing == len(TARGET_ORDER):
+        elif res.missing == len(self.target_order):
             res.status = "all_missing"
         elif res.paired_samples == 0 and res.expected_samples > 0:
             res.status = "unpaired"
@@ -1784,10 +1832,12 @@ class StageBEvaluator:
             "rx_seq": res.rx_seq,
             "proc_seq": res.proc_seq,
             "image_stamp_ns": res.image_stamp_ns,
-            "N": len(TARGET_ORDER),
+            "N": len(self.target_order),
+            "N_expected": len(self.target_order),
             "G": res.gt_valid_slots,
             "M": res.expected_samples,
             "P": res.paired_samples,
+            "P_pairs": res.paired_samples,
             "expected_samples": res.expected_samples,
             "paired_samples": res.paired_samples,
             "unpaired_measured": res.unpaired_measured,
@@ -1930,7 +1980,7 @@ class StageBEvaluator:
         if self.last_frame is None:
             return head
         parts = []
-        for t in TARGET_ORDER:
+        for t in self.target_order:
             r = self.last_frame.per_robot[t]
             gt_p = f"GT=({r.gt_xy[0]:.1f},{r.gt_xy[1]:.1f})" if r.gt_xy else f"GT=---({r.gt_status})"
             vis_p = f"Vis=({r.vis_xy[0]:.1f},{r.vis_xy[1]:.1f})" if r.vis_xy else "Vis=---"
@@ -1940,7 +1990,12 @@ class StageBEvaluator:
         return head + " | " + " ; ".join(parts)
 
 
-def recompute_jsonl_summary(path: Path | str, *, epoch: Optional[int] = None) -> Dict[str, Any]:
+def recompute_jsonl_summary(
+    path: Path | str,
+    *,
+    epoch: Optional[int] = None,
+    target_order: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
     """离线核验单运行/单 epoch JSONL，字段定义与在线 epoch_summary 严格对齐。"""
     p = Path(path)
     seen_stamps: set[int] = set()
@@ -1960,11 +2015,20 @@ def recompute_jsonl_summary(path: Path | str, *, epoch: Optional[int] = None) ->
         if stamp in seen_stamps:
             raise ValueError(f"{p}:{line_no} duplicate image_stamp_ns {stamp}")
         seen_stamps.add(stamp)
-        acc.frames += 1
-        acc.expected_slots += len(TARGET_ORDER)
         robots = row["robots"]
+        row_targets = (
+            tuple(target_order)
+            if target_order is not None
+            else (
+                tuple(sorted(robots.keys(), key=canonical_target_sort_key))
+                if isinstance(robots, dict) and robots
+                else TARGET_ORDER
+            )
+        )
+        acc.frames += 1
+        acc.expected_slots += len(row_targets)
         all_missing = True
-        for target in TARGET_ORDER:
+        for target in row_targets:
             slot = robots[target]
             state = slot["state"]
             gt_ok = slot["gt_status"] == "ok" and slot["gt_xy"] is not None

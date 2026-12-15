@@ -37,7 +37,8 @@ from sim_eval import (  # noqa: E402
     sample_closed_route,
     world_to_referee_cm,
 )
-from sim_scenes import get_scene, rpy_to_quat, sample_closed_route_6dof  # noqa: E402
+import sim_scenes  # noqa: E402
+from sim_scenes import get_scene, rpy_to_quat, sample_closed_route_6dof, scene_expected_models  # noqa: E402
 
 import rclpy  # noqa: E402
 from gazebo_msgs.msg import EntityState  # noqa: E402
@@ -94,6 +95,11 @@ class SimPatrolAndEvalNode(Node):
             if (self.scene_name != "legacy" or self.scene_file is not None)
             else None
         )
+        self.expected_models = (
+            scene_expected_models(self.scene_specs)
+            if self.scene_specs is not None
+            else dict(EXPECTED_MODELS)
+        )
 
         self.lock = threading.Lock()
         self.clock_tracker = SimClockTracker()
@@ -107,6 +113,7 @@ class SimPatrolAndEvalNode(Node):
                 freeze_stable_reads=args.freeze_stable_reads,
                 window_size=args.window_size,
                 run_id=args.run_id,
+                expected_models=self.expected_models,
             )
         )
         self.stage_b: Optional[StageBEvaluator] = None
@@ -127,6 +134,7 @@ class SimPatrolAndEvalNode(Node):
                     pending_wait_s=float(getattr(args, "pending_wait_s", 0.6)),
                     window_size=max(100, int(args.window_size)),
                     jsonl_path=jsonl_raw or None,
+                    expected_models=self.expected_models,
                 )
             )
         self.write_tracker = InFlightRequestTracker(timeout_s=args.service_timeout)
@@ -402,7 +410,7 @@ class SimPatrolAndEvalNode(Node):
                 self.read_tracker.record_service_unavailable(now)
             else:
                 self.read_tracker.mark_service_available()
-                for model_name in EXPECTED_MODELS:
+                for model_name in self.expected_models:
                     generation = self.read_tracker.issue(model_name, now)
                     if generation is None:
                         continue
@@ -579,7 +587,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--motion-source", default="", help="阶段 B 运动驱动来源标注（可选）")
     p.add_argument("--max-align-dt-ms", type=float, default=80.0, help="阶段 B 真值括号最大邻近时间差 ms")
     p.add_argument("--pending-wait-s", type=float, default=0.6, help="阶段 B 图像先于真值等待上限 s")
-    p.add_argument("--scene", default="legacy", choices=("legacy", "candidate_c2"), help="巡逻与出生场景名")
+    p.add_argument("--scene", default="legacy", choices=sorted(sim_scenes.BUILTIN_SCENES), help="巡逻与出生场景名")
     p.add_argument("--scene-file", default="", help="可选共享 scene.json 路径（覆盖 --scene）")
     p.add_argument("--run-id", default=f"run-{os.getpid()}", help="本次运行标识（用于去重键）")
     return p

@@ -919,6 +919,7 @@ class MyUI(QWidget):
 
     def button4_clicked(self):
         # 按钮4点击事件
+        self.T = []
         print(self.image_points)
         print(self.map_points)
         matrices = []

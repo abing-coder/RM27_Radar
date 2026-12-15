@@ -258,9 +258,85 @@ def _build_candidate_c2_scene() -> Dict[str, RobotRouteSpec]:
     return out
 
 
+def _build_rules_2027_8car_scene() -> Dict[str, RobotRouteSpec]:
+    """Build 8-car scene extending candidate_c2 with R7 and B7 sentries on flat crowned cad_0."""
+    out = dict(_build_candidate_c2_scene())
+    extra_specs = [
+        (
+            "r7",
+            "red",
+            "7",
+            "R7",
+            "cad_0",
+            [(-8.2, 2.2), (-5.2, 2.2), (-5.2, 1.6), (-8.2, 1.6)],
+            1.1,
+            "Flat crowned cad_0 red north open lane for R7 sentry (avoids cad_69 mound & cad_21 skirt at y>=2.9)",
+        ),
+        (
+            "b7",
+            "blue",
+            "7",
+            "B7",
+            "cad_0",
+            [(8.2, -2.2), (5.2, -2.2), (5.2, -1.6), (8.2, -1.6)],
+            1.1,
+            "Flat crowned cad_0 blue south open lane for B7 sentry (avoids cad_70 mound & cad_22 skirt at y<=-2.9)",
+        ),
+    ]
+    for code, team, number, target, zone, xy_list, speed, notes in extra_specs:
+        model_name = f"rm_robot_{code}"
+        wps = _make_crowned_wps(xy_list, zone)
+        out[model_name] = RobotRouteSpec(
+            code=code,
+            model_name=model_name,
+            team=team,
+            number=number,
+            target=target,
+            spawn_pose=wps[0],
+            waypoints=wps,
+            speed_mps=speed,
+            support_zone=zone,
+            notes=notes,
+        )
+    return out
+
+
+_CANONICAL_TARGET_RANK: Dict[str, Tuple[int, int, str]] = {
+    "R1": (0, 1, "R1"),
+    "R2": (0, 2, "R2"),
+    "R3": (0, 3, "R3"),
+    "R4": (0, 4, "R4"),
+    "R5": (0, 5, "R5"),
+    "R7": (0, 7, "R7"),
+    "B1": (1, 1, "B1"),
+    "B2": (1, 2, "B2"),
+    "B3": (1, 3, "B3"),
+    "B4": (1, 4, "B4"),
+    "B5": (1, 5, "B5"),
+    "B7": (1, 7, "B7"),
+}
+
+
+def scene_expected_models(specs: Dict[str, RobotRouteSpec]) -> Dict[str, str]:
+    """Return ordered {gazebo_model_name: target_id} mapping for a scene spec dict."""
+    return {
+        model_name: spec.target
+        for model_name, spec in sorted(
+            specs.items(),
+            key=lambda kv: _CANONICAL_TARGET_RANK.get(kv[1].target, (2, 999, kv[1].target)),
+        )
+    }
+
+
+def scene_target_order(specs: Dict[str, RobotRouteSpec]) -> Tuple[str, ...]:
+    """Return canonical ordered target tuple (Red then Blue) for a scene spec dict."""
+    return tuple(scene_expected_models(specs).values())
+
+
 BUILTIN_SCENES: Dict[str, Dict[str, RobotRouteSpec]] = {
     "legacy": _build_legacy_scene(),
     "candidate_c2": _build_candidate_c2_scene(),
+    "rules_2027_8car": _build_rules_2027_8car_scene(),
 }
 
 

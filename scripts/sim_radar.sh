@@ -21,6 +21,10 @@ SCENE="legacy"
 SCENE_FILE=""
 WORLD_FILE_OVERRIDE=""
 SIM_DIAG_DIR=""
+RUN_DIR=""
+KEEP_RUN_DIR=false
+ROS_DOMAIN_ID_OVERRIDE=""
+GAZEBO_PORT_OVERRIDE=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -89,6 +93,22 @@ while [[ $# -gt 0 ]]; do
       SIM_DIAG_DIR="${2:-}"
       shift 2
       ;;
+    --run-dir)
+      RUN_DIR="${2:-}"
+      shift 2
+      ;;
+    --keep-run-dir)
+      KEEP_RUN_DIR=true
+      shift
+      ;;
+    --ros-domain-id)
+      ROS_DOMAIN_ID_OVERRIDE="${2:-}"
+      shift 2
+      ;;
+    --gazebo-port)
+      GAZEBO_PORT_OVERRIDE="${2:-}"
+      shift 2
+      ;;
     -h|--help)
       cat <<'EOF'
 Usage: ./scripts/sim_radar.sh [OPTIONS]
@@ -100,16 +120,20 @@ Options:
   --show-camera     When used with --no-vision, open a standalone first-person ROS 2 camera viewer window
   --software-gui    Force software OpenGL (LIBGL_ALWAYS_SOFTWARE=1) for gzclient GUI
   --no-vision       Launch Gazebo + patrolling robots only (skip radar_vision_cpp)
-  --calibrate       Launch Gazebo + frozen robots + python/calibration.py --config configs/sim.yaml
+  --calibrate       Launch Gazebo + frozen robots + python/calibration.py --config <run_dir>/sim.yaml
   --freeze          Keep simulated robots stationary
   --run-id ID       Shared run_id between sim_patrol_and_eval and radar_vision_cpp
   --eval-jsonl PATH Save Stage B per-frame pairing records to JSONL
   --motion-mode M   Stage B GT pairing mode: discrete (default) or continuous
   --gt-rate HZ      GetEntityState readback rate in Hz (default: 40 patrol / 10 freeze)
-  --scene NAME      Robot scene name: legacy (default) or candidate_c2
+  --scene NAME      Robot scene name: legacy (default), candidate_c2, or rules_2027_8car
   --scene-file PATH Optional shared scene JSON overriding --scene
   --world-file PATH Optional .world path overriding default side world
   --sim-diag-dir D  Optional directory for C++ per-frame forensic JSONL & JPGs
+  --run-dir PATH    Isolated runtime directory for copied sim.yaml, generated worlds, and logs
+  --keep-run-dir    Preserve temporary auto-created run directory on exit
+  --ros-domain-id N Export isolated ROS_DOMAIN_ID for Gazebo and ROS 2 nodes
+  --gazebo-port P   Export isolated GAZEBO_MASTER_URI=http://127.0.0.1:P
 EOF
       exit 0
       ;;
@@ -120,19 +144,49 @@ EOF
   esac
 done
 
-if [[ -n "$WORLD_FILE_OVERRIDE" ]]; then
-  WORLD_FILE="$WORLD_FILE_OVERRIDE"
-elif [[ "$SIDE" == "R" ]]; then
-  WORLD_FILE="$REPO_ROOT/sim/gazebo/worlds/rmuc2027_radar_red.world"
-elif [[ "$SIDE" == "B" ]]; then
-  WORLD_FILE="$REPO_ROOT/sim/gazebo/worlds/rmuc2027_radar_blue.world"
+AUTO_RUN_DIR=false
+if [[ -z "$RUN_DIR" ]]; then
+  RUN_DIR="$(mktemp -d /tmp/rm27_sim_run.XXXXXX)"
+  AUTO_RUN_DIR=true
 else
+  mkdir -p "$RUN_DIR"
+fi
+
+if [[ -n "$ROS_DOMAIN_ID_OVERRIDE" ]]; then
+  export ROS_DOMAIN_ID="$ROS_DOMAIN_ID_OVERRIDE"
+fi
+if [[ -n "$GAZEBO_PORT_OVERRIDE" ]]; then
+  export GAZEBO_MASTER_URI="http://127.0.0.1:${GAZEBO_PORT_OVERRIDE}"
+fi
+
+if [[ "$SIDE" != "R" && "$SIDE" != "B" ]]; then
   echo "Invalid --side '$SIDE' (must be B or R)" >&2
   exit 1
 fi
 
-# Sync configs/sim.yaml global.state when requested
-python3 - "$REPO_ROOT/configs/sim.yaml" "$SIDE" <<'PY'
+if [[ -n "$WORLD_FILE_OVERRIDE" ]]; then
+  WORLD_FILE="$WORLD_FILE_OVERRIDE"
+elif [[ "$SCENE" != "legacy" || -n "$SCENE_FILE" ]]; then
+  GEN_ARGS=(--scene "$SCENE" --worlds-only --output-dir "$RUN_DIR/worlds")
+  if [[ -n "$SCENE_FILE" ]]; then
+    GEN_ARGS+=(--scene-file "$SCENE_FILE")
+  fi
+  python3 "$REPO_ROOT/sim/scripts/generate_sim_assets.py" "${GEN_ARGS[@]}"
+  if [[ "$SIDE" == "R" ]]; then
+    WORLD_FILE="$RUN_DIR/worlds/rmuc2027_radar_red.world"
+  else
+    WORLD_FILE="$RUN_DIR/worlds/rmuc2027_radar_blue.world"
+  fi
+elif [[ "$SIDE" == "R" ]]; then
+  WORLD_FILE="$REPO_ROOT/sim/gazebo/worlds/rmuc2027_radar_red.world"
+else
+  WORLD_FILE="$REPO_ROOT/sim/gazebo/worlds/rmuc2027_radar_blue.world"
+fi
+
+# Copy configs/sim.yaml into isolated RUN_DIR and sync global.state there only
+RUN_SIM_YAML="$RUN_DIR/sim.yaml"
+cp "$REPO_ROOT/configs/sim.yaml" "$RUN_SIM_YAML"
+python3 - "$RUN_SIM_YAML" "$SIDE" <<'PY'
 import re, sys
 path, side = sys.argv[1], sys.argv[2]
 with open(path, "r", encoding="utf-8") as f:
@@ -220,10 +274,16 @@ cleanup() {
     fi
   done
   wait 2>/dev/null || true
+  if [[ "$AUTO_RUN_DIR" == true && "$KEEP_RUN_DIR" == false && -n "$RUN_DIR" && -d "$RUN_DIR" ]]; then
+    rm -rf "$RUN_DIR"
+  fi
 }
 trap cleanup EXIT INT TERM
 
-echo "[sim_radar] Starting gzserver: $WORLD_FILE"
+GZSERVER_LOG="$RUN_DIR/gzserver.log"
+GZCLIENT_LOG="$RUN_DIR/gzclient.log"
+
+echo "[sim_radar] Starting gzserver: $WORLD_FILE (log: $GZSERVER_LOG)"
 GZ_CMD=(gzserver --verbose -s libgazebo_ros_init.so -s libgazebo_ros_factory.so "$WORLD_FILE")
 if [[ "$HEADLESS" == true ]]; then
   export LIBGL_ALWAYS_SOFTWARE="${LIBGL_ALWAYS_SOFTWARE:-1}"
@@ -231,7 +291,7 @@ if [[ "$HEADLESS" == true ]]; then
     GZ_CMD=(xvfb-run -a -s "-screen 0 1280x720x24" "${GZ_CMD[@]}")
   fi
 fi
-"${GZ_CMD[@]}" >/tmp/rm27_gzserver.log 2>&1 &
+"${GZ_CMD[@]}" >"$GZSERVER_LOG" 2>&1 &
 GZ_PID=$!
 PIDS+=("$GZ_PID")
 
@@ -240,8 +300,8 @@ echo "[sim_radar] Waiting for Gazebo camera topic /radar/camera/image_raw..."
 TOPIC_READY=false
 for _ in $(seq 1 40); do
   if ! kill -0 "$GZ_PID" 2>/dev/null; then
-    echo "[sim_radar] gzserver exited unexpectedly. Log tail:" >&2
-    tail -n 30 /tmp/rm27_gzserver.log >&2 || true
+    echo "[sim_radar] gzserver exited unexpectedly. Log tail ($GZSERVER_LOG):" >&2
+    tail -n 30 "$GZSERVER_LOG" >&2 || true
     exit 1
   fi
   if ros2 topic list 2>/dev/null | grep -qx "/radar/camera/image_raw"; then
@@ -251,8 +311,8 @@ for _ in $(seq 1 40); do
   sleep 0.5
 done
 if [[ "$TOPIC_READY" != true ]]; then
-  echo "[sim_radar] Timed out waiting for /radar/camera/image_raw. Log tail:" >&2
-  tail -n 30 /tmp/rm27_gzserver.log >&2 || true
+  echo "[sim_radar] Timed out waiting for /radar/camera/image_raw. Log tail ($GZSERVER_LOG):" >&2
+  tail -n 30 "$GZSERVER_LOG" >&2 || true
   exit 1
 fi
 
@@ -265,13 +325,13 @@ if [[ "$HEADLESS" == false && "$NO_GAZEBO_GUI" == false ]]; then
   QT_QPA_PLATFORM=xcb \
   QT_X11_NO_MITSHM=1 \
   LIBGL_ALWAYS_SOFTWARE="$GUI_SW_VAL" \
-  gzclient --verbose >/tmp/rm27_gzclient.log 2>&1 &
+  gzclient --verbose >"$GZCLIENT_LOG" 2>&1 &
   GZCLIENT_PID=$!
   PIDS+=("$GZCLIENT_PID")
   sleep 3.0
   if ! kill -0 "$GZCLIENT_PID" 2>/dev/null; then
-    echo "[sim_radar] Warning: gzclient exited early! Log (/tmp/rm27_gzclient.log):" >&2
-    tail -n 25 /tmp/rm27_gzclient.log >&2 || true
+    echo "[sim_radar] Warning: gzclient exited early! Log ($GZCLIENT_LOG):" >&2
+    tail -n 25 "$GZCLIENT_LOG" >&2 || true
   fi
 fi
 
@@ -304,7 +364,7 @@ PIDS+=($!)
 
 if [[ "$CALIBRATE" == true ]]; then
   echo "[sim_radar] Launching interactive calibration on sim camera..."
-  python3 "$REPO_ROOT/python/calibration.py" --config "$REPO_ROOT/configs/sim.yaml"
+  python3 "$REPO_ROOT/python/calibration.py" --config "$RUN_SIM_YAML"
 elif [[ "$NO_VISION" == true ]]; then
   if [[ "$SHOW_CAMERA" == true && "$HEADLESS" == false ]]; then
     echo "[sim_radar] Launching standalone first-person camera viewer (/radar/camera/image_raw)..."
@@ -319,7 +379,7 @@ else
     echo "C++ binary not found at $BIN. Build with -DRADAR_ENABLE_ROS2=ON first." >&2
     exit 1
   fi
-  VISION_ARGS=(--config "$REPO_ROOT/configs/sim.yaml" --sim-eval-topic "$EVAL_TOPIC" --sim-run-id "$RUN_ID")
+  VISION_ARGS=(--config "$RUN_SIM_YAML" --sim-eval-topic "$EVAL_TOPIC" --sim-run-id "$RUN_ID")
   if [[ -n "$SIM_DIAG_DIR" ]]; then
     VISION_ARGS+=(--sim-diag-dir "$SIM_DIAG_DIR")
   fi
