@@ -90,3 +90,138 @@ def test_e3_rm27_class_contract_and_export_if_torch_available(tmp_path: Path) ->
     assert meta["classes"] == ["1", "2", "3", "4", "7", "reject"]
     assert Path(meta["variants"]["fp16"]["xml_path"]).is_file()
     assert Path(meta["variants"]["fp32"]["xml_path"]).is_file()
+
+
+def test_p4_manifest_dedup_cluster_and_no_cross_split_leakage(tmp_path: Path) -> None:
+    import cv2
+    import numpy as np
+    import export_crops_and_manifest as ecm
+
+    # Build 2 runs: run_train has 10 identical + 2 distinct crops; run_test has 1 unique + 1 identical leak
+    runs_dir = tmp_path / "runs"
+    for ridx, (rname, rsplit, side) in enumerate([("run_tr", "train", "B"), ("run_val", "val", "R"), ("run_te", "blind_test", "B")]):
+        crops = runs_dir / rname / "crops"
+        crops.mkdir(parents=True, exist_ok=True)
+        # Deterministic synthetic pattern per run + shared leak pattern
+        rng = np.random.default_rng(100 + ridx)
+        base = rng.integers(20, 230, size=(32, 32, 3), dtype=np.uint8)
+        cv2.putText(base, str(ridx + 1), (6, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+        for rep in range(5):
+            cv2.imwrite(str(crops / f"uniq_{rep}.png"), base)
+
+        roi = np.zeros((48, 48, 3), dtype=np.uint8)
+        roi[10:38, 10:38] = (20 + ridx * 50, 80, 200)
+        cv2.imwrite(str(crops / "empty_roi.png"), roi)
+
+        # Shared duplicate image placed into both train and blind_test to verify quarantine/zero-leakage
+        shared = np.full((28, 28, 3), 77, dtype=np.uint8)
+        cv2.rectangle(shared, (4, 4), (24, 24), (255, 0, 0), 2)
+        cv2.imwrite(str(crops / "shared.png"), shared)
+
+    raw_records = []
+    for rname, rsplit, side, td in [
+        ("run_tr", "train", "B", "1"),
+        ("run_val", "val", "R", "3"),
+        ("run_te", "blind_test", "B", "7"),
+    ]:
+        for rep in range(5):
+            raw_records.append(
+                {
+                    "run_id": rname,
+                    "split": rsplit,
+                    "scenario": "test_scen",
+                    "camera_side": side,
+                    "capture_mode": "patrol",
+                    "source_domain": "sim_gazebo",
+                    "frame_idx": rep + 1,
+                    "track_id": 1,
+                    "has_armor_candidate": True,
+                    "armor_crop_path": str(runs_dir / rname / "crops" / f"uniq_{rep}.png"),
+                    "roi_crop_path": str(runs_dir / rname / "crops" / "empty_roi.png"),
+                    "raw_armor_class": f"{side}{td}",
+                    "raw_armor_conf": 0.65,
+                    "true_digit": td,
+                    "true_target": f"{side}{td}",
+                    "label_source": "independent_gt_box",
+                    "review_status": "verified",
+                    "license_info": "internal_sim",
+                }
+            )
+        # Empty-armor visible box entry
+        raw_records.append(
+            {
+                "run_id": rname,
+                "split": rsplit,
+                "scenario": "test_scen",
+                "camera_side": side,
+                "capture_mode": "patrol",
+                "source_domain": "sim_gazebo",
+                "frame_idx": 99,
+                "track_id": 2,
+                "has_armor_candidate": False,
+                "armor_crop_path": "",
+                "roi_crop_path": str(runs_dir / rname / "crops" / "empty_roi.png"),
+                "raw_armor_class": "",
+                "raw_armor_conf": 0.0,
+                "true_digit": "4",
+                "true_target": f"{side}4",
+                "label_source": "independent_gt_box",
+                "review_status": "verified",
+                "license_info": "internal_sim",
+            }
+        )
+        raw_records.append(
+            {
+                "run_id": rname,
+                "split": rsplit,
+                "scenario": "test_scen",
+                "camera_side": side,
+                "capture_mode": "patrol",
+                "source_domain": "sim_gazebo",
+                "frame_idx": 50,
+                "track_id": 3,
+                "has_armor_candidate": True,
+                "armor_crop_path": str(runs_dir / rname / "crops" / "shared.png"),
+                "roi_crop_path": str(runs_dir / rname / "crops" / "empty_roi.png"),
+                "raw_armor_class": "B1",
+                "raw_armor_conf": 0.50,
+                "true_digit": td,
+                "true_target": f"{side}{td}",
+                "label_source": "independent_gt_box",
+                "review_status": "verified",
+                "license_info": "internal_sim",
+            }
+        )
+
+    out_csv = tmp_path / "manifest.csv"
+    out_summary = tmp_path / "manifest_summary.json"
+    out_gate = tmp_path / "quality_gate.json"
+    summary = ecm.build_dedup_dataset_manifest(
+        raw_records, out_csv=out_csv, out_summary=out_summary, out_quality_gate=out_gate
+    )
+    # 5 repeats of uniq_0..4 collapse into 1 unique content/pixel/cluster per run!
+    # Plus shared.png across splits must be resolved with ZERO cross-split leakage
+    assert summary["cross_split_leakage"]["content_sha256"] == 0
+    assert summary["cross_split_leakage"]["pixel_sha256"] == 0
+    assert summary["cross_split_leakage"]["near_dup_cluster_id"] == 0
+    assert summary["cross_split_leakage"]["run_id"] == 0
+    assert summary["empty_armor_visible_entries"] == 3
+    gate = json.loads(out_gate.read_text(encoding="utf-8"))
+    assert "gate_passed" in gate
+    assert gate["cross_split_leakage"]["near_dup_cluster_id"] == 0
+
+
+def test_p4_missing_inputs_and_no_hardcoded_scratch_paths(tmp_path: Path) -> None:
+    import export_crops_and_manifest as ecm
+
+    repo_root = Path(__file__).resolve().parents[1]
+    for rel in (
+        "tools/digit_verifier/export_crops_and_manifest.py",
+        "tools/digit_verifier/export_mobilenetv2_ov.py",
+        "sim/scripts/run_e1a_forensics.py",
+    ):
+        txt = (repo_root / rel).read_text(encoding="utf-8")
+        assert "/home/abing/.gemini/" not in txt, f"Hardcoded user scratch path left in {rel}"
+
+    with pytest.raises((FileNotFoundError, SystemExit)):
+        ecm.main(["--e1a-root", str(tmp_path / "missing_dir"), "--out-csv", str(tmp_path / "m.csv"), "--out-json", str(tmp_path / "s.json")])

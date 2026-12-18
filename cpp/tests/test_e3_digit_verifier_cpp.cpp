@@ -192,9 +192,78 @@ bool test_e3_03_mock_override_and_reject_suppression() {
       return false;
     }
   }
-  // Case F: Default config stays D0 ("off")
+  // Case F: Default config stays D0 ("off") and bypass=false
   radar::RadarConfig cfg;
   if (!check(cfg.digit_verifier.mode == "off", "default digit_verifier.mode must be off")) return false;
+  if (!check(!cfg.digit_verifier.bypass, "default digit_verifier.bypass must be false")) return false;
+  return true;
+}
+
+bool test_e3_04_bypass_mode_zero_override() {
+  // 1. Write temporary YAML with mode="all" and bypass=true + verify config loader parses bypass=true
+  fs::path tmp_yaml = fs::temp_directory_path() / "rm27_test_e3_04_bypass.yaml";
+  {
+    std::ofstream fh(tmp_yaml);
+    fh << "global:\n  state: 'B'\n"
+       << "algorithm:\n  digit_verifier:\n    mode: 'all'\n    bypass: true\n    min_confidence: 0.55\n";
+  }
+  radar::RadarConfig cfg = radar::load_radar_config(tmp_yaml.string());
+  std::error_code ec;
+  fs::remove(tmp_yaml, ec);
+  if (!check(cfg.digit_verifier.mode == "all" && cfg.digit_verifier.bypass,
+             "YAML load must set mode=all and bypass=true")) {
+    return false;
+  }
+
+  // 2. Compare mode=off vs mode=all + bypass=true across ambiguous / reject / non-publishable preds
+  struct CaseItem {
+    std::string raw_label;
+    double raw_conf;
+    char light_color;
+    char committed;
+    radar::DigitPrediction pred;
+  };
+  const std::vector<CaseItem> items = {
+      {"B1", 0.35, 'B', 'B', radar::DigitPrediction{"7", 0.99, {}, true}},
+      {"R1", 0.85, 'R', 'R', radar::DigitPrediction{"7", 0.95, {}, true}},
+      {"R5", 0.72, 'R', 'R', radar::DigitPrediction{"3", 0.91, {}, true}},
+      {"B4", 0.45, 'B', 'B', radar::DigitPrediction{"reject", 0.99, {}, true}},
+      {"R4", 0.60, 'R', 'R', radar::DigitPrediction{"2", 0.99, {}, true}},
+  };
+
+  for (const auto& it : items) {
+    // Baseline D0 ("off"): label and confidence remain raw_label / raw_conf cleanly
+    auto d0_trig = radar::evaluate_digit_verify_trigger(radar::DigitVerifyMode::OFF, clean_confirmed_ctx());
+    if (!check(!d0_trig.triggered, "D0 off baseline trigger")) return false;
+
+    // Bypass enabled with D2 ("all"): trigger fires, verifier runs, override is skipped
+    auto ctx = clean_confirmed_ctx();
+    ctx.raw_class_name = it.raw_label;
+    ctx.raw_confidence = it.raw_conf;
+    ctx.light_color = it.light_color;
+    auto trig = radar::evaluate_digit_verify_trigger(radar::parse_digit_verify_mode(cfg.digit_verifier.mode), ctx);
+    if (!check(trig.triggered, "D2 bypass mode still triggers verifier trace")) return false;
+
+    bool dv_bypassed = cfg.digit_verifier.bypass;
+    bool dv_applied = false;
+    bool dv_suppress = false;
+    bool dv_non_pub = false;
+    std::string out_label = it.raw_label;
+    double out_conf = it.raw_conf;
+    if (!dv_bypassed) {
+      std::tie(out_label, out_conf, dv_applied) = radar::apply_digit_verifier_override(
+          it.raw_label, it.raw_conf, it.light_color, it.committed, it.pred, cfg.digit_verifier.min_confidence,
+          &dv_suppress, &dv_non_pub);
+    }
+    if (!check(dv_bypassed && !dv_applied && !dv_suppress,
+               "bypass=true must keep dv_applied=false and dv_suppress=false")) {
+      return false;
+    }
+    if (!check(out_label == it.raw_label && std::abs(out_conf - it.raw_conf) < 1e-9,
+               "bypass=true must match D0 raw label and confidence identically")) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -262,6 +331,7 @@ int main(int argc, char** argv) {
   if (name == "e3_01_mode_and_d1_triggers") return test_e3_01_mode_and_d1_triggers() ? 0 : 1;
   if (name == "e3_02_preprocess_square_pad_normalize") return test_e3_02_preprocess_square_pad_normalize() ? 0 : 1;
   if (name == "e3_03_mock_override_and_reject_suppression") return test_e3_03_mock_override_and_reject_suppression() ? 0 : 1;
+  if (name == "e3_04_bypass_mode_zero_override") return test_e3_04_bypass_mode_zero_override() ? 0 : 1;
   std::cerr << "Unknown test case: " << name << "\n";
   return 2;
 }

@@ -166,7 +166,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument(
         "--out-dir",
         type=Path,
-        default=Path("/home/abing/.gemini/antigravity/brain/e5bdb089-7557-4fba-a15c-fe723cc02851/scratch/stage_e3_logs/ov_benchmark"),
+        required=True,
     )
     parser.add_argument("--input-size", type=int, default=64)
     parser.add_argument("--device", default="CPU")

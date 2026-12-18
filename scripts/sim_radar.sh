@@ -21,6 +21,7 @@ SCENE="legacy"
 SCENE_FILE=""
 WORLD_FILE_OVERRIDE=""
 SIM_DIAG_DIR=""
+SIM_DIAG_SAVE_CROPS=false
 RUN_DIR=""
 KEEP_RUN_DIR=false
 ROS_DOMAIN_ID_OVERRIDE=""
@@ -93,6 +94,10 @@ while [[ $# -gt 0 ]]; do
       SIM_DIAG_DIR="${2:-}"
       shift 2
       ;;
+    --sim-diag-save-crops)
+      SIM_DIAG_SAVE_CROPS=true
+      shift
+      ;;
     --run-dir)
       RUN_DIR="${2:-}"
       shift 2
@@ -130,6 +135,7 @@ Options:
   --scene-file PATH Optional shared scene JSON overriding --scene
   --world-file PATH Optional .world path overriding default side world
   --sim-diag-dir D  Optional directory for C++ per-frame forensic JSONL & JPGs
+  --sim-diag-save-crops Save lossless PNG ROI & armor crops for every diag frame
   --run-dir PATH    Isolated runtime directory for copied sim.yaml, generated worlds, and logs
   --keep-run-dir    Preserve temporary auto-created run directory on exit
   --ros-domain-id N Export isolated ROS_DOMAIN_ID for Gazebo and ROS 2 nodes
@@ -382,6 +388,9 @@ else
   VISION_ARGS=(--config "$RUN_SIM_YAML" --sim-eval-topic "$EVAL_TOPIC" --sim-run-id "$RUN_ID")
   if [[ -n "$SIM_DIAG_DIR" ]]; then
     VISION_ARGS+=(--sim-diag-dir "$SIM_DIAG_DIR")
+    if [[ "$SIM_DIAG_SAVE_CROPS" == true ]]; then
+      VISION_ARGS+=(--sim-diag-save-crops)
+    fi
   fi
   if [[ "$HEADLESS" == true ]]; then
     VISION_ARGS+=(--headless)

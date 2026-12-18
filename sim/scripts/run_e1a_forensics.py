@@ -30,9 +30,6 @@ from sim_scenes import RobotRouteSpec, get_scene, save_scene_json  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SIM_RADAR_SH = REPO_ROOT / "scripts" / "sim_radar.sh"
-DEFAULT_OUTPUT_DIR = Path(
-    "/home/abing/.gemini/antigravity/brain/e5bdb089-7557-4fba-a15c-fe723cc02851/scratch/stage_e1a_logs"
-)
 
 
 @dataclass(frozen=True)
@@ -505,7 +502,7 @@ def run_single_scenario(
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Run isolated RM27 E1a Gazebo static confusion forensics")
-    parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
+    parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--scenarios", nargs="*", default=None, help="Optional subset of scenario names to run")
     parser.add_argument("--min-frames", type=int, default=60)
     parser.add_argument("--max-wall-s", type=float, default=40.0)
