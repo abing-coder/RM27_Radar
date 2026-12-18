@@ -60,6 +60,7 @@ struct RadarConfig {
 
   struct {
     std::string mode = "off";  // "off" (D0), "conditional" (D1), "all" (D2)
+    bool bypass = false;       // log verifier predictions without overriding labels
     std::string model_path;
     std::string device = "CPU";
     int input_size = 64;

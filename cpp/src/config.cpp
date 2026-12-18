@@ -84,6 +84,7 @@ RadarConfig load_radar_config(const std::string& path) {
     }
     if (auto dv = alg["digit_verifier"]) {
       cfg.digit_verifier.mode = read_or<std::string>(dv, "mode", "off");
+      cfg.digit_verifier.bypass = read_or<bool>(dv, "bypass", false);
       cfg.digit_verifier.model_path = read_or<std::string>(dv, "model_path", "");
       cfg.digit_verifier.device = read_or<std::string>(dv, "device", "CPU");
       cfg.digit_verifier.input_size = std::max(16, read_or(dv, "input_size", 64));

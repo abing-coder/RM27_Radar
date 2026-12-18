@@ -33,17 +33,22 @@ nlohmann::json build_robots_json(const AlgorithmFrameResult& result, double sour
       std::string state = "missing";
       double conf = 0.0;
 
-      if (auto it = result.targets.find(name); it != result.targets.end()) {
-        const auto& t = it->second;
-        if (t.valid() && t.position_cm.has_value()) {
-          int px = static_cast<int>(std::llround(t.position_cm->x));
-          int py = static_cast<int>(std::llround(t.position_cm->y));
-          if ((px != 0 || py != 0) && px >= 0 && px <= 2800 && py >= 0 && py <= 1500) {
-            x = px;
-            y = py;
-            valid = true;
-            state = target_state_str(t.state);
-            conf = t.confidence;
+      const bool reserved_role = is_reserved_telemetry_role(name);
+      const bool official_role = is_official_roster_role(name);
+      if (!reserved_role && official_role) {
+        if (auto it = result.targets.find(name); it != result.targets.end()) {
+          const auto& t = it->second;
+          if (t.valid() && t.position_cm.has_value() &&
+              std::isfinite(t.position_cm->x) && std::isfinite(t.position_cm->y)) {
+            int px = static_cast<int>(std::llround(t.position_cm->x));
+            int py = static_cast<int>(std::llround(t.position_cm->y));
+            if ((px != 0 || py != 0) && px >= 0 && px <= 2800 && py >= 0 && py <= 1500) {
+              x = px;
+              y = py;
+              valid = true;
+              state = target_state_str(t.state);
+              conf = std::isfinite(t.confidence) ? t.confidence : 0.0;
+            }
           }
         }
       }
@@ -62,6 +67,28 @@ nlohmann::json build_robots_json(const AlgorithmFrameResult& result, double sour
 }
 
 }  // namespace
+
+std::map<std::string, int> count_serialization_blocked_targets(const AlgorithmFrameResult& result) {
+  std::map<std::string, int> blocked;
+  for (const auto& [name, t] : result.targets) {
+    if (!t.valid()) continue;
+    if (!is_official_roster_role(name) || is_reserved_telemetry_role(name)) {
+      blocked[name] += 1;
+      continue;
+    }
+    if (!t.position_cm.has_value() ||
+        !std::isfinite(t.position_cm->x) || !std::isfinite(t.position_cm->y)) {
+      blocked[name + ":non_finite"] += 1;
+      continue;
+    }
+    int px = static_cast<int>(std::llround(t.position_cm->x));
+    int py = static_cast<int>(std::llround(t.position_cm->y));
+    if ((px == 0 && py == 0) || px < 0 || px > 2800 || py < 0 || py > 1500) {
+      blocked[name + ":oob_or_zero"] += 1;
+    }
+  }
+  return blocked;
+}
 
 std::string build_telemetry_json(const RadarConfig& cfg,
                                  const AlgorithmFrameResult& result,

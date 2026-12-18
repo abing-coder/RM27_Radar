@@ -27,7 +27,7 @@ char extract_team_char(const std::string& label) {
 }
 
 bool is_valid_rm27_digit(const std::string& d) {
-  return d == "1" || d == "2" || d == "3" || d == "4" || d == "7";
+  return d == "1" || d == "3" || d == "4" || d == "7";
 }
 
 std::vector<std::string> fallback_devices(const std::string& req) {
@@ -144,9 +144,12 @@ std::tuple<std::string, double, bool> apply_digit_verifier_override(
     char committed_color,
     const DigitPrediction& pred,
     double min_confidence,
-    bool* out_suppress) {
+    bool* out_suppress,
+    bool* out_non_publishable) {
   if (out_suppress) *out_suppress = false;
-  if (!pred.ok || pred.confidence < min_confidence) {
+  if (out_non_publishable) *out_non_publishable = false;
+  if (!pred.ok || !std::isfinite(pred.confidence) || !std::isfinite(min_confidence) ||
+      pred.confidence < min_confidence) {
     return {raw_label, raw_confidence, false};
   }
   if (pred.digit == "reject") {
@@ -154,7 +157,10 @@ std::tuple<std::string, double, bool> apply_digit_verifier_override(
     return {"", pred.confidence, true};
   }
   if (!is_valid_rm27_digit(pred.digit)) {
-    return {raw_label, raw_confidence, false};
+    // Non-publishable / reserved class (e.g. "2", "5", "6"): never emit or remap into active slot.
+    if (out_suppress) *out_suppress = true;
+    if (out_non_publishable) *out_non_publishable = true;
+    return {"", pred.confidence, true};
   }
 
   char team = '\0';
@@ -168,7 +174,8 @@ std::tuple<std::string, double, bool> apply_digit_verifier_override(
     return {raw_label, raw_confidence, false};
   }
   std::string override_label = std::string(1, team) + pred.digit;
-  double combined_conf = std::max(raw_confidence, pred.confidence);
+  double base_conf = std::isfinite(raw_confidence) ? raw_confidence : 0.0;
+  double combined_conf = std::max(base_conf, pred.confidence);
   return {override_label, combined_conf, true};
 }
 
@@ -215,7 +222,7 @@ DigitPrediction OpenVinoDigitVerifier::predict(const cv::Mat& roi_bgr) {
 
   ov::Tensor out_tensor = request_.get_output_tensor();
   const size_t ncls = out_tensor.get_size();
-  if (ncls == 0) return out;
+  if (ncls == 0 || (!class_names_.empty() && ncls != class_names_.size())) return out;
 
   std::vector<double> logits(ncls);
   if (out_tensor.get_element_type() == ov::element::f16) {
@@ -225,6 +232,9 @@ DigitPrediction OpenVinoDigitVerifier::predict(const cv::Mat& roi_bgr) {
     const float* p = out_tensor.data<float>();
     for (size_t i = 0; i < ncls; ++i) logits[i] = static_cast<double>(p[i]);
   }
+  for (double v : logits) {
+    if (!std::isfinite(v)) return out;
+  }
 
   double max_l = *std::max_element(logits.begin(), logits.end());
   double sum_exp = 0.0;
@@ -233,9 +243,11 @@ DigitPrediction OpenVinoDigitVerifier::predict(const cv::Mat& roi_bgr) {
     out.probs[i] = std::exp(logits[i] - max_l);
     sum_exp += out.probs[i];
   }
+  if (!(sum_exp > 0.0) || !std::isfinite(sum_exp)) return out;
   size_t best_idx = 0;
   for (size_t i = 0; i < ncls; ++i) {
-    out.probs[i] = (sum_exp > 0.0) ? (out.probs[i] / sum_exp) : 0.0;
+    out.probs[i] /= sum_exp;
+    if (!std::isfinite(out.probs[i])) return out;
     if (out.probs[i] > out.probs[best_idx]) best_idx = i;
   }
   out.confidence = out.probs[best_idx];

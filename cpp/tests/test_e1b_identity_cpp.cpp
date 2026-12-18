@@ -424,22 +424,35 @@ struct AblationVariant {
 
 std::vector<AblationVariant> make_ablation_variants() {
   radar::IdentityOptions o0;
+  radar::IdentityOptions o0_i4 = o0;
+  o0_i4.reset_filter_on_track_switch = true;
+
   radar::IdentityOptions o1 = o0;
   o1.require_fresh_evidence_for_confirm = true;
+
   radar::IdentityOptions o2 = o1;
   o2.min_total_evidence = 0.15;
   o2.max_evidence_age_frames = 30;
+
   radar::IdentityOptions o3a = o2;
   o3a.gate_color_conflict = true;
+
+  radar::IdentityOptions o3a_i4 = o3a;
+  o3a_i4.reset_filter_on_track_switch = true;
+
   radar::IdentityOptions o3b = o3a;
   o3b.gate_motion_unreachable = true;
+
   radar::IdentityOptions o4 = o3b;
   o4.reset_filter_on_track_switch = true;
+
   return {
       {"I0", o0},
+      {"I0+I4", o0_i4},
       {"I1", o1},
       {"I1+I2", o2},
       {"I1+I2+I3a", o3a},
+      {"I1+I2+I3a+I4", o3a_i4},
       {"I1+I2+I3a+I3b", o3b},
       {"I1+I2+I3a+I3b+I4", o4},
   };
@@ -460,12 +473,17 @@ struct ReplayTrackObs {
   bool has_proj = false;
   radar::Point2d proj_xy;
   char committed_color = '\0';
+  std::string true_label;
+  bool occluded = false;
+  bool unjudgeable = false;
   std::vector<ReplayArmorObs> armors;
 };
 
 struct ReplayFrame {
   int frame_idx = 0;
   double timestamp_s = 0.0;
+  bool has_independent_labels = false;
+  std::set<std::string> visible_true_targets;
   std::vector<ReplayTrackObs> tracks;
   std::map<std::string, radar::Point2d> gt_xy;  // ground truth by official/true target name
 };
@@ -485,32 +503,66 @@ nlohmann::json evaluate_variant_on_frames(const std::string& variant_name,
                                           const std::vector<ReplayFrame>& frames,
                                           const std::vector<std::string>& eval_targets,
                                           double wrong_err_thresh_cm = 160.0) {
-  radar::IdentityManager id(kClassNames, 0.85, 0.60, 0.15, 3, 5, opts);
+  const auto official_roster = radar::filter_official_roster_names(kClassNames);
+  radar::IdentityManager id(official_roster, 0.85, 0.60, 0.15, 3, 5, opts);
+
   int expected_gt_slots = 0;
   int measured_official = 0;
   int matched_paired = 0;
-  int id_correct = 0;
-  int wrong_id_frames = 0;
-  int wrong_rebinds = 0;
-  int out_of_roster_frames = 0;
+  int pos_anom_ok = 0;
+  int pos_anom_frames = 0;
+  int raw_out_of_roster_armors = 0;
+  int bound_illegal_frames = 0;
   std::vector<double> errors;
-  std::map<std::string, std::optional<int>> last_good_tid;
   std::vector<int> recovery_durations;
   std::map<std::string, int> loss_start_frame;
+
+  // Independent-label evaluation accumulators
+  bool any_independent_labels = false;
+  int judgeable_measured_outputs = 0;
+  int correct_measured_outputs = 0;
+  int unjudgeable_measured_outputs = 0;
+  int visible_opportunities = 0;
+  int visible_correct = 0;
+  int visible_wrong_bound = 0;
+  int visible_undecided = 0;
+  int visible_box_miss = 0;
+  int wrong_id_frames = 0;
+  double wrong_id_duration_s = 0.0;
+  int wrong_id_events = 0;
+  int first_bind_error_events = 0;
+  int true_rebind_error_events = 0;
+
+  struct SlotHistory {
+    bool has_ever_bound = false;
+    std::optional<int> last_tid;
+    bool in_wrong_run = false;
+  };
+  std::map<std::string, SlotHistory> slot_hist;
 
   using Clock = std::chrono::steady_clock;
   double total_us = 0.0;
 
-  for (const auto& fr : frames) {
+  for (size_t fi = 0; fi < frames.size(); ++fi) {
+    const auto& fr = frames[fi];
+    double dt_s = 0.05;
+    if (fi > 0 && fr.timestamp_s > frames[fi - 1].timestamp_s) {
+      dt_s = std::min(1.0, fr.timestamp_s - frames[fi - 1].timestamp_s);
+    } else if (fi + 1 < frames.size() && frames[fi + 1].timestamp_s > fr.timestamp_s) {
+      dt_s = std::min(1.0, frames[fi + 1].timestamp_s - fr.timestamp_s);
+    }
+
     auto t0 = Clock::now();
     std::vector<radar::VehicleTrack> track_storage(fr.tracks.size());
     std::vector<radar::VehicleTrack*> track_ptrs;
     std::vector<int> decay_ids;
     std::map<int, radar::Point2d> world_positions;
     std::map<int, char> committed_colors;
+    std::map<int, const ReplayTrackObs*> track_obs_by_tid;
 
     for (size_t i = 0; i < fr.tracks.size(); ++i) {
       const auto& rt = fr.tracks[i];
+      track_obs_by_tid[rt.track_id] = &rt;
       auto& vt = track_storage[i];
       vt.track_id = rt.track_id;
       vt.state = rt.state;
@@ -531,6 +583,10 @@ nlohmann::json evaluate_variant_on_frames(const std::string& variant_name,
     id.begin_frame(decay_ids, fr.frame_idx);
     for (const auto& rt : fr.tracks) {
       for (const auto& arm : rt.armors) {
+        if (!arm.label.empty() && !radar::is_official_roster_role(arm.label)) {
+          ++raw_out_of_roster_armors;
+          continue;
+        }
         radar::ArmorEvidence ev;
         ev.track_id = rt.track_id;
         ev.label = arm.label;
@@ -545,24 +601,27 @@ nlohmann::json evaluate_variant_on_frames(const std::string& variant_name,
 
     std::map<std::string, radar::Point2d> measured_out;
     std::map<std::string, int> measured_tid;
+    std::map<int, std::string> bound_slot_by_tid;
     for (auto& [name, slot] : id.slots()) {
       radar::VehicleTrack* tr = nullptr;
       if (auto it = assigned.find(name); it != assigned.end()) tr = it->second;
       bool measured = (tr != nullptr && tr->observed && tr->world_measurement.has_value());
       if (measured) {
+        if (!radar::is_official_roster_role(name)) {
+          ++bound_illegal_frames;
+          continue;
+        }
         radar::Point2d pos = slot.world_filter.update(*tr->world_measurement, fr.timestamp_s);
         slot.last_measured_time = fr.timestamp_s;
-        if (kOfficialRoster.count(name) > 0) {
-          measured_out[name] = pos;
-          measured_tid[name] = tr->track_id;
-        } else {
-          ++out_of_roster_frames;
-        }
+        measured_out[name] = pos;
+        measured_tid[name] = tr->track_id;
+        bound_slot_by_tid[tr->track_id] = name;
       }
     }
     auto t1 = Clock::now();
     total_us += std::chrono::duration<double, std::micro>(t1 - t0).count();
 
+    // Spatial / position-anomaly diagnostic over paired GT slots (explicitly NOT identity accuracy)
     for (const auto& target : eval_targets) {
       auto gt_it = fr.gt_xy.find(target);
       if (gt_it == fr.gt_xy.end()) continue;
@@ -585,7 +644,6 @@ nlohmann::json evaluate_variant_on_frames(const std::string& variant_name,
       double err = std::hypot(mit->second.x - gt_it->second.x, mit->second.y - gt_it->second.y);
       errors.push_back(err);
 
-      // Find nearest true GT car to predicted coordinate to diagnose wrong-ID vs geometric error
       std::string nearest_gt = target;
       double nearest_d = err;
       for (const auto& [gt_name, gxy] : fr.gt_xy) {
@@ -595,17 +653,92 @@ nlohmann::json evaluate_variant_on_frames(const std::string& variant_name,
           nearest_gt = gt_name;
         }
       }
-      bool is_wrong_id = (nearest_gt != target && err > wrong_err_thresh_cm && nearest_d < wrong_err_thresh_cm);
-      if (is_wrong_id) {
-        ++wrong_id_frames;
-        if (last_good_tid[target].has_value() && *last_good_tid[target] != measured_tid[target]) {
-          ++wrong_rebinds;
-        } else if (!last_good_tid[target].has_value()) {
-          ++wrong_rebinds;
-        }
+      bool is_pos_anom = (nearest_gt != target && err > wrong_err_thresh_cm && nearest_d < wrong_err_thresh_cm);
+      if (is_pos_anom) {
+        ++pos_anom_frames;
       } else {
-        ++id_correct;
-        last_good_tid[target] = measured_tid[target];
+        ++pos_anom_ok;
+      }
+    }
+
+    // Independent-label identity evaluation (strictly when fr.has_independent_labels is true)
+    if (fr.has_independent_labels) {
+      any_independent_labels = true;
+      for (const auto& [slot_name, tid] : measured_tid) {
+        if (std::find(eval_targets.begin(), eval_targets.end(), slot_name) == eval_targets.end()) continue;
+        auto tobs_it = track_obs_by_tid.find(tid);
+        if (tobs_it == track_obs_by_tid.end() || tobs_it->second->unjudgeable ||
+            tobs_it->second->occluded || tobs_it->second->true_label.empty()) {
+          ++unjudgeable_measured_outputs;
+          continue;
+        }
+        const std::string& tlabel = tobs_it->second->true_label;
+        ++judgeable_measured_outputs;
+        auto& h = slot_hist[slot_name];
+        if (tlabel == slot_name) {
+          ++correct_measured_outputs;
+          h.in_wrong_run = false;
+          h.has_ever_bound = true;
+          h.last_tid = tid;
+        } else {
+          ++wrong_id_frames;
+          wrong_id_duration_s += dt_s;
+          bool new_wrong_event = !h.in_wrong_run || !h.last_tid.has_value() || (*h.last_tid != tid);
+          if (new_wrong_event) {
+            ++wrong_id_events;
+            if (!h.has_ever_bound) {
+              ++first_bind_error_events;
+            } else {
+              ++true_rebind_error_events;
+            }
+          }
+          h.in_wrong_run = true;
+          h.has_ever_bound = true;
+          h.last_tid = tid;
+        }
+      }
+
+      // Close wrong run when slot drops or unbinds cleanly
+      for (const auto& target : eval_targets) {
+        if (measured_tid.count(target) == 0 && slot_hist.count(target)) {
+          slot_hist[target].in_wrong_run = false;
+        }
+      }
+
+      // Visible judgeable target recall / undecided / box-miss accounting
+      std::set<std::string> vis_targets = fr.visible_true_targets;
+      if (vis_targets.empty()) {
+        for (const auto& rt : fr.tracks) {
+          if (rt.observed && !rt.occluded && !rt.unjudgeable &&
+              radar::is_official_roster_role(rt.true_label) &&
+              std::find(eval_targets.begin(), eval_targets.end(), rt.true_label) != eval_targets.end()) {
+            vis_targets.insert(rt.true_label);
+          }
+        }
+      }
+      for (const auto& vt : vis_targets) {
+        ++visible_opportunities;
+        auto mit = measured_tid.find(vt);
+        if (mit != measured_tid.end()) {
+          auto it = track_obs_by_tid.find(mit->second);
+          if (it != track_obs_by_tid.end() && !it->second->unjudgeable && it->second->true_label == vt) {
+            ++visible_correct;
+            continue;
+          }
+        }
+        bool has_obs_track = false;
+        bool bound_elsewhere = false;
+        for (const auto& rt : fr.tracks) {
+          if (rt.observed && !rt.unjudgeable && rt.true_label == vt) {
+            has_obs_track = true;
+            if (bound_slot_by_tid.count(rt.track_id) && bound_slot_by_tid[rt.track_id] != vt) {
+              bound_elsewhere = true;
+            }
+          }
+        }
+        if (bound_elsewhere) ++visible_wrong_bound;
+        else if (has_obs_track) ++visible_undecided;
+        else ++visible_box_miss;
       }
     }
   }
@@ -622,17 +755,52 @@ nlohmann::json evaluate_variant_on_frames(const std::string& variant_name,
   for (int d : recovery_durations) mean_rec += static_cast<double>(d);
   if (!recovery_durations.empty()) mean_rec /= static_cast<double>(recovery_durations.size());
 
+  nlohmann::json true_id_acc = nullptr;
+  if (any_independent_labels && judgeable_measured_outputs > 0) {
+    true_id_acc = static_cast<double>(correct_measured_outputs) / judgeable_measured_outputs;
+  }
+  nlohmann::json vis_correct_rate = nullptr;
+  if (any_independent_labels && visible_opportunities > 0) {
+    vis_correct_rate = static_cast<double>(visible_correct) / visible_opportunities;
+  }
+
+  nlohmann::json pos_anom_rate =
+      matched_paired > 0 ? nlohmann::json(static_cast<double>(pos_anom_ok) / matched_paired) : nlohmann::json(nullptr);
+
   return {
       {"variant", variant_name},
       {"expected_gt_slots", expected_gt_slots},
       {"measured_official", measured_official},
       {"coverage", expected_gt_slots > 0 ? static_cast<double>(measured_official) / expected_gt_slots : 0.0},
       {"miss_rate", expected_gt_slots > 0 ? 1.0 - static_cast<double>(measured_official) / expected_gt_slots : 0.0},
-      {"identity_accuracy", matched_paired > 0 ? static_cast<double>(id_correct) / matched_paired : 0.0},
+      {"has_independent_labels", any_independent_labels},
+      {"true_identity_accuracy", true_id_acc},
+      {"visible_target_correct_rate", vis_correct_rate},
+      {"judgeable_measured_outputs", judgeable_measured_outputs},
+      {"correct_measured_outputs", correct_measured_outputs},
+      {"unjudgeable_measured_outputs", unjudgeable_measured_outputs},
+      {"visible_target_opportunities", visible_opportunities},
+      {"visible_correct", visible_correct},
+      {"visible_wrong_bound", visible_wrong_bound},
+      {"visible_undecided", visible_undecided},
+      {"visible_box_miss", visible_box_miss},
+      {"undecided_count", visible_undecided},
+      {"miss_count", visible_undecided + visible_box_miss},
       {"wrong_id_frames", wrong_id_frames},
-      {"wrong_rebinds", wrong_rebinds},
+      {"wrong_id_duration_s", wrong_id_duration_s},
+      {"wrong_id_events", wrong_id_events},
+      {"first_bind_error_events", first_bind_error_events},
+      {"true_rebind_error_events", true_rebind_error_events},
+      {"position_anomaly_diag", {
+          {"matched_paired", matched_paired},
+          {"pos_anom_ok_frames", pos_anom_ok},
+          {"pos_anom_frames", pos_anom_frames},
+          {"pos_anom_ok_rate", pos_anom_rate},
+      }},
       {"mean_recovery_frames", mean_rec},
-      {"out_of_roster_frames", out_of_roster_frames},
+      {"raw_out_of_roster_armors", raw_out_of_roster_armors},
+      {"bound_illegal_frames", bound_illegal_frames},
+      {"out_of_roster_frames", bound_illegal_frames},
       {"mean_err_cm", errors.empty() ? 0.0 : mean_err},
       {"p50_err_cm", quantile(errors, 0.50)},
       {"p95_err_cm", quantile(errors, 0.95)},
@@ -642,7 +810,7 @@ nlohmann::json evaluate_variant_on_frames(const std::string& variant_name,
 }
 
 // Controlled synthetic stress suite covering single-evidence noise, R3/B4 color leak,
-// teleport hijack (<3s), and track-switch Kalman blending (<500cm).
+// teleport hijack (<3s), and track-switch Kalman blending (<500cm), WITH independent GT labels.
 std::vector<ReplayFrame> build_synthetic_stress_suite() {
   std::vector<ReplayFrame> frames;
   const int total_frames = 220;
@@ -650,10 +818,12 @@ std::vector<ReplayFrame> build_synthetic_stress_suite() {
     ReplayFrame fr;
     fr.frame_idx = f;
     fr.timestamp_s = f * 0.05;
+    fr.has_independent_labels = true;
+    fr.visible_true_targets = {"R1", "R3", "B4"};
 
     // Ground truth vehicles: R1, R3, B4, plus transient decoy track
     radar::Point2d gt_r1{500.0 + 4.0 * std::min(f, 120), 450.0};
-    radar::Point2d gt_r3{1100.0 + ((f > 110) ? 260.0 : 0.0), 1000.0};  // T30 jumps 260cm after occlusion
+    radar::Point2d gt_r3{1100.0 + ((f > 110) ? 260.0 : 0.0), 1000.0};  // T12 jumps 260cm after occlusion
     radar::Point2d gt_b4{1600.0, 900.0};
     fr.gt_xy = {{"R1", gt_r1}, {"R3", gt_r3}, {"B4", gt_b4}};
 
@@ -663,16 +833,18 @@ std::vector<ReplayFrame> build_synthetic_stress_suite() {
     r1_tr.has_proj = true;
     r1_tr.proj_xy = gt_r1;
     r1_tr.committed_color = 'R';
+    r1_tr.true_label = "R1";
     if (f <= 200) r1_tr.armors.push_back({"R1", 0.92, 'R', true});
     fr.tracks.push_back(r1_tr);
 
-    // 2. Single-evidence decoy track 9 at frame 10 only -> empty afterwards (hijacks R4 under I0)
+    // 2. Single-evidence decoy track 9 at frame 10 only -> empty afterwards (hijacks R3 under I0 when R3 occluded)
     if (f >= 10 && f <= 35) {
       ReplayTrackObs decoy;
       decoy.track_id = 9;
       decoy.has_proj = true;
       decoy.proj_xy = {2200.0, 300.0};
       decoy.committed_color = 'R';
+      decoy.true_label = "reject";
       if (f == 10) decoy.armors.push_back({"R3", 0.90, 'R', true});
       fr.tracks.push_back(decoy);
     }
@@ -684,8 +856,8 @@ std::vector<ReplayFrame> build_synthetic_stress_suite() {
       r3_tr.has_proj = true;
       r3_tr.proj_xy = gt_r3;
       r3_tr.committed_color = 'R';
+      r3_tr.true_label = "R3";
       if (f <= 30) r3_tr.armors.push_back({"R3", 0.90, 'R', true});
-      // Frames 31..60: long empty armor loss on track 2 -> I2 must evict stale R3 score by f=60!
       fr.tracks.push_back(r3_tr);
     } else if (f >= 111) {
       ReplayTrackObs r3_new;
@@ -693,6 +865,7 @@ std::vector<ReplayFrame> build_synthetic_stress_suite() {
       r3_new.has_proj = true;
       r3_new.proj_xy = gt_r3;
       r3_new.committed_color = 'R';
+      r3_new.true_label = "R3";
       r3_new.armors.push_back({"R3", 0.95, 'R', true});
       fr.tracks.push_back(r3_new);
     }
@@ -703,10 +876,11 @@ std::vector<ReplayFrame> build_synthetic_stress_suite() {
     b4_tr.has_proj = true;
     b4_tr.proj_xy = gt_b4;
     b4_tr.committed_color = 'B';
+    b4_tr.true_label = "B4";
     if (f < 70 || f > 85) {
       b4_tr.armors.push_back({"B4", 0.90, 'B', true});
     } else {
-      b4_tr.armors.push_back({"R3", 0.92, 'R', true});  // transient opposite-color misclassification while B committed
+      b4_tr.armors.push_back({"R3", 0.92, 'R', true});
     }
     fr.tracks.push_back(b4_tr);
 
@@ -715,7 +889,174 @@ std::vector<ReplayFrame> build_synthetic_stress_suite() {
   return frames;
 }
 
-std::vector<ReplayFrame> load_real_diag_and_gt(const std::string& diag_path, const std::string& gt_path) {
+// 14. Fail-first contract check on E1b evaluation metrics & standalone I4 variants.
+bool test_14_identity_eval_metrics_contract() {
+  auto vars = make_ablation_variants();
+  bool has_i0_i4 = false, has_i3a_i4 = false;
+  for (const auto& v : vars) {
+    if (v.name == "I0+I4") has_i0_i4 = true;
+    if (v.name == "I1+I2+I3a+I4") has_i3a_i4 = true;
+  }
+  if (!check(has_i0_i4 && has_i3a_i4, "ablation matrix must include I0+I4 and I1+I2+I3a+I4 without I3b")) {
+    return false;
+  }
+
+  // Case A: Near-car swap (<160cm apart): R1 GT=(500,500), R3 GT=(600,500) -> swapped!
+  auto build_swap_frames = [](bool with_labels) {
+    std::vector<ReplayFrame> swap_frames;
+    for (int f = 1; f <= 10; ++f) {
+      ReplayFrame fr;
+      fr.frame_idx = f;
+      fr.timestamp_s = f * 0.05;
+      fr.has_independent_labels = with_labels;
+      fr.gt_xy = {{"R1", {500.0, 500.0}}, {"R3", {600.0, 500.0}}};
+      ReplayTrackObs t1;
+      t1.track_id = 1;
+      t1.has_proj = true;
+      t1.proj_xy = {500.0, 500.0};
+      t1.committed_color = 'R';
+      if (with_labels) t1.true_label = "R1";
+      t1.armors.push_back({"R3", 0.90, 'R', true});
+      ReplayTrackObs t2;
+      t2.track_id = 2;
+      t2.has_proj = true;
+      t2.proj_xy = {600.0, 500.0};
+      t2.committed_color = 'R';
+      if (with_labels) t2.true_label = "R3";
+      t2.armors.push_back({"R1", 0.90, 'R', true});
+      fr.tracks = {t1, t2};
+      swap_frames.push_back(std::move(fr));
+    }
+    return swap_frames;
+  };
+
+  auto r_unlabeled = evaluate_variant_on_frames("I0", vars[0].opts, build_swap_frames(false), {"R1", "R3"});
+  if (!check(!r_unlabeled.contains("identity_accuracy") &&
+                 r_unlabeled.contains("position_anomaly_diag") &&
+                 r_unlabeled.at("true_identity_accuracy").is_null(),
+             "unlabeled sequence must never claim true identity_accuracy; must use position_anomaly_diag")) {
+    return false;
+  }
+
+  auto r_labeled_swap = evaluate_variant_on_frames("I0", vars[0].opts, build_swap_frames(true), {"R1", "R3"});
+  if (!check(std::abs(r_labeled_swap.at("true_identity_accuracy").get<double>() - 0.0) < 1e-6,
+             "near-car swap with independent labels must report 0% true_identity_accuracy even when err < 160cm")) {
+    return false;
+  }
+  if (!check(std::abs(r_labeled_swap.at("position_anomaly_diag").at("pos_anom_ok_rate").get<double>() - 1.0) < 1e-6,
+             "position anomaly proxy misses <160cm swap, proving why independent labels are required")) {
+    return false;
+  }
+
+  // Case B: Correct identity with large >=160cm geometric error -> 100% identity accuracy, ge_160_count > 0
+  std::vector<ReplayFrame> big_geom_frames;
+  for (int f = 1; f <= 10; ++f) {
+    ReplayFrame fr;
+    fr.frame_idx = f;
+    fr.timestamp_s = f * 0.05;
+    fr.has_independent_labels = true;
+    fr.gt_xy = {{"R1", {500.0, 500.0}}};
+    ReplayTrackObs t1;
+    t1.track_id = 1;
+    t1.has_proj = true;
+    t1.proj_xy = {720.0, 500.0};  // 220cm error >= 160cm
+    t1.committed_color = 'R';
+    t1.true_label = "R1";
+    t1.armors.push_back({"R1", 0.90, 'R', true});
+    fr.tracks = {t1};
+    big_geom_frames.push_back(std::move(fr));
+  }
+  auto r_geom = evaluate_variant_on_frames("I0", vars[0].opts, big_geom_frames, {"R1"});
+  if (!check(std::abs(r_geom.at("true_identity_accuracy").get<double>() - 1.0) < 1e-6 &&
+                 r_geom.at("wrong_id_frames").get<int>() == 0 &&
+                 r_geom.at("ge_160_count").get<int>() > 0,
+             "correct ID with large >=160cm geometry error must score 100% identity accuracy")) {
+    return false;
+  }
+
+  // Case C: Sustained 10-frame wrong bind on one track -> wrong_id_frames=8 (after confirm_hits=3), wrong_id_events=1, first_bind=1, true_rebind=0
+  std::vector<ReplayFrame> sustained_wrong;
+  for (int f = 1; f <= 12; ++f) {
+    ReplayFrame fr;
+    fr.frame_idx = f;
+    fr.timestamp_s = f * 0.05;
+    fr.has_independent_labels = true;
+    fr.visible_true_targets = {"R1", "R7"};
+    fr.gt_xy = {{"R1", {500.0, 500.0}}, {"R7", {500.0, 1000.0}}};
+    ReplayTrackObs t9;
+    t9.track_id = 9;
+    t9.has_proj = true;
+    t9.proj_xy = {500.0, 1000.0};
+    t9.committed_color = 'R';
+    t9.true_label = "R7";
+    t9.armors.push_back({"R1", 0.90, 'R', true});
+    fr.tracks = {t9};
+    sustained_wrong.push_back(std::move(fr));
+  }
+  auto r_sust = evaluate_variant_on_frames("I0", vars[0].opts, sustained_wrong, {"R1", "R7"});
+  if (!check(r_sust.at("wrong_id_frames").get<int>() == 10 &&
+                 r_sust.at("wrong_id_events").get<int>() == 1 &&
+                 r_sust.at("first_bind_error_events").get<int>() == 1 &&
+                 r_sust.at("true_rebind_error_events").get<int>() == 0,
+             "10 sustained wrong frames on one track must count 1 event (first_bind=1, true_rebind=0)")) {
+    return false;
+  }
+
+  // Case D: First-bind error followed by rebinding onto a second wrong track -> first_bind=1, true_rebind=1, wrong_id_events=2
+  std::vector<ReplayFrame> first_plus_rebind = sustained_wrong;
+  for (int f = 13; f <= 20; ++f) {
+    ReplayFrame fr;
+    fr.frame_idx = f;
+    fr.timestamp_s = f * 0.05;
+    fr.has_independent_labels = true;
+    fr.visible_true_targets = {"R1", "R3"};
+    fr.gt_xy = {{"R1", {500.0, 500.0}}, {"R3", {900.0, 900.0}}};
+    ReplayTrackObs t10;
+    t10.track_id = 10;
+    t10.has_proj = true;
+    t10.proj_xy = {900.0, 900.0};
+    t10.committed_color = 'R';
+    t10.true_label = "R3";
+    t10.armors.push_back({"R1", 0.92, 'R', true});
+    fr.tracks = {t10};
+    first_plus_rebind.push_back(std::move(fr));
+  }
+  auto r_reb = evaluate_variant_on_frames("I0", vars[0].opts, first_plus_rebind, {"R1", "R3", "R7"});
+  if (!check(r_reb.at("first_bind_error_events").get<int>() == 1 &&
+                 r_reb.at("true_rebind_error_events").get<int>() == 1 &&
+                 r_reb.at("wrong_id_events").get<int>() == 2,
+             "first-bind error + subsequent wrong track rebind must separate first_bind=1, true_rebind=1, events=2")) {
+    return false;
+  }
+  return true;
+}
+
+std::vector<ReplayFrame> load_real_diag_and_gt(const std::string& diag_path,
+                                               const std::string& gt_path,
+                                               const std::string& labels_path = "") {
+  std::map<std::pair<int, int>, std::tuple<std::string, bool, bool>> track_labels;
+  bool has_labels_file = false;
+  if (!labels_path.empty() && fs::is_regular_file(labels_path)) {
+    has_labels_file = true;
+    std::ifstream lfh(labels_path);
+    std::string line;
+    while (std::getline(lfh, line)) {
+      if (line.empty()) continue;
+      auto j = nlohmann::json::parse(line);
+      int pseq = j.value("proc_seq", -1);
+      if (pseq >= 0 && j.contains("tracks") && j["tracks"].is_object()) {
+        for (auto it = j["tracks"].begin(); it != j["tracks"].end(); ++it) {
+          int tid = std::stoi(it.key());
+          const auto& val = it.value();
+          track_labels[{pseq, tid}] = {
+              val.value("true_label", ""),
+              val.value("occluded", false),
+              val.value("unjudgeable", true),
+          };
+        }
+      }
+    }
+  }
   // Load GT samples keyed by target -> vector<(stamp_ns, Point2d)>
   std::map<std::string, std::vector<std::pair<int64_t, radar::Point2d>>> gt_series;
   {
@@ -778,9 +1119,21 @@ std::vector<ReplayFrame> load_real_diag_and_gt(const std::string& diag_path, con
       }
     }
     if (j.contains("tracks") && j["tracks"].is_array()) {
+      int proc_seq = j.value("proc_seq", idx);
+      fr.has_independent_labels = has_labels_file;
       for (const auto& jt : j["tracks"]) {
         ReplayTrackObs rt;
         rt.track_id = jt.value("track_id", -1);
+        if (has_labels_file) {
+          auto lit = track_labels.find({proc_seq, rt.track_id});
+          if (lit != track_labels.end()) {
+            rt.true_label = std::get<0>(lit->second);
+            rt.occluded = std::get<1>(lit->second);
+            rt.unjudgeable = std::get<2>(lit->second);
+          } else {
+            rt.unjudgeable = true;
+          }
+        }
         std::string st_str = jt.value("state", "confirmed");
         if (st_str == "tentative") rt.state = radar::TrackState::TENTATIVE;
         else if (st_str == "lost") rt.state = radar::TrackState::LOST;
@@ -818,15 +1171,17 @@ std::vector<ReplayFrame> load_real_diag_and_gt(const std::string& diag_path, con
 int run_ablation(const std::string& diag_path,
                  const std::string& gt_path,
                  const std::string& out_json,
-                 const std::string& out_md) {
+                 const std::string& out_md,
+                 const std::string& labels_path = "") {
   const auto variants = make_ablation_variants();
   const auto synth_frames = build_synthetic_stress_suite();
-  const auto real_frames = load_real_diag_and_gt(diag_path, gt_path);
+  const auto real_frames = load_real_diag_and_gt(diag_path, gt_path, labels_path);
 
   nlohmann::json report;
-  report["schema"] = "uprising.radar.e1b_ablation.v1";
+  report["schema"] = "uprising.radar.e1b_ablation.v2";
   report["synthetic_frames"] = synth_frames.size();
   report["real_frames"] = real_frames.size();
+  report["real_has_independent_labels"] = !real_frames.empty() && real_frames[0].has_independent_labels;
 
   nlohmann::json synth_arr = nlohmann::json::array();
   nlohmann::json real_arr = nlohmann::json::array();
@@ -836,7 +1191,7 @@ int run_ablation(const std::string& diag_path,
         v.name, v.opts, real_frames, {"R1", "R3", "R4", "R7", "B1", "B3", "B4", "B7"}));
   }
   report["synthetic_stress"] = synth_arr;
-  report["real_red_patrol_40hz"] = real_arr;
+  report["real_sequence"] = real_arr;
 
   fs::create_directories(fs::path(out_json).parent_path());
   {
@@ -845,31 +1200,41 @@ int run_ablation(const std::string& diag_path,
   }
 
   std::ostringstream md;
-  md << "# Stage 3 E1b Deterministic Offline Ablation Report\n\n";
-  md << "Same per-frame detections, projections, committed colors, timestamps, and GT across all 6 variants.\n\n";
+  md << "# Stage 3 E1b Deterministic Offline Ablation Report (8 Variants incl. Standalone I4)\n\n";
+  md << "Same per-frame detections, projections, committed colors, timestamps, and GT across all 8 variants (I3b off by default).\n\n";
   auto append_table = [&](const std::string& title, const nlohmann::json& rows) {
     md << "## " << title << "\n\n";
-    md << "| Variant | ID Acc | Coverage | Miss Rate | Wrong-ID Frames | Wrong Rebinds | Mean Rec Frames | Out-of-Roster | Mean Err (cm) | P50 (cm) | P95 (cm) | >=160cm | Avg Latency (us) |\n";
-    md << "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n";
+    md << "| Variant | True ID Acc | Vis Correct Rate | Coverage | Wrong Frames (Events / 1st / Rebind) | PosAnom OK Rate (>=160cm) | Raw OOR | Bound Illegal | Mean Err (cm) | P95 (cm) | Avg us |\n";
+    md << "|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|\n";
+    auto fmt_opt = [](const nlohmann::json& j, int prec) -> std::string {
+      if (j.is_null()) return "null";
+      std::ostringstream s;
+      s << std::fixed << std::setprecision(prec) << j.get<double>();
+      return s.str();
+    };
     for (const auto& r : rows) {
+      std::ostringstream evs;
+      evs << r["wrong_id_frames"].get<int>() << " ("
+          << r["wrong_id_events"].get<int>() << " / "
+          << r["first_bind_error_events"].get<int>() << " / "
+          << r["true_rebind_error_events"].get<int>() << ")";
       md << "| " << r["variant"].get<std::string>()
-         << " | " << std::fixed << std::setprecision(4) << r["identity_accuracy"].get<double>()
-         << " | " << std::setprecision(4) << r["coverage"].get<double>()
-         << " | " << std::setprecision(4) << r["miss_rate"].get<double>()
-         << " | " << r["wrong_id_frames"].get<int>()
-         << " | " << r["wrong_rebinds"].get<int>()
-         << " | " << std::setprecision(2) << r["mean_recovery_frames"].get<double>()
-         << " | " << r["out_of_roster_frames"].get<int>()
+         << " | " << fmt_opt(r["true_identity_accuracy"], 4)
+         << " | " << fmt_opt(r["visible_target_correct_rate"], 4)
+         << " | " << std::fixed << std::setprecision(4) << r["coverage"].get<double>()
+         << " | " << evs.str()
+         << " | " << fmt_opt(r["position_anomaly_diag"]["pos_anom_ok_rate"], 4)
+         << " (" << r["ge_160_count"].get<int>() << ")"
+         << " | " << r["raw_out_of_roster_armors"].get<int>()
+         << " | " << r["bound_illegal_frames"].get<int>()
          << " | " << std::setprecision(2) << r["mean_err_cm"].get<double>()
-         << " | " << std::setprecision(2) << r["p50_err_cm"].get<double>()
          << " | " << std::setprecision(2) << r["p95_err_cm"].get<double>()
-         << " | " << r["ge_160_count"].get<int>()
          << " | " << std::setprecision(2) << r["avg_latency_us"].get<double>() << " |\n";
     }
     md << "\n";
   };
-  append_table("Suite A: Controlled Synthetic Stress (220 frames)", synth_arr);
-  append_table("Suite B: Real Recorded 8car_red_patrol_40hz (134 frames)", real_arr);
+  append_table("Suite A: Controlled Synthetic Stress (220 frames, Independent Labels)", synth_arr);
+  append_table("Suite B: Real Patrol Sequence", real_arr);
 
   {
     std::ofstream fh(out_md);
@@ -882,8 +1247,9 @@ int run_ablation(const std::string& diag_path,
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc == 6 && std::string(argv[1]) == "--replay-ablation") {
-    return run_ablation(argv[2], argv[3], argv[4], argv[5]);
+  if ((argc == 6 || argc == 7) && std::string(argv[1]) == "--replay-ablation") {
+    std::string labels = (argc == 7) ? argv[6] : "";
+    return run_ablation(argv[2], argv[3], argv[4], argv[5], labels);
   }
 
   struct Case {
@@ -904,6 +1270,7 @@ int main(int argc, char** argv) {
       {"e1b_11_identity_switch_and_filter_reset", test_11_identity_switch_and_filter_reset},
       {"e1b_12_camera_drop_and_recovery", test_12_camera_drop_and_recovery},
       {"e1b_13_sim_clock_reset", test_13_sim_clock_reset},
+      {"e1b_14_identity_eval_metrics_contract", test_14_identity_eval_metrics_contract},
   };
 
   std::string filter = (argc >= 2) ? argv[1] : "";

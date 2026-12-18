@@ -45,6 +45,23 @@ inline bool is_official_roster_role(const std::string& label) {
   return label[1] == '1' || label[1] == '3' || label[1] == '4' || label[1] == '7';
 }
 
+inline bool is_reserved_telemetry_role(const std::string& label) {
+  if (label.size() != 2) return false;
+  if (label[0] != 'R' && label[0] != 'B') return false;
+  return label[1] == '2' || label[1] == '6';
+}
+
+inline std::vector<std::string> filter_official_roster_names(const std::vector<std::string>& raw) {
+  std::vector<std::string> out;
+  out.reserve(raw.size());
+  for (const auto& s : raw) {
+    if (is_official_roster_role(s)) {
+      out.push_back(s);
+    }
+  }
+  return out;
+}
+
 struct LightColorEvidence {
   char color = '\0';  // 'R', 'B', or '\0'
   double confidence = 0.0;
@@ -147,6 +164,8 @@ struct ArmorTrace {
   std::string digit_verify_pred;
   double digit_verify_conf = 0.0;
   bool digit_verify_applied = false;
+  bool digit_verify_bypassed = false;
+  bool digit_verify_non_publishable = false;
 };
 
 struct TrackTrace {
@@ -203,6 +222,9 @@ struct FrameTrace {
   std::vector<CarDetection> raw_car_detections;
   std::vector<TrackTrace> tracks;
   std::map<std::string, TargetOutput> out_of_roster_targets;
+  std::map<std::string, int> raw_out_of_roster_counts;
+  std::map<std::string, int> verifier_non_publishable_counts;
+  std::map<std::string, int> bound_illegal_role_counts;
 };
 
 struct AlgorithmFrameResult {

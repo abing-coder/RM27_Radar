@@ -5,6 +5,7 @@
 #include "radar/types.hpp"
 
 #include <cstdint>
+#include <map>
 #include <string>
 
 namespace radar {
@@ -21,6 +22,8 @@ struct SimEvalFrameInfo {
   uint64_t avail_sim_epoch = 0;
   std::string avail_time_source = "none";
 };
+
+std::map<std::string, int> count_serialization_blocked_targets(const AlgorithmFrameResult& result);
 
 std::string build_telemetry_json(const RadarConfig& cfg,
                                  const AlgorithmFrameResult& result,

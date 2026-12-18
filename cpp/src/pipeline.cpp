@@ -31,16 +31,6 @@ ov::Core make_ov_core(const RadarConfig& cfg) {
   return core;
 }
 
-std::vector<std::string> filter_robot_class_names(const std::vector<std::string>& raw) {
-  std::vector<std::string> out;
-  for (const auto& s : raw) {
-    if (s.size() == 2 && (s[0] == 'R' || s[0] == 'B') && s[1] >= '1' && s[1] <= '7') {
-      out.push_back(s);
-    }
-  }
-  return out;
-}
-
 }  // namespace
 
 RadarVisionPipeline::RadarVisionPipeline(const RadarConfig& cfg)
@@ -55,7 +45,8 @@ RadarVisionPipeline::RadarVisionPipeline(const RadarConfig& cfg)
                cfg.vehicle_tracker.low_confidence,
                cfg.vehicle_tracker.confirm_hits,
                cfg.vehicle_tracker.remove_seconds) {
-  auto names = filter_robot_class_names(armor_detector_.class_names());
+  // Official 2027 radar roster (R/B x 1, 3, 4, 7) strictly enforced at IdentityManager layer
+  auto names = filter_official_roster_names(armor_detector_.class_names());
   IdentityOptions id_opts;
   id_opts.require_fresh_evidence_for_confirm = cfg.identity.require_fresh_evidence_for_confirm;
   id_opts.min_total_evidence = cfg.identity.min_total_evidence;
@@ -77,12 +68,18 @@ RadarVisionPipeline::RadarVisionPipeline(const RadarConfig& cfg)
       id_opts);
   if (parse_digit_verify_mode(cfg.digit_verifier.mode) != DigitVerifyMode::OFF &&
       !cfg.digit_verifier.model_path.empty()) {
-    digit_verifier_ = std::make_shared<OpenVinoDigitVerifier>(
-        ov_core_,
-        cfg.digit_verifier.model_path,
-        cfg.digit_verifier.device,
-        cfg.digit_verifier.input_size,
-        cfg.digit_verifier.class_names);
+    try {
+      digit_verifier_ = std::make_shared<OpenVinoDigitVerifier>(
+          ov_core_,
+          cfg.digit_verifier.model_path,
+          cfg.digit_verifier.device,
+          cfg.digit_verifier.input_size,
+          cfg.digit_verifier.class_names);
+    } catch (const std::exception& e) {
+      std::cerr << "[OpenVINO DigitVerifier] Load failed (" << e.what()
+                << "); keeping verifier disabled with zero extra votes\n";
+      digit_verifier_.reset();
+    }
   }
 }
 
@@ -257,6 +254,10 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
   std::map<int, RoiTransform> roi_tf_by_tid;
   std::map<int, std::vector<ArmorTrace>> armors_trace_by_tid;
 
+  std::map<std::string, int> trace_raw_oor;
+  std::map<std::string, int> trace_verifier_non_pub;
+  std::map<std::string, int> trace_bound_illegal;
+
   for (size_t i = 0; i < transforms.size(); ++i) {
     int tid = transforms[i].track_id;
     if (collect_trace) {
@@ -297,6 +298,8 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
       double dv_pred_conf = 0.0;
       bool dv_applied = false;
       bool dv_suppress = false;
+      bool dv_bypassed = false;
+      bool dv_non_pub = false;
 
       if (dv_mode != DigitVerifyMode::OFF && digit_verifier_ != nullptr && !armor_roi.empty()) {
         DigitVerifyTriggerContext tctx;
@@ -319,14 +322,28 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
           DigitPrediction dp = digit_verifier_->predict(armor_roi);
           dv_pred_digit = dp.digit;
           dv_pred_conf = dp.confidence;
-          std::tie(model_label, model_conf, dv_applied) = apply_digit_verifier_override(
-              ad.class_name,
-              ad.confidence,
-              lev.color,
-              mem_it->second.committed_color(),
-              dp,
-              cfg_.digit_verifier.min_confidence,
-              &dv_suppress);
+          if (cfg_.digit_verifier.bypass) {
+            // Pure bypass mode: log prediction in trace without modifying label/confidence/votes.
+            dv_bypassed = true;
+            if (dp.ok && !dp.digit.empty() && dp.digit != "reject" &&
+                dp.digit != "1" && dp.digit != "3" && dp.digit != "4" && dp.digit != "7") {
+              dv_non_pub = true;
+              trace_verifier_non_pub[dp.digit] += 1;
+            }
+          } else {
+            std::tie(model_label, model_conf, dv_applied) = apply_digit_verifier_override(
+                ad.class_name,
+                ad.confidence,
+                lev.color,
+                mem_it->second.committed_color(),
+                dp,
+                cfg_.digit_verifier.min_confidence,
+                &dv_suppress,
+                &dv_non_pub);
+            if (dv_non_pub && !dp.digit.empty()) {
+              trace_verifier_non_pub[dp.digit] += 1;
+            }
+          }
         }
       }
 
@@ -345,6 +362,11 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
             lev.kind);
       }
 
+      const bool in_roster = !dv_suppress && is_official_roster_role(resolved_label);
+      if (!dv_suppress && !resolved_label.empty() && !in_roster) {
+        trace_raw_oor[resolved_label] += 1;
+      }
+
       if (collect_trace) {
         ArmorTrace at;
         at.roi_request_idx = static_cast<int>(i);
@@ -360,16 +382,18 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
         at.used_color_hold = used_hold;
         at.color_committed = committed && !dv_suppress;
         at.resolved_label = dv_suppress ? "" : resolved_label;
-        at.in_roster = !dv_suppress && is_official_roster_role(resolved_label);
+        at.in_roster = in_roster;
         at.digit_verify_triggered = dv_triggered;
         at.digit_verify_reason = dv_reason;
         at.digit_verify_pred = dv_pred_digit;
         at.digit_verify_conf = dv_pred_conf;
         at.digit_verify_applied = dv_applied;
+        at.digit_verify_bypassed = dv_bypassed;
+        at.digit_verify_non_publishable = dv_non_pub;
         armors_trace_by_tid[tid].push_back(std::move(at));
       }
 
-      if (dv_suppress) {
+      if (dv_suppress || !in_roster) {
         continue;
       }
 
@@ -463,6 +487,15 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
     } else {
       tout.state = TargetState::MISSING;
     }
+    if (!is_official_roster_role(name)) {
+      if (tout.state != TargetState::MISSING) {
+        trace_bound_illegal[name] += 1;
+        if (collect_trace) {
+          out.trace.out_of_roster_targets.emplace(name, tout);
+        }
+      }
+      continue;
+    }
     if (tr) {
       tout.car_box = tr->measurement_box();
       tout.armor_box = tr->last_armor_box;
@@ -470,14 +503,14 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
         target_by_tid[tr->track_id] = {name, tout};
       }
     }
-    if (collect_trace && tout.state != TargetState::MISSING && !is_official_roster_role(name)) {
-      out.trace.out_of_roster_targets.emplace(name, tout);
-    }
     out.targets.emplace(name, std::move(tout));
   }
 
   if (collect_trace) {
     out.trace.captured = true;
+    out.trace.raw_out_of_roster_counts = std::move(trace_raw_oor);
+    out.trace.verifier_non_publishable_counts = std::move(trace_verifier_non_pub);
+    out.trace.bound_illegal_role_counts = std::move(trace_bound_illegal);
     out.trace.roi_pool_capacity = armor_detector_.pool_size();
     out.trace.roi_queries_requested = armor_query_boxes.size();
     out.trace.roi_queries_executed = transforms.size();

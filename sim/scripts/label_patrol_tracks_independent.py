@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+"""Independent GT-to-image-box track labeler for Stage 3 identity evaluation.
+
+Assigns ``true_label`` / ``occluded`` / ``unjudgeable`` to each tracked ``car_box`` in
+``diag_frames.jsonl`` strictly from 3D GT poses (``eval.gt.jsonl``) and calibrated
+camera geometry (``PinholeCameraModel``). NEVER reads ``armors``, ``final_target``,
+``proposed_label``, ``vis_xy``, or ``err_cm`` from vision/eval logs.
+"""
+from __future__ import annotations
+
+import argparse
+import bisect
+import json
+import math
+import sys
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from eval_e2_projection import PinholeCameraModel, referee_cm_to_world_xy
+import sim_eval
+
+# Standard RM ground robot bounding envelope around Gazebo model origin (meters)
+ROBOT_HALF_XY_M = 0.28
+ROBOT_MIN_Z_OFF_M = 0.0
+ROBOT_MAX_Z_OFF_M = 0.50
+ROBOT_CENTER_Z_OFF_M = 0.25
+
+
+def _bbox_iou(a: Tuple[float, float, float, float], b: Tuple[float, float, float, float]) -> float:
+    ix1 = max(a[0], b[0])
+    iy1 = max(a[1], b[1])
+    ix2 = min(a[2], b[2])
+    iy2 = min(a[3], b[3])
+    iw = max(0.0, ix2 - ix1)
+    ih = max(0.0, iy2 - iy1)
+    inter = iw * ih
+    if inter <= 0.0:
+        return 0.0
+    area_a = max(0.0, a[2] - a[0]) * max(0.0, a[3] - a[1])
+    area_b = max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+    union = area_a + area_b - inter
+    return (inter / union) if union > 0.0 else 0.0
+
+
+def _point_in_expanded_box(
+    u: float,
+    v: float,
+    box: Tuple[float, float, float, float],
+    pad_frac: float = 0.12,
+    min_pad_px: float = 8.0,
+) -> bool:
+    bw = max(1.0, box[2] - box[0])
+    bh = max(1.0, box[3] - box[1])
+    px = max(min_pad_px, bw * pad_frac)
+    py = max(min_pad_px, bh * pad_frac)
+    return (box[0] - px) <= u <= (box[2] + px) and (box[1] - py) <= v <= (box[3] + py)
+
+
+def project_gt_robot_bbox(
+    cam: PinholeCameraModel,
+    x_cm: float,
+    y_cm: float,
+    z_cm: float,
+    *,
+    half_xy_m: float = ROBOT_HALF_XY_M,
+) -> Optional[Dict[str, Any]]:
+    """Project a 3D robot bounding box into camera pixel coordinates."""
+    wx, wy = referee_cm_to_world_xy(x_cm, y_cm)
+    wz_base = float(z_cm) / 100.0
+    center_uv = cam.project_world(wx, wy, wz_base + ROBOT_CENTER_Z_OFF_M)
+    if center_uv is None:
+        return None
+    cu, cv = center_uv
+    if cu < -20.0 or cu > cam.width + 20.0 or cv < -20.0 or cv > cam.height + 20.0:
+        return None
+
+    us: List[float] = []
+    vs: List[float] = []
+    for dx in (-half_xy_m, half_xy_m):
+        for dy in (-half_xy_m, half_xy_m):
+            for dz in (ROBOT_MIN_Z_OFF_M, ROBOT_MAX_Z_OFF_M):
+                uv = cam.project_world(wx + dx, wy + dy, wz_base + dz)
+                if uv is not None:
+                    us.append(uv[0])
+                    vs.append(uv[1])
+    if len(us) < 4:
+        return None
+
+    u1 = max(0.0, min(float(cam.width), min(us)))
+    v1 = max(0.0, min(float(cam.height), min(vs)))
+    u2 = max(0.0, min(float(cam.width), max(us)))
+    v2 = max(0.0, min(float(cam.height), max(vs)))
+    if u2 <= u1 + 1.0 or v2 <= v1 + 1.0:
+        return None
+
+    # Approximate camera-to-robot depth in world coordinates (meters)
+    cam_pos = -cam.R_ow.T @ cam.t_ow
+    dist_m = math.sqrt((wx - float(cam_pos[0])) ** 2 + (wy - float(cam_pos[1])) ** 2 + (wz_base + ROBOT_CENTER_Z_OFF_M - float(cam_pos[2])) ** 2)
+    return {
+        "bbox": (u1, v1, u2, v2),
+        "center_uv": (cu, cv),
+        "depth_m": dist_m,
+        "gt_xy": (float(x_cm), float(y_cm), float(z_cm)),
+    }
+
+
+def load_gt_series(gt_jsonl: Path) -> Dict[str, Tuple[List[int], List[Dict[str, Any]]]]:
+    """Load GT series keyed by target sorted by stamp_ns."""
+    raw: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {}
+    with gt_jsonl.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            j = json.loads(line)
+            tgt = str(j.get("target") or "").strip().upper()
+            sn = j.get("stamp_ns")
+            if not tgt or sn is None:
+                continue
+            raw.setdefault(tgt, []).append((int(sn), j))
+    out: Dict[str, Tuple[List[int], List[Dict[str, Any]]]] = {}
+    for tgt, items in raw.items():
+        items.sort(key=lambda item: item[0])
+        out[tgt] = ([item[0] for item in items], [item[1] for item in items])
+    return out
+
+
+def lookup_frame_gt(
+    gt_series: Dict[str, Tuple[List[int], List[Dict[str, Any]]]],
+    stamp_ns: int,
+    *,
+    max_dt_ns: int = 120_000_000,
+) -> Dict[str, Dict[str, Any]]:
+    """Lookup nearest GT pose per target within max_dt_ns of image_stamp_ns."""
+    matched: Dict[str, Dict[str, Any]] = {}
+    for tgt, (stamps, rows) in gt_series.items():
+        if not stamps:
+            continue
+        pos = bisect.bisect_left(stamps, stamp_ns)
+        best_idx = -1
+        best_dt = max_dt_ns + 1
+        for cand in (pos - 1, pos):
+            if 0 <= cand < len(stamps):
+                dt = abs(stamps[cand] - stamp_ns)
+                if dt < best_dt:
+                    best_dt = dt
+                    best_idx = cand
+        if best_idx >= 0 and best_dt <= max_dt_ns:
+            matched[tgt] = rows[best_idx]
+    return matched
+
+
+def label_frame_tracks_independent(
+    cam: PinholeCameraModel,
+    frame_tracks: Sequence[Dict[str, Any]],
+    frame_gt: Dict[str, Dict[str, Any]],
+    *,
+    min_iou: float = 0.12,
+    ambig_iou_ratio: float = 0.45,
+    ambig_center_dist_px: float = 24.0,
+) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, int]]:
+    """Label each observed track in one frame strictly from geometry + GT poses."""
+    projected: Dict[str, Dict[str, Any]] = {}
+    for tgt, gt_row in frame_gt.items():
+        proj = project_gt_robot_bbox(cam, float(gt_row["x_cm"]), float(gt_row["y_cm"]), float(gt_row.get("z_cm", 0.0)))
+        if proj is not None:
+            projected[tgt] = proj
+
+    labels_out: Dict[str, Dict[str, Any]] = {}
+    stats = {
+        "total_tracks": 0,
+        "observed_tracks": 0,
+        "unobserved_lost_tracks": 0,
+        "judgeable_roster": 0,
+        "reject_spurious": 0,
+        "unjudgeable_overlap": 0,
+        "unjudgeable_no_gt": 0,
+        "visible_gt_targets": len(projected),
+    }
+
+    if not frame_gt:
+        for tr in frame_tracks:
+            tid = str(int(tr["track_id"]))
+            stats["total_tracks"] += 1
+            if tr.get("observed", True) is False:
+                stats["unobserved_lost_tracks"] += 1
+                labels_out[tid] = {
+                    "true_label": "",
+                    "occluded": False,
+                    "unjudgeable": True,
+                    "reason": "unobserved_lost_track",
+                }
+                continue
+            stats["observed_tracks"] += 1
+            stats["unjudgeable_no_gt"] += 1
+            labels_out[tid] = {
+                "true_label": "",
+                "occluded": False,
+                "unjudgeable": True,
+                "reason": "no_frame_gt",
+            }
+        return labels_out, stats
+
+    # Pre-compute which projected GT pairs are severely overlapping in image space
+    gt_overlap_pairs: Dict[str, List[str]] = {t: [] for t in projected}
+    gt_names = sorted(projected.keys())
+    for i in range(len(gt_names)):
+        for j in range(i + 1, len(gt_names)):
+            ta, tb = gt_names[i], gt_names[j]
+            pa, pb = projected[ta], projected[tb]
+            iou = _bbox_iou(pa["bbox"], pb["bbox"])
+            cdist = math.hypot(pa["center_uv"][0] - pb["center_uv"][0], pa["center_uv"][1] - pb["center_uv"][1])
+            if iou >= 0.20 or cdist < ambig_center_dist_px:
+                gt_overlap_pairs[ta].append(tb)
+                gt_overlap_pairs[tb].append(ta)
+
+    for tr in frame_tracks:
+        tid = str(int(tr["track_id"]))
+        stats["total_tracks"] += 1
+        if tr.get("observed", True) is False:
+            stats["unobserved_lost_tracks"] += 1
+            labels_out[tid] = {
+                "true_label": "",
+                "occluded": False,
+                "unjudgeable": True,
+                "reason": "unobserved_lost_track",
+            }
+            continue
+        stats["observed_tracks"] += 1
+        raw_box = tr.get("car_box")
+        if not raw_box or len(raw_box) != 4:
+            stats["unjudgeable_no_gt"] += 1
+            labels_out[tid] = {
+                "true_label": "",
+                "occluded": False,
+                "unjudgeable": True,
+                "reason": "missing_car_box",
+            }
+            continue
+        box = (float(raw_box[0]), float(raw_box[1]), float(raw_box[2]), float(raw_box[3]))
+        bx = 0.5 * (box[0] + box[2])
+        by = 0.5 * (box[1] + box[3])
+        bdiag = math.hypot(max(1.0, box[2] - box[0]), max(1.0, box[3] - box[1]))
+
+        candidates: List[Tuple[float, float, str, bool]] = []
+        centers_inside: List[str] = []
+        for tgt, proj in projected.items():
+            iou = _bbox_iou(box, proj["bbox"])
+            cu, cv = proj["center_uv"]
+            cdist = math.hypot(cu - bx, cv - by)
+            inside = _point_in_expanded_box(cu, cv, box)
+            if inside:
+                centers_inside.append(tgt)
+            if iou >= min_iou or inside or cdist <= 0.45 * bdiag:
+                # Combined score prioritizes IoU then proximity
+                score = iou + max(0.0, 1.0 - cdist / max(20.0, bdiag)) * 0.25
+                candidates.append((score, iou, tgt, inside))
+
+        if not candidates:
+            stats["reject_spurious"] += 1
+            labels_out[tid] = {
+                "true_label": "reject",
+                "occluded": False,
+                "unjudgeable": False,
+                "reason": "no_matching_projected_gt",
+            }
+            continue
+
+        candidates.sort(key=lambda item: (-item[0], -item[1], item[2]))
+        best_score, best_iou, best_tgt, _ = candidates[0]
+
+        ambiguous = False
+        ambig_reason = ""
+        if len(centers_inside) >= 2:
+            ambiguous = True
+            ambig_reason = f"multi_gt_centers_in_box:{','.join(sorted(centers_inside))}"
+        elif len(candidates) >= 2:
+            _, sec_iou, sec_tgt, _ = candidates[1]
+            pa = projected[best_tgt]
+            pb = projected[sec_tgt]
+            cdist = math.hypot(pa["center_uv"][0] - pb["center_uv"][0], pa["center_uv"][1] - pb["center_uv"][1])
+            if sec_iou >= max(min_iou * 0.8, best_iou * ambig_iou_ratio) or cdist < ambig_center_dist_px:
+                ambiguous = True
+                ambig_reason = f"ambig_pair:{best_tgt}_vs_{sec_tgt}(iou={best_iou:.2f}/{sec_iou:.2f},dist={cdist:.1f}px)"
+
+        if ambiguous:
+            stats["unjudgeable_overlap"] += 1
+            labels_out[tid] = {
+                "true_label": "",
+                "occluded": True,
+                "unjudgeable": True,
+                "reason": ambig_reason,
+                "candidates": [c[2] for c in candidates[:3]],
+            }
+        else:
+            stats["judgeable_roster"] += 1
+            labels_out[tid] = {
+                "true_label": best_tgt,
+                "occluded": bool(gt_overlap_pairs.get(best_tgt)),
+                "unjudgeable": bool(gt_overlap_pairs.get(best_tgt)),
+                "reason": "gt_overlap_margin" if gt_overlap_pairs.get(best_tgt) else "unique_gt_match",
+                "iou": round(best_iou, 4),
+            }
+            if gt_overlap_pairs.get(best_tgt):
+                stats["judgeable_roster"] -= 1
+                stats["unjudgeable_overlap"] += 1
+                labels_out[tid]["true_label"] = ""
+
+    return labels_out, stats
+
+
+def _to_cam_side(raw: Optional[str]) -> Optional[str]:
+    norm = sim_eval.normalize_side(raw or "")
+    if norm == "blue":
+        return "B"
+    if norm == "red":
+        return "R"
+    return None
+
+
+def label_patrol_sequence(
+    diag_jsonl: Path,
+    gt_jsonl: Path,
+    out_jsonl: Path,
+    *,
+    side: Optional[str] = None,
+    summary_json: Optional[Path] = None,
+    max_dt_ms: float = 120.0,
+) -> Dict[str, Any]:
+    """Generate independent per-frame track labels JSONL for a patrol sequence."""
+    if not diag_jsonl.is_file():
+        raise FileNotFoundError(f"Missing diag_frames.jsonl: {diag_jsonl}")
+    if not gt_jsonl.is_file():
+        raise FileNotFoundError(f"Missing eval.gt.jsonl: {gt_jsonl}")
+
+    gt_series = load_gt_series(gt_jsonl)
+    max_dt_ns = int(round(max_dt_ms * 1_000_000.0))
+
+    inferred_side = _to_cam_side(side)
+    cam: Optional[PinholeCameraModel] = PinholeCameraModel.from_gazebo_side(inferred_side) if inferred_side else None
+
+    out_jsonl.parent.mkdir(parents=True, exist_ok=True)
+    agg = {
+        "frames": 0,
+        "side": sim_eval.normalize_side(inferred_side or "") if inferred_side else "",
+        "total_tracks": 0,
+        "observed_tracks": 0,
+        "unobserved_lost_tracks": 0,
+        "judgeable_roster": 0,
+        "reject_spurious": 0,
+        "unjudgeable_overlap": 0,
+        "unjudgeable_no_gt": 0,
+        "label_counts": {},
+    }
+
+    lines_out: List[str] = []
+    with diag_jsonl.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            j = json.loads(line)
+            if cam is None:
+                row_side = _to_cam_side(str(j.get("side") or ""))
+                if not row_side:
+                    raise ValueError(f"Unable to determine camera side in {diag_jsonl}; pass --side B|R")
+                cam = PinholeCameraModel.from_gazebo_side(row_side)
+                agg["side"] = sim_eval.normalize_side(row_side)
+
+            pseq = int(j.get("proc_seq", agg["frames"] + 1))
+            stamp_ns = int(j.get("image_stamp_ns", 0))
+            raw_tracks = j.get("tracks") or []
+            # Strictly filter each track down to geometry-only inputs BEFORE labeling
+            sanitized_tracks = [
+                {
+                    "track_id": tr["track_id"],
+                    "car_box": tr.get("car_box"),
+                    "observed": tr.get("observed", True),
+                }
+                for tr in raw_tracks
+                if tr.get("track_id") is not None
+            ]
+            frame_gt = lookup_frame_gt(gt_series, stamp_ns, max_dt_ns=max_dt_ns)
+            frame_labels, fstats = label_frame_tracks_independent(cam, sanitized_tracks, frame_gt)
+
+            agg["frames"] += 1
+            for k in (
+                "total_tracks",
+                "observed_tracks",
+                "unobserved_lost_tracks",
+                "judgeable_roster",
+                "reject_spurious",
+                "unjudgeable_overlap",
+                "unjudgeable_no_gt",
+            ):
+                agg[k] += fstats[k]
+            for val in frame_labels.values():
+                lbl = val["true_label"] or ("unjudgeable" if val["unjudgeable"] else "empty")
+                agg["label_counts"][lbl] = agg["label_counts"].get(lbl, 0) + 1
+
+            lines_out.append(json.dumps({"proc_seq": pseq, "tracks": frame_labels}, ensure_ascii=False))
+
+    out_jsonl.write_text("\n".join(lines_out) + ("\n" if lines_out else ""), encoding="utf-8")
+    if summary_json is not None:
+        summary_json.parent.mkdir(parents=True, exist_ok=True)
+        summary_json.write_text(json.dumps(agg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return agg
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="Independent GT-to-camera-box track labeler for E1b evaluation")
+    parser.add_argument("--diag-jsonl", type=Path, required=True)
+    parser.add_argument("--gt-jsonl", type=Path, required=True)
+    parser.add_argument("--out-jsonl", type=Path, required=True)
+    parser.add_argument("--side", default=None, help="Camera side B or R (auto-inferred from diag if omitted)")
+    parser.add_argument("--summary-json", type=Path, default=None)
+    parser.add_argument("--max-dt-ms", type=float, default=120.0)
+    args = parser.parse_args(argv)
+
+    summary = label_patrol_sequence(
+        args.diag_jsonl,
+        args.gt_jsonl,
+        args.out_jsonl,
+        side=args.side,
+        summary_json=args.summary_json,
+        max_dt_ms=args.max_dt_ms,
+    )
+    print(json.dumps(summary, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

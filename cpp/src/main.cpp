@@ -444,6 +444,8 @@ int main(int argc, char** argv) {
                 {"digit_verify_pred", at.digit_verify_pred},
                 {"digit_verify_conf", at.digit_verify_conf},
                 {"digit_verify_applied", at.digit_verify_applied},
+                {"digit_verify_bypassed", at.digit_verify_bypassed},
+                {"digit_verify_non_publishable", at.digit_verify_non_publishable},
             });
           }
 
@@ -507,6 +509,10 @@ int main(int argc, char** argv) {
             {"raw_car_detections", std::move(raw_cars)},
             {"tracks", std::move(diag_tracks)},
             {"out_of_roster_targets", std::move(out_of_roster)},
+            {"raw_out_of_roster_counts", last_res.trace.raw_out_of_roster_counts},
+            {"verifier_non_publishable_counts", last_res.trace.verifier_non_publishable_counts},
+            {"bound_illegal_role_counts", last_res.trace.bound_illegal_role_counts},
+            {"serialization_blocked_counts", radar::count_serialization_blocked_targets(last_res)},
             {"targets", std::move(diag_targets)},
         };
         diag_jsonl << row.dump() << "\n";

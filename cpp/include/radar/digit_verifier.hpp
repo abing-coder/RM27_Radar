@@ -59,7 +59,8 @@ class IDigitVerifier {
 cv::Mat preprocess_digit_roi_to_nchw(const cv::Mat& roi_bgr, int input_size = 64);
 
 /// Combine optional digit verifier prediction with team color / raw class name.
-/// Returns adjusted {label, confidence, applied}. Sets out_suppress=true when digit=="reject".
+/// Returns adjusted {label, confidence, applied}. Sets out_suppress=true when digit=="reject"
+/// or non-publishable (e.g. "2" / illegal role), and out_non_publishable=true for reserved/illegal classes.
 std::tuple<std::string, double, bool> apply_digit_verifier_override(
     const std::string& raw_label,
     double raw_confidence,
@@ -67,7 +68,8 @@ std::tuple<std::string, double, bool> apply_digit_verifier_override(
     char committed_color,
     const DigitPrediction& pred,
     double min_confidence,
-    bool* out_suppress = nullptr);
+    bool* out_suppress = nullptr,
+    bool* out_non_publishable = nullptr);
 
 class OpenVinoDigitVerifier final : public IDigitVerifier {
  public:
