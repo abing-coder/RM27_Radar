@@ -1,5 +1,9 @@
 # RMUC 2027 雷达站阶段三（Stage 3）实验与算法选型技术报告
 
+> [!WARNING]
+> **勘误与复核更新（2026-12-18）**：本历史文档撰写于 Codex 独立复核提交 `16e605e` 之前。经复核确认，本文原包含跨局状态拼接（`B/150.0/2.6`）、历史日志 `infer_ms` 缺失与延迟失真、以空间位置代理替代真实身份准确率、`I3b` 并入消融、E2 `err_cm >= 160` 样本筛选偏差，以及未去重裁剪清单（80 行去重后仅 19 张唯一像素图 / 14 簇）等问题。
+> **最新可信数据、修正后代码实现与仅限仿真的实验结论，请以 [docs/STAGE_E_RECHECK_REPORT.md](file:///home/abing/RM27_Radar_Vision/docs/STAGE_E_RECHECK_REPORT.md) 为准。**
+
 > 战队：珠海科技学院 征途 Uprising 战队
 >
 > 仓库主工作目录：`/home/abing/RM27_Radar_Vision`（仅保留单目录双分支规范）
