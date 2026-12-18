@@ -27,17 +27,21 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audit_field_terrain as aft  # noqa: E402
 import generate_sim_assets as gsa  # noqa: E402
+import sim_eval  # noqa: E402
 import sim_scenes  # noqa: E402
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MASK_2027_PATH = REPO_ROOT / "assets" / "maps" / "2027" / "map_mask27.png"
-DEFAULT_OUTPUT_DIR = Path(
-    "/home/abing/.gemini/antigravity/brain/e5bdb089-7557-4fba-a15c-fe723cc02851/scratch/stage_e2_logs"
-)
-E1A_ROOT = Path(
-    "/home/abing/.gemini/antigravity/brain/e5bdb089-7557-4fba-a15c-fe723cc02851/scratch/stage_e1a_logs"
-)
+
+
+def normalize_cam_side(side: str) -> str:
+    norm = sim_eval.normalize_side(side)
+    if norm == "blue":
+        return "B"
+    if norm == "red":
+        return "R"
+    raise ValueError(f"Unsupported camera side {side!r}; expected B/blue or R/red")
 
 
 @dataclass(frozen=True)
@@ -77,7 +81,7 @@ class PinholeCameraModel:
         cy: float = gsa.CAM_HEIGHT / 2.0,
         dist_coeffs: Optional[Sequence[float]] = None,
     ) -> "PinholeCameraModel":
-        side_u = side.upper()
+        side_u = normalize_cam_side(side)
         key = "blue" if side_u == "B" else "red"
         pose = gsa.CAMERA_POSES[key]
         cam_x, cam_y, cam_z, roll, pitch, yaw = pose
@@ -103,7 +107,7 @@ class PinholeCameraModel:
         t_ow = np.asarray(tvec, dtype=np.float64).reshape(3)
         dc = np.zeros(5, dtype=np.float64) if dist_coeffs is None else np.array(dist_coeffs, dtype=np.float64)
         return cls(
-            side=side.upper(),
+            side=normalize_cam_side(side),
             width=gsa.CAM_WIDTH,
             height=gsa.CAM_HEIGHT,
             K=np.asarray(K, dtype=np.float64),
@@ -159,7 +163,7 @@ def referee_cm_to_world_xy(rx_cm: float, ry_cm: float) -> Tuple[float, float]:
 
 
 def vertical_map_to_referee_cm(mx: float, my: float, side: str) -> Tuple[float, float]:
-    if side.upper() == "B":
+    if normalize_cam_side(side) == "B":
         return (my, mx)
     return (2800.0 - my, 1500.0 - mx)
 
@@ -176,7 +180,7 @@ class Homography2LayerProjector:
         h_pair: Optional[np.ndarray] = None,
         mask_img: Optional[np.ndarray] = None,
     ) -> None:
-        self.side = side.upper()
+        self.side = normalize_cam_side(side)
         if h_pair is None:
             calib_name = "arrays_sim_blue.npy" if self.side == "B" else "arrays_sim_red.npy"
             h_pair = np.load(REPO_ROOT / "sim" / "calibration" / calib_name)
@@ -673,171 +677,584 @@ def filter_unoccluded_points(pts: Sequence[Dict[str, Any]], ray_proj: RayMeshOpe
     return visible
 
 
+def frame_join_key_5tuple(row: Dict[str, Any]) -> Tuple[str, int, int, int, int]:
+    """Return canonical 5-tuple join key (run_id, sim_epoch, proc_seq, rx_seq, image_stamp_ns)."""
+    run_id = str(row.get("run_id") or "")
+    sim_epoch = int(row["sim_epoch"]) if row.get("sim_epoch") is not None else -1
+    proc_seq = int(row["proc_seq"]) if row.get("proc_seq") is not None else -1
+    rx_seq = int(row["rx_seq"]) if row.get("rx_seq") is not None else -1
+    stamp_ns = int(row["image_stamp_ns"]) if row.get("image_stamp_ns") is not None else -1
+    return (run_id, sim_epoch, proc_seq, rx_seq, stamp_ns)
+
+
+def _has_complete_5tuple(key: Tuple[str, int, int, int, int]) -> bool:
+    return bool(key[0]) and key[1] >= 0 and key[2] >= 0 and key[3] >= 0 and key[4] >= 0
+
+
+def index_eval_rows_5tuple(eval_path: Path) -> Dict[Tuple[str, int, int, int, int], Dict[str, Any]]:
+    """Index eval.jsonl rows strictly by 5-tuple (run_id, sim_epoch, proc_seq, rx_seq, image_stamp_ns)."""
+    idx: Dict[Tuple[str, int, int, int, int], Dict[str, Any]] = {}
+    with eval_path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            ej = json.loads(line)
+            idx[frame_join_key_5tuple(ej)] = ej
+    return idx
+
+
+def _summarize_err_list(
+    errs: Sequence[float],
+    total: int,
+    invalid: int,
+    reasons: Optional[Counter[str]] = None,
+) -> Dict[str, Any]:
+    return {
+        "total": int(total),
+        "valid": len(errs),
+        "invalid": int(invalid),
+        "invalid_rate": round(float(invalid) / float(total), 4) if total > 0 else None,
+        "invalid_reasons": dict(reasons or {}),
+        "mean_cm": round(float(sum(errs) / len(errs)), 2) if errs else None,
+        "p50_cm": round(float(np.percentile(errs, 50)), 2) if errs else None,
+        "p95_cm": round(float(np.percentile(errs, 95)), 2) if errs else None,
+        "ge_160_count": int(sum(1 for e in errs if e >= 160.0)),
+    }
+
+
+def _compute_sample_gt_meta(cam: PinholeCameraModel, x_cm: float, y_cm: float, z_cm: float) -> Dict[str, Any]:
+    wx, wy = referee_cm_to_world_xy(x_cm, y_cm)
+    wz = float(z_cm) / 100.0
+    p_gt_foot = cam.project_world(wx, wy, wz)
+    cam_pos = cam.origin_world
+    dist_m = math.sqrt((wx - float(cam_pos[0])) ** 2 + (wy - float(cam_pos[1])) ** 2 + (wz - float(cam_pos[2])) ** 2)
+    surf = "elevated" if wz > 0.15 else "ground"
+    dist_zone = "near" if dist_m < 14.0 else "far"
+    return {
+        "p_gt_foot": p_gt_foot,
+        "zones": [surf, dist_zone],
+        "dist_m": dist_m,
+    }
+
+
+def _eval_samples_on_projector(proj_obj: Any, samples: Sequence[Dict[str, Any]], px_key: str) -> Dict[str, Any]:
+    errs: List[float] = []
+    inv = 0
+    reasons: Counter[str] = Counter()
+    per_sample: List[Optional[float]] = []
+    for s in samples:
+        px = s.get(px_key)
+        if px is None:
+            inv += 1
+            reasons["missing_px"] += 1
+            per_sample.append(None)
+            continue
+        r = proj_obj.project(float(px[0]), float(px[1]))
+        if r.ok and r.referee_xy_cm is not None:
+            err = math.hypot(r.referee_xy_cm[0] - s["gt_xy"][0], r.referee_xy_cm[1] - s["gt_xy"][1])
+            errs.append(err)
+            per_sample.append(err)
+        else:
+            inv += 1
+            reasons[r.invalid_reason or "invalid"] += 1
+            per_sample.append(None)
+    summary = _summarize_err_list(errs, len(samples), inv, reasons)
+    summary["_per_sample_err"] = per_sample
+    return summary
+
+
+def _audit_excluded_samples(
+    side_u: str,
+    cam: PinholeCameraModel,
+    g0: Homography2LayerProjector,
+    g1: LocalTerrainPlanesProjector,
+    g2: RayMeshOpen3DProjector,
+    audit_runs: Sequence[Tuple[str, Path, Path, Path]],
+) -> List[Dict[str, Any]]:
+    from label_patrol_tracks_independent import label_frame_tracks_independent, load_gt_series, lookup_frame_gt
+
+    reports: List[Dict[str, Any]] = []
+    for run_side, diag_path, eval_path, gt_path in audit_runs:
+        if normalize_cam_side(run_side) != side_u:
+            continue
+        if not (diag_path.is_file() and eval_path.is_file() and gt_path.is_file()):
+            raise FileNotFoundError(f"Missing audit input for side={run_side}: {diag_path}, {eval_path}, {gt_path}")
+
+        gt_series = load_gt_series(gt_path)
+        diag_by_5t: Dict[Tuple[str, int, int, int, int], Dict[str, Any]] = {}
+        diag_by_seq_stamp: Dict[Tuple[int, int], Dict[str, Any]] = {}
+        diag_by_seq: Dict[int, Dict[str, Any]] = {}
+        for ln in diag_path.read_text(encoding="utf-8").splitlines():
+            if not ln.strip():
+                continue
+            dj = json.loads(ln)
+            k5 = frame_join_key_5tuple(dj)
+            if _has_complete_5tuple(k5):
+                diag_by_5t[k5] = dj
+            pseq = int(dj.get("proc_seq", -1))
+            sn = int(dj.get("image_stamp_ns", -1))
+            if pseq >= 0 and sn >= 0:
+                diag_by_seq_stamp[(pseq, sn)] = dj
+            if pseq >= 0:
+                diag_by_seq[pseq] = dj
+
+        counts: Counter[str] = Counter()
+        fallback_join_used = 0
+        true_gt_errs: Dict[str, List[float]] = {"G0": [], "G1": [], "G2": []}
+        samples_detail: List[Dict[str, Any]] = []
+        eval_excluded_total = 0
+
+        for ln in eval_path.read_text(encoding="utf-8").splitlines():
+            if not ln.strip():
+                continue
+            ej = json.loads(ln)
+            robots = ej.get("robots") or {}
+            k5 = frame_join_key_5tuple(ej)
+            dj = diag_by_5t.get(k5) if _has_complete_5tuple(k5) else None
+            used_fb = False
+            if dj is None:
+                pseq = int(ej.get("proc_seq", -1))
+                sn = int(ej.get("image_stamp_ns", -1))
+                dj = diag_by_seq_stamp.get((pseq, sn)) or diag_by_seq.get(pseq)
+                used_fb = dj is not None
+
+            for tgt, rob in robots.items():
+                if rob.get("state") != "measured" or rob.get("err_cm") is None or float(rob["err_cm"]) < 160.0:
+                    continue
+                eval_excluded_total += 1
+                if dj is None:
+                    counts["missing_diag_frame"] += 1
+                    continue
+                if used_fb:
+                    fallback_join_used += 1
+                frame_gt = lookup_frame_gt(gt_series, int(dj.get("image_stamp_ns", 0)), max_dt_ns=120_000_000)
+                obs_tracks = [
+                    {"track_id": t["track_id"], "car_box": t.get("car_box"), "observed": t.get("observed", True)}
+                    for t in (dj.get("tracks") or [])
+                    if t.get("track_id") is not None and t.get("observed", True)
+                ]
+                labs, _ = label_frame_tracks_independent(cam, obs_tracks, frame_gt)
+
+                matched_tr = None
+                for t in dj.get("tracks") or []:
+                    if t.get("observed", True) and t.get("final_state") == "measured" and t.get("final_target") == tgt:
+                        matched_tr = t
+                        break
+                if matched_tr is None:
+                    counts["missing_diag_track"] += 1
+                    continue
+                lab = labs.get(str(int(matched_tr["track_id"])), {})
+                if lab.get("unjudgeable"):
+                    counts["unjudgeable_overlap"] += 1
+                    cat = "unjudgeable_overlap"
+                    true_t = ""
+                elif lab.get("true_label") == "reject":
+                    counts["reject_spurious"] += 1
+                    cat = "reject_spurious"
+                    true_t = "reject"
+                elif lab.get("true_label") == tgt:
+                    counts["true_geometry_outlier"] += 1
+                    cat = "true_geometry_outlier"
+                    true_t = tgt
+                else:
+                    counts["id_mismatch"] += 1
+                    cat = "id_mismatch"
+                    true_t = str(lab.get("true_label") or "")
+
+                p092 = matched_tr.get("proj_input_px")
+                true_gt = frame_gt.get(true_t) if true_t and true_t != "reject" else None
+                if true_gt and isinstance(p092, list) and len(p092) == 2:
+                    tx, ty = float(true_gt["x_cm"]), float(true_gt["y_cm"])
+                    for pk, pobj in (("G0", g0), ("G1", g1), ("G2", g2)):
+                        res = pobj.project(float(p092[0]), float(p092[1]))
+                        if res.ok and res.referee_xy_cm is not None:
+                            true_gt_errs[pk].append(math.hypot(res.referee_xy_cm[0] - tx, res.referee_xy_cm[1] - ty))
+                samples_detail.append(
+                    {
+                        "proc_seq": int(dj.get("proc_seq", -1)),
+                        "reported_target": tgt,
+                        "reported_err_cm": round(float(rob["err_cm"]), 2),
+                        "true_label": true_t,
+                        "category": cat,
+                    }
+                )
+
+        reports.append(
+            {
+                "eval_path": str(eval_path),
+                "excluded_ge160_total": eval_excluded_total,
+                "legacy_seq_fallback_joins": fallback_join_used,
+                "category_counts": dict(counts),
+                "true_target_geometry_err": {
+                    pk: _summarize_err_list(vals, len(vals), 0) for pk, vals in true_gt_errs.items()
+                },
+                "sample_preview": samples_detail[:10],
+            }
+        )
+    return reports
+
+
 def benchmark_recorded_boxes(
     side: str,
     g0: Homography2LayerProjector,
     g1: LocalTerrainPlanesProjector,
     g2: RayMeshOpen3DProjector,
+    *,
+    e1a_root: Optional[Path] = None,
+    patrol_runs: Sequence[Tuple[str, Path, Optional[Path], Path]] = (),
+    audit_legacy_runs: Sequence[Tuple[str, Path, Path, Path]] = (),
 ) -> Dict[str, Any]:
-    """Level 4/5/6: Evaluate G0/G1/G2 on exact recorded E1a & patrol diag_frames pixels vs GT."""
-    if not E1A_ROOT.is_dir():
-        return {"samples_092": 0, "note": "e1a_logs_not_found"}
+    """Level 4/5/6: Unbiased G0/G1/G2 comparison on independently verified recorded boxes."""
+    from label_patrol_tracks_independent import (
+        label_frame_tracks_independent,
+        load_gt_series,
+        lookup_frame_gt,
+    )
 
-    # Gather verified samples from isolated 1-car runs (GT target is unambiguous!) + ID-correct patrol samples
-    isolated_map = {
-        "blue_B1_only": "B1",
-        "blue_B7_only": "B7",
-        "red_R1_only": "R1",
-        "red_R7_only": "R7",
-        "red_R3_only": "R3",
-    }
+    side_u = normalize_cam_side(side)
+    cam = g1.cam
+    matching_patrols = [r for r in patrol_runs if normalize_cam_side(r[0]) == side_u]
+    has_e1a_dir = e1a_root is not None and e1a_root.is_dir()
 
-    samples: List[Dict[str, Any]] = []
-    for scen_name, true_tgt in isolated_map.items():
-        scen_dir = E1A_ROOT / scen_name
-        diag_path = scen_dir / "diag" / "diag_frames.jsonl"
-        eval_path = scen_dir / "eval.jsonl"
-        if not diag_path.is_file() or not eval_path.is_file():
-            continue
-        rec_side = "B" if scen_name.startswith("blue_") else "R"
-        if rec_side != side:
-            continue
-        eval_by_seq = {}
-        for ln in eval_path.read_text(encoding="utf-8").splitlines():
-            if not ln.strip():
+    if not has_e1a_dir and not matching_patrols:
+        reason = f"missing_e1a_root:{e1a_root}" if e1a_root is not None else "no_recorded_inputs_supplied"
+        return {"status": "not_run_missing_input", "samples": 0, "reason": reason}
+
+    # A. Collect isolated 1-car runs (deduplicated per unique GT coordinate; zero err_cm filtering)
+    isolated_raw_count = 0
+    isolated_dedup_samples: List[Dict[str, Any]] = []
+    seen_iso_keys = set()
+    isolated_5tuple_matched = 0
+    isolated_5tuple_total = 0
+
+    if has_e1a_dir and e1a_root is not None:
+        isolated_map = (
+            {
+                "blue_B1_only": "B1",
+                "blue_B3_only": "B3",
+                "blue_B4_only": "B4",
+                "blue_B7_only": "B7",
+            }
+            if side_u == "B"
+            else {
+                "red_R1_only": "R1",
+                "red_R3_only": "R3",
+                "red_R4_only": "R4",
+                "red_R7_only": "R7",
+            }
+        )
+        for scen_name, true_tgt in isolated_map.items():
+            scen_dir = e1a_root / scen_name
+            diag_path = scen_dir / "diag" / "diag_frames.jsonl"
+            eval_path = scen_dir / "eval.jsonl"
+            gt_path = scen_dir / "eval.gt.jsonl"
+            if not diag_path.is_file():
                 continue
-            ej = json.loads(ln)
-            gt_xy = ((ej.get("robots") or {}).get(true_tgt) or {}).get("gt_xy")
-            if gt_xy:
-                eval_by_seq[int(ej.get("proc_seq", -1))] = (float(gt_xy[0]), float(gt_xy[1]))
+            gt_series = load_gt_series(gt_path) if gt_path.is_file() else None
+            eval_idx = index_eval_rows_5tuple(eval_path) if eval_path.is_file() else {}
+            eval_by_seq = {}
+            if eval_path.is_file():
+                for ln in eval_path.read_text(encoding="utf-8").splitlines():
+                    if ln.strip():
+                        ej = json.loads(ln)
+                        eval_by_seq[int(ej.get("proc_seq", -1))] = ej
+
+            for ln in diag_path.read_text(encoding="utf-8").splitlines():
+                if not ln.strip():
+                    continue
+                dj = json.loads(ln)
+                k5 = frame_join_key_5tuple(dj)
+                if _has_complete_5tuple(k5) and eval_idx:
+                    isolated_5tuple_total += 1
+                    if k5 in eval_idx:
+                        isolated_5tuple_matched += 1
+                gx: Optional[float] = None
+                gy: Optional[float] = None
+                gz = 0.0
+                if gt_series is not None and dj.get("image_stamp_ns") is not None:
+                    fgt = lookup_frame_gt(gt_series, int(dj["image_stamp_ns"]), max_dt_ns=120_000_000)
+                    if true_tgt in fgt:
+                        gx = float(fgt[true_tgt]["x_cm"])
+                        gy = float(fgt[true_tgt]["y_cm"])
+                        gz = float(fgt[true_tgt].get("z_cm", 0.0))
+                if gx is None:
+                    ej = eval_idx.get(k5) if _has_complete_5tuple(k5) else eval_by_seq.get(int(dj.get("proc_seq", -1)))
+                    gxy = (((ej or {}).get("robots") or {}).get(true_tgt) or {}).get("gt_xy")
+                    if gxy:
+                        gx, gy = float(gxy[0]), float(gxy[1])
+                if gx is None or gy is None:
+                    continue
+
+                obs = [t for t in (dj.get("tracks") or []) if t.get("observed", True)]
+                if len(obs) != 1:
+                    continue
+                tr = obs[0]
+                p092 = tr.get("proj_input_px")
+                p100 = tr.get("box_bottom_foot_px")
+                if not (isinstance(p092, list) and len(p092) == 2 and isinstance(p100, list) and len(p100) == 2):
+                    continue
+                isolated_raw_count += 1
+                dkey = (scen_name, true_tgt, round(gx, 1), round(gy, 1), round(gz, 1))
+                if dkey in seen_iso_keys:
+                    continue
+                seen_iso_keys.add(dkey)
+                meta = _compute_sample_gt_meta(cam, gx, gy, gz)
+                isolated_dedup_samples.append(
+                    {
+                        "tag": f"{scen_name}:{true_tgt}",
+                        "target": true_tgt,
+                        "gt_xy": (gx, gy),
+                        "z_cm": gz,
+                        "p092": (float(p092[0]), float(p092[1])),
+                        "p100": (float(p100[0]), float(p100[1])),
+                        "p_gt_foot": meta["p_gt_foot"],
+                        "zones": meta["zones"],
+                        "raw_092_cpp": tr.get("raw_proj_referee_xy"),
+                        "filtered_cpp": tr.get("filtered_referee_xy"),
+                        "id_correct": tr.get("final_state") == "measured" and tr.get("final_target") == true_tgt,
+                    }
+                )
+
+    # B. Collect unbiased patrol samples verified strictly by independent GT-to-box projection
+    patrol_samples: List[Dict[str, Any]] = []
+    patrol_join_stats: Dict[str, Any] = {
+        "runs": len(matching_patrols),
+        "diag_frames": 0,
+        "eval_5tuple_matched": 0,
+        "eval_5tuple_unmatched": 0,
+        "observed_tracks": 0,
+        "verified_samples": 0,
+        "skipped_unjudgeable_overlap": 0,
+        "skipped_reject_spurious": 0,
+        "whole_chain_measured_tracks": 0,
+        "whole_chain_id_correct": 0,
+        "whole_chain_id_wrong": 0,
+    }
+    whole_chain_raw_errs: List[float] = []
+    whole_chain_filt_errs: List[float] = []
+
+    for run_side, diag_path, eval_path, gt_path in matching_patrols:
+        if not diag_path.is_file():
+            raise FileNotFoundError(f"Missing patrol diag file: {diag_path}")
+        if not gt_path.is_file():
+            raise FileNotFoundError(f"Missing patrol GT file: {gt_path}")
+        gt_series = load_gt_series(gt_path)
+        eval_idx: Dict[Tuple[str, int, int, int, int], Dict[str, Any]] = {}
+        if eval_path is not None:
+            if not eval_path.is_file():
+                raise FileNotFoundError(f"Missing patrol eval file: {eval_path}")
+            eval_idx = index_eval_rows_5tuple(eval_path)
 
         for ln in diag_path.read_text(encoding="utf-8").splitlines():
             if not ln.strip():
                 continue
             dj = json.loads(ln)
-            seq = int(dj.get("proc_seq", -1))
-            if seq not in eval_by_seq:
-                continue
-            gx, gy = eval_by_seq[seq]
-            tracks = [t for t in (dj.get("tracks") or []) if t.get("observed")]
-            if len(tracks) != 1:
-                continue
-            tr = tracks[0]
-            p092 = tr.get("proj_input_px")
-            p100 = tr.get("box_bottom_foot_px")
-            if not (isinstance(p092, list) and len(p092) == 2 and isinstance(p100, list) and len(p100) == 2):
-                continue
-            samples.append(
-                {
-                    "tag": f"{scen_name}:{true_tgt}",
-                    "gt_xy": (gx, gy),
-                    "p092": (float(p092[0]), float(p092[1])),
-                    "p100": (float(p100[0]), float(p100[1])),
-                    "raw_092_cpp": tr.get("raw_proj_referee_xy"),
-                    "filtered_cpp": tr.get("filtered_referee_xy"),
-                }
-            )
+            patrol_join_stats["diag_frames"] += 1
+            if eval_path is not None:
+                k5 = frame_join_key_5tuple(dj)
+                if k5 in eval_idx:
+                    patrol_join_stats["eval_5tuple_matched"] += 1
+                else:
+                    patrol_join_stats["eval_5tuple_unmatched"] += 1
 
-    # Also add ID-correct R1/R4 frames from 8car_red_patrol_40hz for Red camera
-    if side == "R":
-        rdiag = E1A_ROOT / "red_patrol_40hz_diag" / "diag_frames.jsonl"
-        reval = E1A_ROOT / "8car_red_patrol_40hz.jsonl"
-        if rdiag.is_file() and reval.is_file():
-            eval_by_seq = {}
-            for ln in reval.read_text(encoding="utf-8").splitlines():
-                if ln.strip():
-                    ej = json.loads(ln)
-                    eval_by_seq[int(ej.get("proc_seq", -1))] = ej
-            for ln in rdiag.read_text(encoding="utf-8").splitlines():
-                if not ln.strip():
+            stamp_ns = int(dj.get("image_stamp_ns", 0))
+            frame_gt = lookup_frame_gt(gt_series, stamp_ns, max_dt_ns=120_000_000)
+
+            obs_raw = [t for t in (dj.get("tracks") or []) if t.get("observed", True) and t.get("track_id") is not None]
+            sanitized = [
+                {"track_id": t["track_id"], "car_box": t.get("car_box"), "observed": True}
+                for t in obs_raw
+            ]
+            labs, _ = label_frame_tracks_independent(cam, sanitized, frame_gt)
+
+            for tr in obs_raw:
+                patrol_join_stats["observed_tracks"] += 1
+                tid = str(int(tr["track_id"]))
+                lab = labs.get(tid, {})
+                ft = str(tr.get("final_target") or "")
+                fstate = str(tr.get("final_state") or "")
+                # Whole-chain E2E diagnostic over all measured tracks paired to reported slot GT
+                if fstate == "measured" and ft in frame_gt:
+                    rgt = frame_gt[ft]
+                    gx_rep, gy_rep = float(rgt["x_cm"]), float(rgt["y_cm"])
+                    rxy = tr.get("raw_proj_referee_xy")
+                    fxy = tr.get("filtered_referee_xy")
+                    if isinstance(rxy, list) and len(rxy) == 2:
+                        whole_chain_raw_errs.append(math.hypot(float(rxy[0]) - gx_rep, float(rxy[1]) - gy_rep))
+                    if isinstance(fxy, list) and len(fxy) == 2:
+                        whole_chain_filt_errs.append(math.hypot(float(fxy[0]) - gx_rep, float(fxy[1]) - gy_rep))
+                    patrol_join_stats["whole_chain_measured_tracks"] += 1
+                    if not lab.get("unjudgeable") and lab.get("true_label"):
+                        if ft == lab["true_label"]:
+                            patrol_join_stats["whole_chain_id_correct"] += 1
+                        else:
+                            patrol_join_stats["whole_chain_id_wrong"] += 1
+
+                if lab.get("unjudgeable"):
+                    patrol_join_stats["skipped_unjudgeable_overlap"] += 1
                     continue
-                dj = json.loads(ln)
-                seq = int(dj.get("proc_seq", -1))
-                ej = eval_by_seq.get(seq)
-                if not ej:
+                true_tgt = str(lab.get("true_label") or "")
+                if true_tgt == "reject":
+                    patrol_join_stats["skipped_reject_spurious"] += 1
                     continue
-                for tr in dj.get("tracks") or []:
-                    ft = str(tr.get("final_target") or "")
-                    if ft not in ("R1", "R4") or tr.get("final_state") != "measured":
-                        continue
-                    rob = (ej.get("robots") or {}).get(ft) or {}
-                    gt_xy = rob.get("gt_xy")
-                    err_cpp = rob.get("err_cm")
-                    if not gt_xy or err_cpp is None or float(err_cpp) >= 160.0:
-                        continue
-                    p092 = tr.get("proj_input_px")
-                    p100 = tr.get("box_bottom_foot_px")
-                    if not (isinstance(p092, list) and len(p092) == 2 and isinstance(p100, list) and len(p100) == 2):
-                        continue
-                    samples.append(
-                        {
-                            "tag": f"red_patrol:{ft}",
-                            "gt_xy": (float(gt_xy[0]), float(gt_xy[1])),
-                            "p092": (float(p092[0]), float(p092[1])),
-                            "p100": (float(p100[0]), float(p100[1])),
-                            "raw_092_cpp": tr.get("raw_proj_referee_xy"),
-                            "filtered_cpp": tr.get("filtered_referee_xy"),
-                        }
-                    )
+                if true_tgt not in frame_gt:
+                    continue
+
+                p092 = tr.get("proj_input_px")
+                p100 = tr.get("box_bottom_foot_px")
+                if not (isinstance(p092, list) and len(p092) == 2 and isinstance(p100, list) and len(p100) == 2):
+                    continue
+                gt = frame_gt[true_tgt]
+                gx, gy, gz = float(gt["x_cm"]), float(gt["y_cm"]), float(gt.get("z_cm", 0.0))
+                meta = _compute_sample_gt_meta(cam, gx, gy, gz)
+                patrol_join_stats["verified_samples"] += 1
+                patrol_samples.append(
+                    {
+                        "tag": f"{diag_path.parent.parent.name}:{true_tgt}",
+                        "target": true_tgt,
+                        "gt_xy": (gx, gy),
+                        "z_cm": gz,
+                        "p092": (float(p092[0]), float(p092[1])),
+                        "p100": (float(p100[0]), float(p100[1])),
+                        "p_gt_foot": meta["p_gt_foot"],
+                        "zones": meta["zones"],
+                        "raw_092_cpp": tr.get("raw_proj_referee_xy"),
+                        "filtered_cpp": tr.get("filtered_referee_xy"),
+                        "id_correct": fstate == "measured" and ft == true_tgt,
+                    }
+                )
+
+    samples = patrol_samples if patrol_samples else isolated_dedup_samples
+    sample_source = "independent_patrol" if patrol_samples else "isolated_dedup_fallback"
+
+    audit_58 = _audit_excluded_samples(side_u, cam, g0, g1, g2, audit_legacy_runs) if audit_legacy_runs else []
 
     if not samples:
-        return {"samples": 0}
-
-    def eval_px_set(proj_obj: Any, px_key: str) -> Dict[str, Any]:
-        errs = []
-        inv = 0
-        reasons: Counter[str] = Counter()
-        for s in samples:
-            u, v = s[px_key]
-            r = proj_obj.project(u, v)
-            if r.ok and r.referee_xy_cm is not None:
-                errs.append(math.hypot(r.referee_xy_cm[0] - s["gt_xy"][0], r.referee_xy_cm[1] - s["gt_xy"][1]))
-            else:
-                inv += 1
-                reasons[r.invalid_reason] += 1
         return {
-            "total": len(samples),
-            "valid": len(errs),
-            "invalid": inv,
-            "invalid_rate": round(inv / len(samples), 4),
-            "invalid_reasons": dict(reasons),
-            "mean_cm": round(float(sum(errs) / len(errs)), 2) if errs else None,
-            "p50_cm": round(float(np.percentile(errs, 50)), 2) if errs else None,
-            "p95_cm": round(float(np.percentile(errs, 95)), 2) if errs else None,
-            "ge_160_count": int(sum(1 for e in errs if e >= 160.0)),
+            "status": "not_run_missing_input",
+            "samples": 0,
+            "sample_source": sample_source,
+            "patrol_join_stats": patrol_join_stats,
+            "isolated_raw_frames": isolated_raw_count,
+            "isolated_dedup_samples": len(isolated_dedup_samples),
+            "audit_58_excluded": audit_58,
         }
 
-    raw_errs = []
-    filt_errs = []
+    eval_g0_092 = _eval_samples_on_projector(g0, samples, "p092")
+    eval_g1_092 = _eval_samples_on_projector(g1, samples, "p092")
+    eval_g2_092 = _eval_samples_on_projector(g2, samples, "p092")
+
+    # Common-valid intersection where G0, G1, AND G2 are all valid simultaneously
+    common_idx = [
+        i
+        for i in range(len(samples))
+        if eval_g0_092["_per_sample_err"][i] is not None
+        and eval_g1_092["_per_sample_err"][i] is not None
+        and eval_g2_092["_per_sample_err"][i] is not None
+    ]
+    common_valid_092 = {
+        "common_valid_count": len(common_idx),
+        "total_samples": len(samples),
+        "G0": _summarize_err_list([eval_g0_092["_per_sample_err"][i] for i in common_idx], len(common_idx), 0),
+        "G1": _summarize_err_list([eval_g1_092["_per_sample_err"][i] for i in common_idx], len(common_idx), 0),
+        "G2": _summarize_err_list([eval_g2_092["_per_sample_err"][i] for i in common_idx], len(common_idx), 0),
+    }
+
+    # Per-zone breakdown on full & common-valid sets
+    zone_breakdown_092: Dict[str, Any] = {}
+    for zname in ("ground", "elevated", "near", "far"):
+        z_indices = [i for i, s in enumerate(samples) if zname in s.get("zones", ())]
+        if not z_indices:
+            continue
+        z_sub = [samples[i] for i in z_indices]
+        z_common = [i for i in common_idx if zname in samples[i].get("zones", ())]
+        zone_breakdown_092[zname] = {
+            "total": len(z_sub),
+            "common_valid": len(z_common),
+            "G0_full": {k: v for k, v in _eval_samples_on_projector(g0, z_sub, "p092").items() if k != "_per_sample_err"},
+            "G1_full": {k: v for k, v in _eval_samples_on_projector(g1, z_sub, "p092").items() if k != "_per_sample_err"},
+            "G2_full": {k: v for k, v in _eval_samples_on_projector(g2, z_sub, "p092").items() if k != "_per_sample_err"},
+            "G0_common": _summarize_err_list([eval_g0_092["_per_sample_err"][i] for i in z_common], len(z_common), 0),
+            "G1_common": _summarize_err_list([eval_g1_092["_per_sample_err"][i] for i in z_common], len(z_common), 0),
+            "G2_common": _summarize_err_list([eval_g2_092["_per_sample_err"][i] for i in z_common], len(z_common), 0),
+        }
+
+    def _strip(d: Dict[str, Any]) -> Dict[str, Any]:
+        return {k: v for k, v in d.items() if k != "_per_sample_err"}
+
+    # Pre-Kalman vs Post-Kalman error strictly on ID-correct subset (plus whole-chain separate)
+    clean_raw_errs: List[float] = []
+    clean_filt_errs: List[float] = []
+    all_obs_true_gt_raw_errs: List[float] = []
     for s in samples:
-        if isinstance(s["raw_092_cpp"], list) and len(s["raw_092_cpp"]) == 2:
-            raw_errs.append(math.hypot(s["raw_092_cpp"][0] - s["gt_xy"][0], s["raw_092_cpp"][1] - s["gt_xy"][1]))
-        if isinstance(s["filtered_cpp"], list) and len(s["filtered_cpp"]) == 2:
-            filt_errs.append(math.hypot(s["filtered_cpp"][0] - s["gt_xy"][0], s["filtered_cpp"][1] - s["gt_xy"][1]))
+        if isinstance(s.get("raw_092_cpp"), list) and len(s["raw_092_cpp"]) == 2:
+            raw_e = math.hypot(float(s["raw_092_cpp"][0]) - s["gt_xy"][0], float(s["raw_092_cpp"][1]) - s["gt_xy"][1])
+            all_obs_true_gt_raw_errs.append(raw_e)
+            if s.get("id_correct"):
+                clean_raw_errs.append(raw_e)
+                if isinstance(s.get("filtered_cpp"), list) and len(s["filtered_cpp"]) == 2:
+                    clean_filt_errs.append(
+                        math.hypot(float(s["filtered_cpp"][0]) - s["gt_xy"][0], float(s["filtered_cpp"][1]) - s["gt_xy"][1])
+                    )
+
+    iso_summary = None
+    if isolated_dedup_samples:
+        iso_summary = {
+            "raw_frames": isolated_raw_count,
+            "dedup_unique_checkpoints": len(isolated_dedup_samples),
+            "five_tuple_join": {"matched": isolated_5tuple_matched, "total": isolated_5tuple_total},
+            "G0_092": _strip(_eval_samples_on_projector(g0, isolated_dedup_samples, "p092")),
+            "G1_092": _strip(_eval_samples_on_projector(g1, isolated_dedup_samples, "p092")),
+            "G2_092": _strip(_eval_samples_on_projector(g2, isolated_dedup_samples, "p092")),
+        }
 
     return {
+        "status": "ok",
+        "sample_source": sample_source,
         "samples": len(samples),
+        "patrol_join_stats": patrol_join_stats,
+        "isolated_dedup_summary": iso_summary,
         "level4_same_px_092": {
-            "G0": eval_px_set(g0, "p092"),
-            "G1": eval_px_set(g1, "p092"),
-            "G2": eval_px_set(g2, "p092"),
+            "G0": _strip(eval_g0_092),
+            "G1": _strip(eval_g1_092),
+            "G2": _strip(eval_g2_092),
         },
+        "common_valid_092": common_valid_092,
+        "zone_breakdown_092": zone_breakdown_092,
         "level5_fixed_proj_092_vs_100": {
-            "G0_092": eval_px_set(g0, "p092"),
-            "G0_100": eval_px_set(g0, "p100"),
-            "G2_092": eval_px_set(g2, "p092"),
-            "G2_100": eval_px_set(g2, "p100"),
+            "G0_092": _strip(eval_g0_092),
+            "G0_100": _strip(_eval_samples_on_projector(g0, samples, "p100")),
+            "G0_gt_foot": _strip(_eval_samples_on_projector(g0, samples, "p_gt_foot")),
+            "G1_092": _strip(eval_g1_092),
+            "G1_100": _strip(_eval_samples_on_projector(g1, samples, "p100")),
+            "G1_gt_foot": _strip(_eval_samples_on_projector(g1, samples, "p_gt_foot")),
+            "G2_092": _strip(eval_g2_092),
+            "G2_100": _strip(_eval_samples_on_projector(g2, samples, "p100")),
+            "G2_gt_foot": _strip(_eval_samples_on_projector(g2, samples, "p_gt_foot")),
         },
         "level6_pre_vs_post_filter": {
-            "raw_count": len(raw_errs),
-            "raw_mean_cm": round(float(sum(raw_errs) / len(raw_errs)), 2) if raw_errs else None,
-            "filtered_count": len(filt_errs),
-            "filtered_mean_cm": round(float(sum(filt_errs) / len(filt_errs)), 2) if filt_errs else None,
+            "all_verified_boxes_raw_cpp": _summarize_err_list(all_obs_true_gt_raw_errs, len(all_obs_true_gt_raw_errs), 0),
+            "id_correct_raw_cpp": _summarize_err_list(clean_raw_errs, len(clean_raw_errs), 0),
+            "id_correct_filtered_cpp": _summarize_err_list(clean_filt_errs, len(clean_filt_errs), 0),
+            "whole_chain_measured_all_ids_raw_cpp": _summarize_err_list(whole_chain_raw_errs, len(whole_chain_raw_errs), 0),
+            "whole_chain_measured_all_ids_filtered_cpp": _summarize_err_list(whole_chain_filt_errs, len(whole_chain_filt_errs), 0),
+            # Backwards-compatible convenience fields
+            "raw_count": len(clean_raw_errs),
+            "raw_mean_cm": _summarize_err_list(clean_raw_errs, len(clean_raw_errs), 0)["mean_cm"],
+            "filtered_count": len(clean_filt_errs),
+            "filtered_mean_cm": _summarize_err_list(clean_filt_errs, len(clean_filt_errs), 0)["mean_cm"],
         },
+        "audit_58_excluded": audit_58,
     }
 
 
-def benchmark_e2_all(out_dir: Path = DEFAULT_OUTPUT_DIR) -> Dict[str, Any]:
+def benchmark_e2_all(
+    out_dir: Path,
+    *,
+    e1a_root: Optional[Path] = None,
+    patrol_runs: Sequence[Tuple[str, Path, Optional[Path], Path]] = (),
+    audit_legacy_runs: Sequence[Tuple[str, Path, Path, Path]] = (),
+) -> Dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     audit = aft.FieldCollisionAudit(aft.OFFICIAL_MODEL_DIR, aft.BLUE_WORLD_PATH)
     mask_img = cv2.imread(str(MASK_2027_PATH), cv2.IMREAD_COLOR)
@@ -865,7 +1282,6 @@ def benchmark_e2_all(out_dir: Path = DEFAULT_OUTPUT_DIR) -> Dict[str, Any]:
 
         # Negative geometry checks (sky/OOB + steep wall rays)
         sky_res = g2.project(float(cam.width // 2), 10.0)
-        # Find at least one steep wall hit from known obstacle coordinates (base/outpost pillars)
         wall_res_list = []
         for wx, wy, wz in ((0.0, 0.0, 1.4), (-3.1, -3.9, 1.3), (3.1, 3.9, 1.3)):
             uv_w = cam.project_world(wx, wy, wz)
@@ -891,23 +1307,11 @@ def benchmark_e2_all(out_dir: Path = DEFAULT_OUTPUT_DIR) -> Dict[str, Any]:
             return uv, obj
 
         uv_g, _ = jitter_uv(calib_g)
-        map_g = np.array(
-            [
-                gsa.world_to_vertical_map_cm(p["wx"], p["wy"], side)
-                for p in calib_g
-            ],
-            dtype=np.float64,
-        )
+        map_g = np.array([gsa.world_to_vertical_map_cm(p["wx"], p["wy"], side) for p in calib_g], dtype=np.float64)
         H_g_fit, _ = cv2.findHomography(uv_g, map_g, 0)
 
         uv_e, _ = jitter_uv(calib_e)
-        map_e = np.array(
-            [
-                gsa.world_to_vertical_map_cm(p["wx"], p["wy"], side)
-                for p in calib_e
-            ],
-            dtype=np.float64,
-        )
+        map_e = np.array([gsa.world_to_vertical_map_cm(p["wx"], p["wy"], side) for p in calib_e], dtype=np.float64)
         H_e_fit, _ = cv2.findHomography(uv_e, map_e, 0)
 
         uv_all, obj_all = jitter_uv(calib_all)
@@ -955,8 +1359,16 @@ def benchmark_e2_all(out_dir: Path = DEFAULT_OUTPUT_DIR) -> Dict[str, Any]:
             "G2": _eval_projector_on_points(g2, route_vis),
         }
 
-        # Level 4/5/6: Recorded E1a & patrol boxes
-        level456 = benchmark_recorded_boxes(side, g0, g1, g2)
+        # Level 4/5/6: Unbiased recorded Gazebo boxes
+        level456 = benchmark_recorded_boxes(
+            side,
+            g0,
+            g1,
+            g2,
+            e1a_root=e1a_root,
+            patrol_runs=patrol_runs,
+            audit_legacy_runs=audit_legacy_runs,
+        )
 
         # Level 7: Latency & FPS impact (500 single queries)
         bench_pts = [(p["u"], p["v"]) for p in visible_pts[:50]]
@@ -974,7 +1386,6 @@ def benchmark_e2_all(out_dir: Path = DEFAULT_OUTPUT_DIR) -> Dict[str, Any]:
                 ts.append((time.perf_counter() - t0) * 1000.0)
             mean_ms = float(sum(ts) / len(ts))
             p95_ms = float(np.percentile(ts, 95))
-            # Observed C++ car+armor+post baseline ~ 58ms (4 tracks average)
             est_total_ms = 58.0 + 4.0 * mean_ms
             latencies[label] = {
                 "single_query_mean_ms": round(mean_ms, 4),
@@ -995,7 +1406,7 @@ def benchmark_e2_all(out_dir: Path = DEFAULT_OUTPUT_DIR) -> Dict[str, Any]:
         }
 
     report = {
-        "schema": "uprising.radar.e2_projection_benchmark.v1",
+        "schema": "uprising.radar.e2_projection_benchmark.v2",
         "mesh_source": str(aft.OFFICIAL_MODEL_DIR),
         "mesh_stats": scene_bundle[2],
         "sides": sides_report,
@@ -1012,7 +1423,7 @@ def benchmark_e2_all(out_dir: Path = DEFAULT_OUTPUT_DIR) -> Dict[str, Any]:
 def format_e2_markdown(report: Dict[str, Any]) -> str:
     ms = report["mesh_stats"]
     lines = [
-        "# Stage 3 E2 RMUC 2027 Projection Benchmark (G0 vs G1 vs G2)",
+        "# Stage 3 E2 RMUC 2027 Unbiased Projection Benchmark (G0 vs G1 vs G2)",
         "",
         f"- Official 2027 Mesh Source: `{report['mesh_source']}` ({ms['mesh_parts']} parts, {ms['triangle_count']} triangles, {ms['array_memory_mb']} MB arrays, peak build alloc {ms['python_peak_alloc_mb']} MB, BVH build {ms['bvh_build_ms']} ms)",
         "",
@@ -1045,15 +1456,64 @@ def format_e2_markdown(report: Dict[str, Any]) -> str:
                 if zd:
                     lines.append(f"| {z} | {pk} | {zd['valid']}/{zd['total']} | {zd['mean_cm']} | {zd['p95_cm']} |")
         l4 = s["level456_recorded_boxes"]
-        if l4.get("samples", 0) > 0:
-            lines.append(f"\n### Level 4/5/6 Recorded Gazebo Boxes ({l4['samples']} verified samples)")
+        lines.append(f"\n### Level 4/5/6 Unbiased Recorded Gazebo Boxes (status={l4.get('status')}, source={l4.get('sample_source')}, samples={l4.get('samples', 0)})")
+        if l4.get("status") == "ok" and l4.get("samples", 0) > 0:
+            pjs = l4.get("patrol_join_stats", {})
+            if pjs.get("runs", 0) > 0:
+                lines.append(
+                    f"- Patrol 5-tuple join: diag_frames={pjs['diag_frames']}, eval_5tuple_matched={pjs['eval_5tuple_matched']}, "
+                    f"eval_5tuple_unmatched={pjs['eval_5tuple_unmatched']}, observed={pjs['observed_tracks']}, verified={pjs['verified_samples']}, "
+                    f"skipped_overlap={pjs['skipped_unjudgeable_overlap']}, whole_chain_measured={pjs['whole_chain_measured_tracks']} "
+                    f"(id_ok={pjs['whole_chain_id_correct']}, id_wrong={pjs['whole_chain_id_wrong']})"
+                )
+            lines.append("\n| Mode / Set | Projector | Valid/Total | Invalid Rate | Mean (cm) | P50 (cm) | P95 (cm) | >=160cm |")
+            lines.append("|---|---|---:|---:|---:|---:|---:|---:|")
             for pk in ("G0", "G1", "G2"):
                 d = l4["level4_same_px_092"][pk]
-                lines.append(f"- L4 `{pk}` (0.92 px): valid={d['valid']}/{d['total']}, invalid_rate={d['invalid_rate']}, mean={d['mean_cm']}cm, p95={d['p95_cm']}cm, >=160={d['ge_160_count']}, reasons={d['invalid_reasons']}")
-            l5 = l4["level5_fixed_proj_092_vs_100"]
-            lines.append(f"- L5 `G0` 0.92 vs 1.00: mean {l5['G0_092']['mean_cm']}cm vs {l5['G0_100']['mean_cm']}cm")
-            lines.append(f"- L5 `G2` 0.92 vs 1.00: mean {l5['G2_092']['mean_cm']}cm (inv={l5['G2_092']['invalid']}) vs {l5['G2_100']['mean_cm']}cm (inv={l5['G2_100']['invalid']})")
-            lines.append(f"- L6 pre vs post filter: raw={l4['level6_pre_vs_post_filter']['raw_mean_cm']}cm vs filtered={l4['level6_pre_vs_post_filter']['filtered_mean_cm']}cm")
+                lines.append(
+                    f"| Full (0.92 px) | {pk} | {d['valid']}/{d['total']} | {d['invalid_rate']:.4f} | "
+                    f"{d['mean_cm']} | {d['p50_cm']} | {d['p95_cm']} | {d['ge_160_count']} |"
+                )
+            cvd = l4["common_valid_092"]
+            for pk in ("G0", "G1", "G2"):
+                d = cvd[pk]
+                lines.append(
+                    f"| Common-Valid (0.92 px, N={cvd['common_valid_count']}) | {pk} | {d['valid']}/{d['total']} | 0.0000 | "
+                    f"{d['mean_cm']} | {d['p50_cm']} | {d['p95_cm']} | {d['ge_160_count']} |"
+                )
+            for l5_key, label in (
+                ("G0_100", "Box bottom 1.00 px | G0"),
+                ("G0_gt_foot", "Ideal GT foot px | G0"),
+                ("G1_100", "Box bottom 1.00 px | G1"),
+                ("G1_gt_foot", "Ideal GT foot px | G1"),
+                ("G2_100", "Box bottom 1.00 px | G2"),
+                ("G2_gt_foot", "Ideal GT foot px | G2"),
+            ):
+                d = l4["level5_fixed_proj_092_vs_100"][l5_key]
+                mode_col, proj_col = label.split(" | ")
+                lines.append(
+                    f"| {mode_col} | {proj_col} | {d['valid']}/{d['total']} | {d['invalid_rate']:.4f} | "
+                    f"{d['mean_cm']} | {d['p50_cm']} | {d['p95_cm']} | {d['ge_160_count']} |"
+                )
+            l6 = l4["level6_pre_vs_post_filter"]
+            lines.append(
+                f"\n- Pre/Post Filter Decomposition: "
+                f"verified_all_raw={l6['all_verified_boxes_raw_cpp']['mean_cm']}cm (P95={l6['all_verified_boxes_raw_cpp']['p95_cm']}cm); "
+                f"ID-correct raw={l6['id_correct_raw_cpp']['mean_cm']}cm -> filtered={l6['id_correct_filtered_cpp']['mean_cm']}cm (N={l6['raw_count']}); "
+                f"whole-chain measured all-IDs raw={l6['whole_chain_measured_all_ids_raw_cpp']['mean_cm']}cm -> filtered={l6['whole_chain_measured_all_ids_filtered_cpp']['mean_cm']}cm"
+            )
+            if l4.get("isolated_dedup_summary"):
+                iso = l4["isolated_dedup_summary"]
+                lines.append(
+                    f"- Isolated 1-car dedup checkpoints: raw_frames={iso['raw_frames']} -> unique={iso['dedup_unique_checkpoints']} "
+                    f"(G0 mean={iso['G0_092']['mean_cm']}cm, G1 mean={iso['G1_092']['mean_cm']}cm, G2 mean={iso['G2_092']['mean_cm']}cm)"
+                )
+        for aud in l4.get("audit_58_excluded") or []:
+            lines.append(
+                f"- Historical >=160cm Exclusion Audit ({Path(aud['eval_path']).name}): excluded={aud['excluded_ge160_total']}, "
+                f"categories={aud['category_counts']}, legacy_seq_fallback_joins={aud['legacy_seq_fallback_joins']}, "
+                f"true_target_G0={aud['true_target_geometry_err']['G0']['mean_cm']}cm, G2={aud['true_target_geometry_err']['G2']['mean_cm']}cm"
+            )
         lines.append("\n### Level 7 Single-Point Latency & Pipeline FPS Impact")
         for pk, ld in s["level7_latency_and_fps"].items():
             lines.append(
@@ -1063,11 +1523,51 @@ def format_e2_markdown(report: Dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _parse_run_arg(spec: str, expected_parts: int) -> Tuple[str, Path, Optional[Path], Path]:
+    parts = spec.split(":")
+    if len(parts) != expected_parts:
+        raise ValueError(f"Expected {expected_parts} colon-separated parts in {spec!r}")
+    side = normalize_cam_side(parts[0])
+    diag_p = Path(parts[1])
+    eval_p = Path(parts[2]) if parts[2] else None
+    gt_p = Path(parts[3])
+    for p in (diag_p, gt_p):
+        if not p.is_file():
+            raise FileNotFoundError(f"Missing required input file: {p}")
+    if eval_p is not None and not eval_p.is_file():
+        raise FileNotFoundError(f"Missing required eval file: {eval_p}")
+    return (side, diag_p, eval_p, gt_p)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Benchmark RMUC 2027 G0 vs G1 vs G2 projection")
-    parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
+    parser = argparse.ArgumentParser(description="Benchmark RMUC 2027 G0 vs G1 vs G2 projection without selection bias")
+    parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument("--e1a-root", type=Path, default=None)
+    parser.add_argument(
+        "--patrol-run",
+        action="append",
+        default=[],
+        help="Patrol tuple SIDE:DIAG_JSONL:EVAL_JSONL:GT_JSONL (EVAL_JSONL optional empty between colons)",
+    )
+    parser.add_argument(
+        "--audit-legacy-red-patrol",
+        action="append",
+        default=[],
+        help="Historical legacy tuple SIDE:DIAG_JSONL:EVAL_JSONL:GT_JSONL for >=160cm exclusion audit",
+    )
     args = parser.parse_args(argv)
-    report = benchmark_e2_all(args.out_dir)
+
+    if args.e1a_root is not None and not args.e1a_root.is_dir():
+        raise FileNotFoundError(f"--e1a-root directory does not exist: {args.e1a_root}")
+    patrol_runs = [_parse_run_arg(s, 4) for s in args.patrol_run]
+    audit_runs = [_parse_run_arg(s, 4) for s in args.audit_legacy_red_patrol]
+
+    report = benchmark_e2_all(
+        args.out_dir,
+        e1a_root=args.e1a_root,
+        patrol_runs=patrol_runs,
+        audit_legacy_runs=audit_runs,
+    )
     print(format_e2_markdown(report))
     return 0
 
