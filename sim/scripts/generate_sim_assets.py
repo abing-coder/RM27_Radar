@@ -19,6 +19,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import sim_armor_module as sam  # noqa: E402
 import sim_camera_profiles as scp  # noqa: E402
 import sim_scenes  # noqa: E402
 
@@ -188,7 +189,14 @@ def write_radar_camera_model() -> None:
     )
 
 
-def build_robot_model_sdf(model_name: str, team: str, number: str) -> str:
+def build_robot_model_sdf(
+    model_name: str,
+    team: str,
+    number: str,
+    *,
+    robot_profile: str = "basic",
+    armor_config: sam.ArmorModuleConfig | None = None,
+) -> str:
     light_mat = "RM/RedLightBar" if team == "red" else "RM/BlueLightBar"
     paint_mat = "RM/RedPaint" if team == "red" else "RM/BluePaint"
     sticker_mat = f"RM/ArmorNum{number}"
@@ -208,30 +216,31 @@ def build_robot_model_sdf(model_name: str, team: str, number: str) -> str:
         for wn, wx, wy, wz in wheels
     )
 
-    # 4 armor plates around chassis, pitched -0.44 rad (~25 deg upward tilt) so overhead radar sees light bars + digit
-    armors = [
-        ("front", 0.315, 0.0, 0.175, 0.0),
-        ("back", -0.315, 0.0, 0.175, math.pi),
-        ("left", 0.0, 0.275, 0.175, math.pi / 2.0),
-        ("right", 0.0, -0.275, 0.175, -math.pi / 2.0),
-    ]
-    armor_xml_parts = []
-    for side_name, ax, ay, az, ayaw in armors:
-        ca, sa = math.cos(ayaw), math.sin(ayaw)
-        p = -0.44
+    if robot_profile == "basic":
+        # Legacy: 4 armor plates around chassis, pitched -0.44 rad (~25.21 deg upward tilt)
+        armors = [
+            ("front", 0.315, 0.0, 0.175, 0.0),
+            ("back", -0.315, 0.0, 0.175, math.pi),
+            ("left", 0.0, 0.275, 0.175, math.pi / 2.0),
+            ("right", 0.0, -0.275, 0.175, -math.pi / 2.0),
+        ]
+        armor_xml_parts = []
+        for side_name, ax, ay, az, ayaw in armors:
+            ca, sa = math.cos(ayaw), math.sin(ayaw)
+            p = -0.44
 
-        def world_off(lx: float, ly: float, lz: float) -> tuple[float, float, float]:
-            xp = lx * math.cos(p) + lz * math.sin(p)
-            yp = ly
-            zp = -lx * math.sin(p) + lz * math.cos(p)
-            return ax + xp * ca - yp * sa, ay + xp * sa + yp * ca, az + zp
+            def world_off(lx: float, ly: float, lz: float) -> tuple[float, float, float]:
+                xp = lx * math.cos(p) + lz * math.sin(p)
+                yp = ly
+                zp = -lx * math.sin(p) + lz * math.cos(p)
+                return ax + xp * ca - yp * sa, ay + xp * sa + yp * ca, az + zp
 
-        bx, by, bz = world_off(0.0, 0.0, 0.0)
-        sx, sy, sz = world_off(0.009, 0.0, 0.0)
-        l1x, l1y, l1z = world_off(0.011, -0.082, 0.0)
-        l2x, l2y, l2z = world_off(0.011, 0.082, 0.0)
-        armor_xml_parts.append(
-            f"""      <visual name="armor_{side_name}_plate">
+            bx, by, bz = world_off(0.0, 0.0, 0.0)
+            sx, sy, sz = world_off(0.009, 0.0, 0.0)
+            l1x, l1y, l1z = world_off(0.011, -0.082, 0.0)
+            l2x, l2y, l2z = world_off(0.011, 0.082, 0.0)
+            armor_xml_parts.append(
+                f"""      <visual name="armor_{side_name}_plate">
         <pose>{bx:.4f} {by:.4f} {bz:.4f} 0 {p:.4f} {ayaw:.4f}</pose>
         <geometry><box><size>0.014 0.195 0.155</size></box></geometry>
         <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/ArmorBody</name></script></material>
@@ -251,9 +260,20 @@ def build_robot_model_sdf(model_name: str, team: str, number: str) -> str:
         <geometry><box><size>0.014 0.025 0.095</size></box></geometry>
         <material><script><uri>model://rm_field/materials/scripts</uri><name>{light_mat}</name></script></material>
       </visual>"""
+            )
+        armor_xml = "\n".join(armor_xml_parts)
+    elif robot_profile in ("angle15", "dotmatrix"):
+        cfg = armor_config or sam.ArmorModuleConfig()
+        mounts = sam.default_basic_armor_mounts(cfg)
+        armor_xml = sam.build_armor_assembly_xml(
+            mounts,
+            team,
+            number,
+            mode=robot_profile,
+            config=cfg,
         )
-
-    armor_xml = "\n".join(armor_xml_parts)
+    else:
+        raise ValueError(f"Unsupported basic builder profile {robot_profile!r}")
     return f"""<?xml version="1.0"?>
 <sdf version="1.6">
   <model name="{model_name}">
@@ -325,10 +345,28 @@ ALL_ROBOT_MODEL_SPECS = [
 ]
 
 
-def write_robot_models() -> None:
+def write_robot_models(
+    *,
+    models_out_dir: Path | None = None,
+    robot_profile: str = "basic",
+    armor_emissive: float | None = None,
+) -> Path:
+    if robot_profile != "basic" and models_out_dir is None:
+        raise ValueError(
+            "robot_profile != 'basic' requires isolated models_out_dir so checked-in sim/gazebo/models remain intact"
+        )
+    target_models_dir = Path(models_out_dir) if models_out_dir is not None else MODELS_DIR
+    target_models_dir.mkdir(parents=True, exist_ok=True)
+
+    armor_cfg = sam.ArmorModuleConfig(
+        emissive_scale=(float(armor_emissive) if armor_emissive is not None else sam.ArmorModuleConfig.emissive_scale)
+    )
+    if robot_profile == "dotmatrix":
+        sam.write_gazebo_armor_asset_model(target_models_dir, config=armor_cfg)
+
     for code, team, number in ALL_ROBOT_MODEL_SPECS:
         model_name = f"rm_robot_{code}"
-        robot_dir = MODELS_DIR / model_name
+        robot_dir = target_models_dir / model_name
         robot_dir.mkdir(parents=True, exist_ok=True)
         (robot_dir / "model.config").write_text(
             f"""<?xml version="1.0"?>
@@ -336,15 +374,22 @@ def write_robot_models() -> None:
   <name>{model_name}</name>
   <version>1.0</version>
   <sdf version="1.6">model.sdf</sdf>
-  <description>RM27 simulated {team} #{number} ground robot</description>
+  <description>RM27 simulated {team} #{number} ground robot ({robot_profile})</description>
 </model>
 """,
             encoding="utf-8",
         )
         (robot_dir / "model.sdf").write_text(
-            build_robot_model_sdf(model_name, team, number),
+            build_robot_model_sdf(
+                model_name,
+                team,
+                number,
+                robot_profile=robot_profile,
+                armor_config=armor_cfg,
+            ),
             encoding="utf-8",
         )
+    return target_models_dir
 
 
 def build_lighting_sdf_xml(lighting_profile: str = "legacy") -> tuple[str, str]:
@@ -396,6 +441,10 @@ def write_worlds(
     scene_file: Path | None = None,
     camera_profile: str = "legacy_4p3m",
     lighting_profile: str = "legacy",
+    robot_profile: str = "basic",
+    models_out_dir: Path | None = None,
+    asset_cache_dir: Path | None = None,
+    armor_emissive: float | None = None,
 ) -> Path:
     cam_prof = scp.get_camera_profile(camera_profile)
     if cam_prof.name != "legacy_4p3m" and output_dir is None:
@@ -405,6 +454,17 @@ def write_worlds(
     if lighting_profile != "legacy" and output_dir is None:
         raise ValueError(
             "lighting_profile != 'legacy' requires an isolated output_dir to avoid overwriting checked-in worlds"
+        )
+    if robot_profile != "basic":
+        if output_dir is None:
+            raise ValueError(
+                "robot_profile != 'basic' requires isolated output_dir to avoid overwriting checked-in models"
+            )
+        eff_models_dir = Path(models_out_dir) if models_out_dir is not None else (Path(output_dir).parent / "models")
+        write_robot_models(
+            models_out_dir=eff_models_dir,
+            robot_profile=robot_profile,
+            armor_emissive=armor_emissive,
         )
 
     target_worlds_dir = Path(output_dir) if output_dir is not None else WORLDS_DIR
@@ -590,11 +650,19 @@ def main() -> None:
     ap.add_argument("--output-dir", type=Path, default=None, help="Generate worlds & scene.json into isolated output dir without overwriting repo assets")
     ap.add_argument("--camera-profile", default="legacy_4p3m", choices=scp.list_camera_profiles(), help="Shared radar camera & pedestal profile")
     ap.add_argument("--lighting-profile", default="legacy", choices=("legacy", "realistic"), help="Gazebo arena lighting profile")
+    ap.add_argument("--robot-profile", default="basic", choices=("basic", "angle15", "dotmatrix"), help="Robot geometry/armor profile")
+    ap.add_argument("--models-out-dir", type=Path, default=None, help="Isolated output directory for non-basic robot models")
+    ap.add_argument("--asset-cache-dir", type=Path, default=None, help="External CAD cache dir")
+    ap.add_argument("--armor-emissive", type=float, default=None, help="Optional dot-matrix emissive scale")
     ap.add_argument("--worlds-only", action="store_true", help="Skip regenerating textures, SDF models, and calibrations")
     ap.add_argument("--models-only", action="store_true", help="Regenerate robot SDF models only without rewriting worlds or calibrations")
     args = ap.parse_args()
     if args.models_only:
-        write_robot_models()
+        write_robot_models(
+            models_out_dir=args.models_out_dir,
+            robot_profile=args.robot_profile,
+            armor_emissive=args.armor_emissive,
+        )
         return
 
     if args.output_dir is not None or args.worlds_only:
@@ -604,8 +672,12 @@ def main() -> None:
             scene_file=args.scene_file,
             camera_profile=args.camera_profile,
             lighting_profile=args.lighting_profile,
+            robot_profile=args.robot_profile,
+            models_out_dir=args.models_out_dir,
+            asset_cache_dir=args.asset_cache_dir,
+            armor_emissive=args.armor_emissive,
         )
-        print(f"Generated scene={args.scene!r} camera={args.camera_profile!r} worlds under {out}")
+        print(f"Generated scene={args.scene!r} camera={args.camera_profile!r} robot={args.robot_profile!r} worlds under {out}")
         return
 
     generate_armor_textures_and_materials()
