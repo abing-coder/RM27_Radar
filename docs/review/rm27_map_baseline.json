@@ -1,0 +1,70 @@
+{
+  "step": {
+    "bytes": 653443279,
+    "sha256": "a5ad3ede3b7674fc98f2e73b71717216383cb2b4b5dcdbe900c2038918bea8e0",
+    "matches_manifest": true,
+    "matches_bbs_1970956_size_md5": true
+  },
+  "meshes": {
+    "links": 81,
+    "dae": 43,
+    "stl": 40,
+    "max_local_aabb_delta_mm": 0.00324,
+    "over_1mm": []
+  },
+  "grid_points": 42000,
+  "crown_points": 22018,
+  "camera_wh_hfov": [
+    1600,
+    1000,
+    1.24
+  ],
+  "blue_vs_red_rot180_mae": 0.5554,
+  "blue_vs_backup_cw90_mae": 0.5514,
+  "B": {
+    "npy_matches_nominal": true,
+    "inside_image": 18828,
+    "visible": 13238,
+    "cad_0": {
+      "points": 8477,
+      "other_layer": 139,
+      "ground_lookup_clamped": 0,
+      "p50_p95_cm": [
+        20.02,
+        54.57
+      ]
+    },
+    "cad_8": {
+      "points": 4761,
+      "other_layer": 509,
+      "ground_lookup_clamped": 0,
+      "p50_p95_cm": [
+        27.46,
+        105.08
+      ]
+    }
+  },
+  "R": {
+    "npy_matches_nominal": true,
+    "inside_image": 18829,
+    "visible": 13236,
+    "cad_0": {
+      "points": 8471,
+      "other_layer": 138,
+      "ground_lookup_clamped": 0,
+      "p50_p95_cm": [
+        20.02,
+        54.51
+      ]
+    },
+    "cad_8": {
+      "points": 4765,
+      "other_layer": 510,
+      "ground_lookup_clamped": 0,
+      "p50_p95_cm": [
+        27.46,
+        105.08
+      ]
+    }
+  }
+}
