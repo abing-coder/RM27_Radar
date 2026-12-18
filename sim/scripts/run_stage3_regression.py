@@ -21,9 +21,7 @@ import sim_eval  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SIM_RADAR_SH = REPO_ROOT / "scripts" / "sim_radar.sh"
-DEFAULT_OUTPUT_DIR = Path(
-    "/home/abing/.gemini/antigravity/brain/e5bdb089-7557-4fba-a15c-fe723cc02851/scratch/stage_e_regression_logs"
-)
+DEFAULT_OUTPUT_DIR = Path("runs/stage3_regression")
 
 
 @dataclass(frozen=True)
@@ -247,7 +245,12 @@ def summarize_job_files(
     }
 
 
-def run_link_matrix(eval_path: Path, label: str) -> List[Dict[str, Any]]:
+def run_link_matrix(
+    eval_path: Path,
+    label: str,
+    *,
+    availability_mode: str = "measured_sim_clock",
+) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     for delay_ms in (0.0, 130.0, 200.0):
         for loss in (0.0, 0.01, 0.03):
@@ -258,12 +261,15 @@ def run_link_matrix(eval_path: Path, label: str) -> List[Dict[str, Any]]:
                     link_delay_ms=delay_ms,
                     packet_loss_rate=loss,
                     seed=seed,
+                    availability_mode=availability_mode,
                 )
                 rr = rep["rule_replay"]
                 lk = rr["link"]
                 rows.append(
                     {
                         "label": label,
+                        "availability_mode": availability_mode,
+                        "availability_source": lk["availability_source"],
                         "delay_ms": delay_ms,
                         "loss_rate": loss,
                         "seed": seed,
@@ -274,10 +280,19 @@ def run_link_matrix(eval_path: Path, label: str) -> List[Dict[str, Any]]:
                         "double_vuln_unlocks": rr["double_vulnerability_unlocks"],
                         "rx_gt_known": lk["rx_gt_known_samples"],
                         "rx_gt_unknown": lk["rx_gt_unknown_samples"],
-                        "rx_gt_unknown_rate": round(lk["rx_gt_unknown_rate"], 4),
-                        "tx_attempts": lk["tx_attempts"],
+                        "rx_gt_unknown_rate": round(lk["rx_gt_unknown_rate"], 4)
+                        if lk["rx_gt_unknown_rate"] is not None
+                        else None,
+                        "scheduled_ticks": lk["scheduled_ticks"],
+                        "no_avail_ticks": lk["no_avail_ticks"],
+                        "stale_skipped_ticks": lk["stale_skipped_ticks"],
+                        "tx_sent": lk["tx_sent"],
+                        "tx_attempts": lk["tx_sent"],
                         "tx_delivered": lk["tx_delivered"],
                         "tx_dropped": lk["tx_dropped"],
+                        "empirical_loss_rate": round(lk["empirical_loss_rate"], 4)
+                        if lk["empirical_loss_rate"] is not None
+                        else None,
                         "vision_frames": rep["vision_localization"]["frames"],
                         "vision_P_pairs": rep["vision_localization"]["P_pairs"],
                     }
@@ -305,14 +320,15 @@ def format_regression_markdown(
         )
     lines.append("")
     lines.append("## 3x3 Link Matrix (on .gt.jsonl-backed Patrol Runs)")
-    lines.append("| Patrol | Delay (ms) | Loss | Seed | Union Vuln (s) | Lower/Upper (s) | Double Unlocks | RX Known / Unknown | Unknown Rate | TX Delivered/Attempts |")
-    lines.append("|---|---:|---:|---:|---:|---:|---:|---|---:|---|")
+    lines.append("| Patrol | Avail Source | Delay (ms) | Loss | Seed | Union Vuln (s) | Lower/Upper (s) | Double Unlocks | RX Known / Unknown | Unknown Rate | TX Delivered/Sent (Sched/Stale) |")
+    lines.append("|---|---|---:|---:|---:|---:|---:|---:|---|---:|---|")
     for m in matrix_rows:
+        unk_r = f"{m['rx_gt_unknown_rate']:.4f}" if m["rx_gt_unknown_rate"] is not None else "null"
         lines.append(
-            f"| {m['label']} | {m['delay_ms']:.0f} | {m['loss_rate']:.2f} | {m['seed']} | "
+            f"| {m['label']} | {m['availability_source']} | {m['delay_ms']:.0f} | {m['loss_rate']:.2f} | {m['seed']} | "
             f"{m['opp_union_vuln_s']} | {m['opp_union_lower_s']}/{m['opp_union_upper_s']} | {m['double_vuln_unlocks']} | "
-            f"{m['rx_gt_known']}/{m['rx_gt_unknown']} | {m['rx_gt_unknown_rate']:.4f} | "
-            f"{m['tx_delivered']}/{m['tx_attempts']} |"
+            f"{m['rx_gt_known']}/{m['rx_gt_unknown']} | {unk_r} | "
+            f"{m['tx_delivered']}/{m['tx_sent']} ({m['scheduled_ticks']}/{m['stale_skipped_ticks']}) |"
         )
     return "\n".join(lines) + "\n"
 

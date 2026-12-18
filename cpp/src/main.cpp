@@ -268,6 +268,26 @@ int main(int argc, char** argv) {
         eval_info.proc_done_mono_sec = proc_done_mono;
         eval_info.source_time = std::chrono::duration<double>(
             std::chrono::system_clock::now().time_since_epoch()).count();
+        int64_t done_clock_ns = -1;
+        if (!source.latest_clock_ns(done_clock_ns)) {
+          eval_info.has_avail_sim_stamp = false;
+          eval_info.avail_time_source = "no_ros_clock";
+        } else if (!meta.has_image_stamp) {
+          eval_info.has_avail_sim_stamp = false;
+          eval_info.avail_time_source = "missing_image_stamp";
+        } else if (clock_tracker.has_clock() &&
+                   done_clock_ns < clock_tracker.last_clock_ns() - 500000000LL) {
+          eval_info.has_avail_sim_stamp = false;
+          eval_info.avail_time_source = "clock_rollback_during_infer";
+        } else if (done_clock_ns < meta.image_stamp_ns) {
+          eval_info.has_avail_sim_stamp = false;
+          eval_info.avail_time_source = "clock_before_image_invalid";
+        } else {
+          eval_info.has_avail_sim_stamp = true;
+          eval_info.avail_sim_stamp_ns = done_clock_ns;
+          eval_info.avail_sim_epoch = sim_epoch;
+          eval_info.avail_time_source = "ros_clock_proc_done";
+        }
         telemetry.publish_sim_eval(last_res, eval_info);
       }
       if (collect_diag && diag_jsonl.is_open()) {

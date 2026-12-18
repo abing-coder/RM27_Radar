@@ -16,6 +16,10 @@ struct SimEvalFrameInfo {
   double inference_ms = 0.0;
   double proc_done_mono_sec = 0.0;
   double source_time = 0.0;
+  bool has_avail_sim_stamp = false;
+  int64_t avail_sim_stamp_ns = 0;
+  uint64_t avail_sim_epoch = 0;
+  std::string avail_time_source = "none";
 };
 
 std::string build_telemetry_json(const RadarConfig& cfg,

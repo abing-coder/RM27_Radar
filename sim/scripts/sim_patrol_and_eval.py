@@ -537,7 +537,12 @@ class SimPatrolAndEvalNode(Node):
         now = time.monotonic()
         with self.lock:
             if self.stage_b is not None:
-                self.stage_b.ingest_eval_frame(msg.data, now)
+                self.stage_b.ingest_eval_frame(
+                    msg.data,
+                    now,
+                    eval_rx_sim_stamp_ns=self.clock_tracker.last_stamp_ns,
+                    eval_rx_sim_epoch=self.clock_tracker.sim_epoch,
+                )
 
     # ---- 定时展示（只读，不结算） ----
     def _on_report(self) -> None:

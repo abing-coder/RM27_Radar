@@ -1219,8 +1219,12 @@ class ParsedSimEval:
     rx_mono_s: Optional[float] = None
     proc_done_mono_s: Optional[float] = None
     infer_ms: Optional[float] = None
+    infer_unit: Optional[str] = None
     fps: Optional[float] = None
     source_time: Optional[float] = None
+    avail_sim_stamp_ns: Optional[int] = None
+    avail_sim_epoch: Optional[int] = None
+    avail_time_source: Optional[str] = None
     entries: Dict[str, RobotEntry] = field(default_factory=dict)
     invalid_entries: Dict[str, str] = field(default_factory=dict)
     unexpected_valid_ids: List[str] = field(default_factory=list)
@@ -1278,10 +1282,28 @@ def parse_sim_eval_payload(
         return ParsedSimEval(False, "bad_robots", run_id=run_id, side=side, sim_epoch=sim_epoch)
 
     infer_ms = payload.get("infer_ms")
+    infer_unit = payload.get("infer_unit")
     fps = payload.get("fps")
     source_time = payload.get("source_time")
     rx_mono_s = payload.get("rx_mono_s")
     proc_done_mono_s = payload.get("proc_done_mono_s")
+    avail_sim_stamp_ns = payload.get("avail_sim_stamp_ns")
+    avail_sim_epoch = payload.get("avail_sim_epoch")
+    avail_time_source = payload.get("avail_time_source")
+    parsed_avail_ns = (
+        avail_sim_stamp_ns
+        if isinstance(avail_sim_stamp_ns, int)
+        and not isinstance(avail_sim_stamp_ns, bool)
+        and avail_sim_stamp_ns >= 0
+        else None
+    )
+    parsed_avail_ep = (
+        avail_sim_epoch
+        if isinstance(avail_sim_epoch, int)
+        and not isinstance(avail_sim_epoch, bool)
+        and avail_sim_epoch >= 1
+        else None
+    )
     parsed = ParsedSimEval(
         ok=True,
         run_id=run_id,
@@ -1293,8 +1315,12 @@ def parse_sim_eval_payload(
         rx_mono_s=float(rx_mono_s) if is_finite_number(rx_mono_s) else None,
         proc_done_mono_s=float(proc_done_mono_s) if is_finite_number(proc_done_mono_s) else None,
         infer_ms=float(infer_ms) if is_finite_number(infer_ms) else None,
+        infer_unit=str(infer_unit) if isinstance(infer_unit, str) and infer_unit else None,
         fps=float(fps) if is_finite_number(fps) else None,
         source_time=float(source_time) if is_finite_number(source_time) else None,
+        avail_sim_stamp_ns=parsed_avail_ns,
+        avail_sim_epoch=parsed_avail_ep,
+        avail_time_source=str(avail_time_source) if isinstance(avail_time_source, str) else None,
     )
     for target in target_order:
         entry, why = _parse_entry(target, robots.get(target))
@@ -1368,6 +1394,17 @@ class StageBFrameResult:
     image_stamp_ns: int
     received_mono_s: float
     settled_mono_s: float
+    rx_mono_s: Optional[float] = None
+    proc_done_mono_s: Optional[float] = None
+    infer_ms: Optional[float] = None
+    infer_unit: Optional[str] = None
+    fps: Optional[float] = None
+    source_time: Optional[float] = None
+    eval_rx_sim_stamp_ns: Optional[int] = None
+    settled_sim_stamp_ns: Optional[int] = None
+    avail_sim_stamp_ns: Optional[int] = None
+    avail_sim_epoch: Optional[int] = None
+    avail_time_source: str = "missing"
     expected_samples: int = 0
     paired_samples: int = 0
     unpaired_measured: int = 0
@@ -1402,6 +1439,8 @@ class StageBIngestResult:
 class _PendingFrame:
     parsed: ParsedSimEval
     received_at: float
+    eval_rx_sim_stamp_ns: Optional[int] = None
+    eval_rx_sim_epoch: Optional[int] = None
 
 
 class _AggregateAccumulator:
@@ -1670,7 +1709,14 @@ class StageBEvaluator:
         now = float(kwargs.get("received_at", 0.0))
         return self.try_settle_pending(now)
 
-    def ingest_eval_frame(self, raw: Any, now: float) -> StageBIngestResult:
+    def ingest_eval_frame(
+        self,
+        raw: Any,
+        now: float,
+        *,
+        eval_rx_sim_stamp_ns: Optional[int] = None,
+        eval_rx_sim_epoch: Optional[int] = None,
+    ) -> StageBIngestResult:
         parsed = parse_sim_eval_payload(
             raw,
             expected_side=self.cfg.expected_side,
@@ -1696,6 +1742,10 @@ class StageBEvaluator:
                 self.total_rejected["out_of_order_stamp"] += 1
                 return StageBIngestResult(False, "out_of_order_stamp")
 
+        if eval_rx_sim_stamp_ns is None and self.clock.last_stamp_ns is not None:
+            eval_rx_sim_stamp_ns = self.clock.last_stamp_ns
+            eval_rx_sim_epoch = self.clock.sim_epoch
+
         self.last_image_stamp_ns = parsed.image_stamp_ns
         self.last_valid_eval_time = now
         self._rx_hist.append(
@@ -1718,9 +1768,18 @@ class StageBEvaluator:
                 deadline=min(now, oldest_deadline),
                 expired=True,
                 now=now,
+                eval_rx_sim_stamp_ns=oldest.eval_rx_sim_stamp_ns,
+                eval_rx_sim_epoch=oldest.eval_rx_sim_epoch,
             )
 
-        self.pending_frames.append(_PendingFrame(parsed=parsed, received_at=now))
+        self.pending_frames.append(
+            _PendingFrame(
+                parsed=parsed,
+                received_at=now,
+                eval_rx_sim_stamp_ns=eval_rx_sim_stamp_ns,
+                eval_rx_sim_epoch=eval_rx_sim_epoch,
+            )
+        )
         settled = self.try_settle_pending(now)
         return StageBIngestResult(
             accepted=True,
@@ -1761,6 +1820,8 @@ class StageBEvaluator:
                     deadline=deadline,
                     expired=expired,
                     now=now,
+                    eval_rx_sim_stamp_ns=item.eval_rx_sim_stamp_ns,
+                    eval_rx_sim_epoch=item.eval_rx_sim_epoch,
                 )
             )
         return settled
@@ -1773,8 +1834,38 @@ class StageBEvaluator:
         deadline: float,
         expired: bool,
         now: float,
+        eval_rx_sim_stamp_ns: Optional[int] = None,
+        eval_rx_sim_epoch: Optional[int] = None,
     ) -> StageBFrameResult:
         max_align_dt_ns = int(round(self.cfg.max_align_dt_ms * 1_000_000.0))
+        settled_sim_stamp_ns = (
+            self.clock.last_stamp_ns
+            if (self.clock.last_stamp_ns is not None and self.clock.sim_epoch == parsed.sim_epoch)
+            else None
+        )
+        avail_sim_stamp_ns: Optional[int] = None
+        avail_sim_epoch: Optional[int] = None
+        avail_time_source = "missing"
+        if (
+            parsed.avail_sim_stamp_ns is not None
+            and parsed.avail_sim_epoch in (None, parsed.sim_epoch)
+            and parsed.avail_sim_stamp_ns >= parsed.image_stamp_ns
+        ):
+            avail_sim_stamp_ns = parsed.avail_sim_stamp_ns
+            avail_sim_epoch = parsed.avail_sim_epoch if parsed.avail_sim_epoch is not None else parsed.sim_epoch
+            avail_time_source = parsed.avail_time_source or "ros_clock_proc_done"
+        elif (
+            eval_rx_sim_stamp_ns is not None
+            and eval_rx_sim_epoch in (None, parsed.sim_epoch)
+            and eval_rx_sim_stamp_ns >= parsed.image_stamp_ns
+        ):
+            avail_sim_stamp_ns = eval_rx_sim_stamp_ns
+            avail_sim_epoch = eval_rx_sim_epoch if eval_rx_sim_epoch is not None else parsed.sim_epoch
+            avail_time_source = "ros_clock_eval_rx"
+        elif parsed.avail_time_source and parsed.avail_time_source != "none":
+            avail_time_source = parsed.avail_time_source
+
+        infer_unit = parsed.infer_unit or ("ms" if parsed.infer_ms is not None else None)
         res = StageBFrameResult(
             mode=self.cfg.mode,
             motion_mode=self.cfg.motion_mode,
@@ -1789,6 +1880,17 @@ class StageBEvaluator:
             image_stamp_ns=parsed.image_stamp_ns,
             received_mono_s=received_at,
             settled_mono_s=now,
+            rx_mono_s=parsed.rx_mono_s,
+            proc_done_mono_s=parsed.proc_done_mono_s,
+            infer_ms=parsed.infer_ms,
+            infer_unit=infer_unit,
+            fps=parsed.fps,
+            source_time=parsed.source_time,
+            eval_rx_sim_stamp_ns=eval_rx_sim_stamp_ns if eval_rx_sim_epoch in (None, parsed.sim_epoch) else None,
+            settled_sim_stamp_ns=settled_sim_stamp_ns,
+            avail_sim_stamp_ns=avail_sim_stamp_ns,
+            avail_sim_epoch=avail_sim_epoch,
+            avail_time_source=avail_time_source,
             unexpected_valid_ids=list(parsed.unexpected_valid_ids),
         )
 
@@ -1912,7 +2014,19 @@ class StageBEvaluator:
             "side": res.side,
             "wall_mono_s": round(now, 6),
             "received_mono_s": round(res.received_mono_s, 6),
+            "eval_rx_mono_s": round(res.received_mono_s, 6),
             "settled_mono_s": round(res.settled_mono_s, 6),
+            "rx_mono_s": round(res.rx_mono_s, 6) if res.rx_mono_s is not None else None,
+            "proc_done_mono_s": round(res.proc_done_mono_s, 6) if res.proc_done_mono_s is not None else None,
+            "infer_ms": round(res.infer_ms, 3) if res.infer_ms is not None else None,
+            "infer_unit": res.infer_unit,
+            "fps": round(res.fps, 2) if res.fps is not None else None,
+            "source_time": round(res.source_time, 6) if res.source_time is not None else None,
+            "eval_rx_sim_stamp_ns": res.eval_rx_sim_stamp_ns,
+            "settled_sim_stamp_ns": res.settled_sim_stamp_ns,
+            "avail_sim_stamp_ns": res.avail_sim_stamp_ns,
+            "avail_sim_epoch": res.avail_sim_epoch,
+            "avail_time_source": res.avail_time_source,
             "mode": res.mode,
             "motion_mode": res.motion_mode,
             "motion_source": res.motion_source,

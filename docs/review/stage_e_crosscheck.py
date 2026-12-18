@@ -115,9 +115,26 @@ def probe_segments():
         path = Path(temp) / "test.jsonl"
         for label, rows in (("blue", blue), ("red", red), ("joint", blue + red)):
             path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-            book = replay_stage_b_jsonl(path, tx_rate_hz=5)["rule_replay"]
-            results[label] = dict(side=book["side"], final_P=book["per_target"]["R1"]["P"],
-                                  union_s=book["opponent_union_vulnerable_s"])
+            book = replay_stage_b_jsonl(path, tx_rate_hz=5, availability_mode="ideal_zero_latency")["rule_replay"]
+            if book.get("is_mixed_segments"):
+                results[label] = dict(
+                    side=book["side"],
+                    aggregated_progress_valid=book["aggregated_progress_valid"],
+                    segments=[
+                        dict(
+                            side=seg["side"],
+                            final_P=seg["per_target"]["R1"]["P"],
+                            union_s=seg["opponent_union_vulnerable_s"],
+                        )
+                        for seg in book["segments"]
+                    ],
+                )
+            else:
+                results[label] = dict(
+                    side=book["side"],
+                    final_P=book["per_target"]["R1"]["P"],
+                    union_s=book["opponent_union_vulnerable_s"],
+                )
     return results
 
 

@@ -42,6 +42,7 @@ struct FrameSource::Ros2Impl {
   uint64_t consumed_seq = 0;
   double latest_rx_mono_sec = 0.0;
   std::vector<int64_t> pending_clock_ns;
+  std::atomic<int64_t> latest_clock_ns_atomic{-1};
 #endif
 };
 
@@ -165,6 +166,7 @@ FrameSource::FrameSource(const RadarConfig& cfg) : cfg_(cfg) {
             if (!msg) return;
             const int64_t ns = ros_stamp_to_ns(msg->clock.sec, msg->clock.nanosec);
             if (ns < 0) return;
+            impl->latest_clock_ns_atomic.store(ns, std::memory_order_relaxed);
             std::lock_guard<std::mutex> lk(impl->mtx);
             if (impl->pending_clock_ns.size() >= 128) {
               impl->pending_clock_ns.erase(impl->pending_clock_ns.begin());
@@ -228,6 +230,20 @@ void FrameSource::drain_clock_ns(std::vector<int64_t>& out) {
 #else
   (void)out;
 #endif
+}
+
+bool FrameSource::latest_clock_ns(int64_t& out) const {
+#ifdef RADAR_HAS_ROS2
+  if (ros2_) {
+    const int64_t val = ros2_->latest_clock_ns_atomic.load(std::memory_order_relaxed);
+    if (val >= 0) {
+      out = val;
+      return true;
+    }
+  }
+#endif
+  out = -1;
+  return false;
 }
 
 bool FrameSource::next_frame(cv::Mat& out_frame, FrameMeta* out_meta) {

@@ -23,6 +23,7 @@ class FrameSource {
   bool next_frame(cv::Mat& out_frame);
   bool next_frame(cv::Mat& out_frame, FrameMeta* out_meta);
   void drain_clock_ns(std::vector<int64_t>& out);
+  bool latest_clock_ns(int64_t& out) const;
   const std::string& mode_description() const { return mode_desc_; }
 
  private:

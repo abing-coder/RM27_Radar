@@ -4,6 +4,7 @@ and exact event-driven union vulnerable duration integration (E0.3).
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -12,10 +13,7 @@ import rule_replay_2027 as rr
 import sim_eval
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-BASELINE_PATROL_JSONL = Path(
-    "/home/abing/.gemini/antigravity/brain/e5bdb089-7557-4fba-a15c-fe723cc02851"
-    "/scratch/stage_s2_logs/8car_blue_patrol_40hz.jsonl"
-)
+STAGE_S2_LOG_DIR_ENV = "RM27_STAGE_S2_LOG_DIR"
 
 
 def _make_record(
@@ -28,6 +26,7 @@ def _make_record(
     robots: dict,
     unexpected_valid_ids: list[str] | None = None,
     infer_ms: float | None = 0.0,
+    avail_sim_stamp_ns: int | None = None,
 ) -> dict:
     rec = {
         "schema": "uprising.radar.sim_eval_record.v2",
@@ -46,6 +45,10 @@ def _make_record(
     }
     if infer_ms is not None:
         rec["infer_ms"] = infer_ms
+    if avail_sim_stamp_ns is not None:
+        rec["avail_sim_stamp_ns"] = avail_sim_stamp_ns
+        rec["avail_sim_epoch"] = epoch
+        rec["avail_time_source"] = "ros_clock_proc_done"
     if unexpected_valid_ids is not None:
         rec["unexpected_valid_ids"] = list(unexpected_valid_ids)
     return rec
@@ -142,10 +145,14 @@ def test_e01_unified_vision_metrics_and_out_of_roster(tmp_path: Path):
 
 
 def test_e01_baseline_blue_patrol_numbers_if_present():
-    if not BASELINE_PATROL_JSONL.exists():
-        pytest.skip("Stage 2 patrol JSONL not present on machine")
-    s_eval = sim_eval.recompute_jsonl_summary(BASELINE_PATROL_JSONL)
-    vis = rr.replay_stage_b_jsonl(BASELINE_PATROL_JSONL)["vision_localization"]
+    log_dir = os.environ.get(STAGE_S2_LOG_DIR_ENV, "").strip()
+    if not log_dir:
+        pytest.skip(f"{STAGE_S2_LOG_DIR_ENV} not set")
+    baseline_patrol_jsonl = Path(log_dir) / "8car_blue_patrol_40hz.jsonl"
+    if not baseline_patrol_jsonl.is_file():
+        pytest.skip(f"Stage 2 patrol JSONL not present at {baseline_patrol_jsonl}")
+    s_eval = sim_eval.recompute_jsonl_summary(baseline_patrol_jsonl)
+    vis = rr.replay_stage_b_jsonl(baseline_patrol_jsonl)["vision_localization"]
     for book in (s_eval, vis):
         assert book["frames"] == 94
         assert book["target_count"] == 8
@@ -172,6 +179,7 @@ def test_e02_reception_time_gt_moving_vs_stationary_and_discrete_jump_unknown(tm
                 seq=1,
                 stamp_ns=1_000_000_000,
                 infer_ms=0.0,
+                avail_sim_stamp_ns=1_000_000_000,
                 robots={
                     "R1": _slot(gt_status="ok", gt_xy=[100.0, 100.0], state="measured", vis_xy=[100.0, 100.0]),
                 },
@@ -246,6 +254,7 @@ def test_e03_union_vulnerable_duration_counterexample_and_invariance(tmp_path: P
                 seq=1,
                 stamp_ns=1_000_000_000,
                 infer_ms=0.0,
+                avail_sim_stamp_ns=1_000_000_000,
                 robots={
                     "R1": _slot(gt_status="ok", gt_xy=[100.0, 100.0], state="measured", vis_xy=[100.0, 100.0]),
                 },
@@ -266,21 +275,25 @@ def test_e03_union_vulnerable_duration_counterexample_and_invariance(tmp_path: P
     assert rs_0["rule_replay"]["per_target"]["R1"]["P"] == pytest.approx(1.0, abs=1e-6)
     assert rs_200["rule_replay"]["per_target"]["R1"]["P"] == pytest.approx(1.0, abs=1e-6)
 
-    # 0x0305 <= 5 Hz clamp & multi-epoch rollback segmentation check
+    # 0x0305 <= 5 Hz clamp & multi-epoch rollback segmentation check (each epoch is isolated)
     j_ep = tmp_path / "epoch_rollback.jsonl"
     j_ep.write_text(
         "\n".join([
-            json.dumps(_make_record(epoch=1, seq=1, stamp_ns=10_000_000_000, robots={"R1": _slot(gt_status="ok", gt_xy=[100.0, 100.0], state="measured", vis_xy=[100.0, 100.0])})),
-            json.dumps(_make_record(epoch=2, seq=2, stamp_ns=1_000_000_000, robots={"R1": _slot(gt_status="ok", gt_xy=[200.0, 200.0], state="measured", vis_xy=[200.0, 200.0])})),
+            json.dumps(_make_record(epoch=1, seq=1, stamp_ns=10_000_000_000, avail_sim_stamp_ns=10_000_000_000, robots={"R1": _slot(gt_status="ok", gt_xy=[100.0, 100.0], state="measured", vis_xy=[100.0, 100.0])})),
+            json.dumps(_make_record(epoch=2, seq=2, stamp_ns=1_000_000_000, avail_sim_stamp_ns=1_000_000_000, robots={"R1": _slot(gt_status="ok", gt_xy=[200.0, 200.0], state="measured", vis_xy=[200.0, 200.0])})),
         ]) + "\n",
         encoding="utf-8",
     )
     r_ep = rr.replay_stage_b_jsonl(j_ep, tx_rate_hz=10.0, link_delay_ms=0.0)
     assert r_ep["rule_replay"]["tx_rate_hz"] == pytest.approx(5.0)
     assert r_ep["rule_replay"]["tx_rate_clamped"] is True
+    assert r_ep["rule_replay"]["is_mixed_segments"] is True
+    assert r_ep["rule_replay"]["aggregated_progress_valid"] is False
+    assert r_ep["rule_replay"]["per_target"] is None
     assert len(r_ep["rule_replay"]["segments"]) == 2
-    assert r_ep["rule_replay"]["per_target"]["R1"]["P"] == pytest.approx(2.0, abs=1e-6)
-    assert r_ep["rule_replay"]["per_target"]["R1"]["dropouts"] == 0
+    for seg in r_ep["rule_replay"]["segments"]:
+        assert seg["per_target"]["R1"]["P"] == pytest.approx(1.0, abs=1e-6)
+        assert seg["per_target"]["R1"]["dropouts"] == 0
 
     # Alternating two-car handoff + respawn preserving P and clearing x
     rep_alt = rr.MatchProgressReplayer(side="B", targets=("R1", "R3"))

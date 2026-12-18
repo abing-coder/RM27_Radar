@@ -103,8 +103,17 @@ std::string build_sim_eval_json(const RadarConfig& cfg,
       {"rx_mono_s", info.meta.rx_mono_sec},
       {"proc_done_mono_s", info.proc_done_mono_sec},
       {"infer_ms", std::round(info.inference_ms * 100.0) / 100.0},
+      {"infer_unit", "ms"},
       {"fps", std::round(info.fps * 100.0) / 100.0},
       {"source_time", info.source_time},
+      {"avail_sim_stamp_ns",
+       info.has_avail_sim_stamp ? nlohmann::json(info.avail_sim_stamp_ns)
+                                : nlohmann::json(nullptr)},
+      {"avail_sim_epoch",
+       (info.has_avail_sim_stamp || info.avail_sim_epoch > 0)
+           ? nlohmann::json(info.avail_sim_epoch > 0 ? info.avail_sim_epoch : info.sim_epoch)
+           : nlohmann::json(nullptr)},
+      {"avail_time_source", info.avail_time_source.empty() ? "none" : info.avail_time_source},
       {"robots", build_robots_json(result, info.source_time)},
   };
   return payload.dump();

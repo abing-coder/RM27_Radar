@@ -122,6 +122,10 @@ bool test_sim_eval_v1_json_schema() {
   info.inference_ms = 44.4;
   info.proc_done_mono_sec = 100.175;
   info.source_time = 1700000000.5;
+  info.has_avail_sim_stamp = true;
+  info.avail_sim_stamp_ns = 1796376459032054321LL;
+  info.avail_sim_epoch = 2;
+  info.avail_time_source = "ros_clock_proc_done";
 
   const std::string raw = radar::build_sim_eval_json(cfg, res, info);
   auto j = nlohmann::json::parse(raw);
@@ -134,6 +138,11 @@ bool test_sim_eval_v1_json_schema() {
   if (!check(j.at("image_stamp_ns").is_number_integer(), "image_stamp_ns must be int")) return false;
   if (!check(j.at("image_stamp_ns").get<int64_t>() == 1796376458987654321LL,
              "exact int64 stamp mismatch")) return false;
+  if (!check(j.at("infer_unit") == "ms", "infer_unit == ms")) return false;
+  if (!check(j.at("avail_sim_stamp_ns").get<int64_t>() == 1796376459032054321LL,
+             "exact avail_sim_stamp_ns mismatch")) return false;
+  if (!check(j.at("avail_sim_epoch").get<int>() == 2, "avail_sim_epoch")) return false;
+  if (!check(j.at("avail_time_source") == "ros_clock_proc_done", "avail_time_source")) return false;
   if (!check(j.at("robots").at("R1").at("valid") == true, "robots preserved")) return false;
   return true;
 }

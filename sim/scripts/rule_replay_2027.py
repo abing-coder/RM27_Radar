@@ -434,6 +434,7 @@ def _collect_gt_samples_for_segment(
     """Build an offline GroundTruthTracker sorted by stamp_ns from .gt.jsonl and embedded brackets."""
     samples_by_target: Dict[str, Dict[int, Tuple[float, float, float]]] = {t: {} for t in targets}
 
+    norm_seg_side = sim_eval.normalize_side(side) if side else None
     for g in external_gt_rows:
         g_run = str(g.get("run_id") or "")
         if g_run and run_id and g_run != run_id:
@@ -442,7 +443,7 @@ def _collect_gt_samples_for_segment(
         if g_epoch is not None and int(g_epoch) != sim_epoch:
             continue
         g_side = g.get("side")
-        if g_side and side and str(g_side) != side:
+        if g_side and norm_seg_side and sim_eval.normalize_side(str(g_side)) != norm_seg_side:
             continue
         t = str(g.get("target") or "")
         if t not in samples_by_target:
@@ -515,6 +516,468 @@ def _collect_gt_samples_for_segment(
     return tracker
 
 
+def _compute_vision_localization(
+    rows: Sequence[Mapping[str, Any]],
+    dropped_counts: Optional[Counter] = None,
+) -> Dict[str, Any]:
+    target_set: set[str] = set()
+    for row in rows:
+        robots = row.get("robots")
+        if isinstance(robots, dict):
+            target_set.update(str(k) for k in robots.keys())
+    targets = tuple(sorted(target_set, key=_canonical_sort_key))
+    target_count = len(targets)
+    n_frames = len(rows)
+
+    all_errors: List[float] = []
+    per_robot_errors: Dict[str, List[float]] = {t: [] for t in targets}
+    per_robot_measured_unpaired: Dict[str, int] = {t: 0 for t in targets}
+    per_robot_hold: Dict[str, int] = {t: 0 for t in targets}
+    per_robot_blind: Dict[str, int] = {t: 0 for t in targets}
+    per_robot_missing: Dict[str, int] = {t: 0 for t in targets}
+    robot_rejects: Counter = Counter()
+    measured_rejects: Counter = Counter()
+    unexpected_valid_counts: Counter = Counter()
+    total_paired = 0
+    total_expected = 0
+    total_gt_valid = 0
+    total_measured = 0
+    rosters_seen: set[Tuple[str, ...]] = set()
+
+    for row in rows:
+        for uid in row.get("unexpected_valid_ids") or ():
+            unexpected_valid_counts[str(uid)] += 1
+        robots = row.get("robots") if isinstance(row.get("robots"), dict) else {}
+        row_targets = tuple(sorted(robots.keys(), key=_canonical_sort_key)) if robots else targets
+        rosters_seen.add(row_targets)
+        total_expected += len(row_targets)
+        for t in row_targets:
+            info = robots.get(t) if isinstance(robots.get(t), dict) else {}
+            state = info.get("state", "missing")
+            err = info.get("err_cm")
+            gt_ok = info.get("gt_status") == "ok" and info.get("gt_xy") is not None
+            if gt_ok:
+                total_gt_valid += 1
+            else:
+                reason = info.get("reject_reason") or info.get("gt_status")
+                if reason:
+                    robot_rejects[str(reason)] += 1
+                    if state == "measured":
+                        measured_rejects[str(reason)] += 1
+
+            if state == "measured":
+                total_measured += 1
+                if gt_ok and isinstance(err, (int, float)) and not isinstance(err, bool):
+                    total_paired += 1
+                    ferr = float(err)
+                    all_errors.append(ferr)
+                    per_robot_errors[t].append(ferr)
+                else:
+                    per_robot_measured_unpaired[t] += 1
+            elif state == "occlusion_hold":
+                per_robot_hold[t] += 1
+            elif state == "blind_prediction":
+                per_robot_blind[t] += 1
+            else:
+                per_robot_missing[t] += 1
+
+    unpaired_measured = total_measured - total_paired
+    effective_target_count: Optional[int] = (
+        len(next(iter(rosters_seen))) if len(rosters_seen) == 1 else (target_count if n_frames == 0 else None)
+    )
+    return {
+        "frames": n_frames,
+        "target_count": effective_target_count if effective_target_count is not None else target_count,
+        "homogeneous_roster": len(rosters_seen) <= 1,
+        "N": total_expected,
+        "G": total_gt_valid,
+        "M": total_measured,
+        "P": total_paired,
+        "P_pairs": total_paired,
+        "targets": list(targets),
+        "expected_slots": total_expected,
+        "gt_valid_slots": total_gt_valid,
+        "measured_total": total_measured,
+        "paired_samples": total_paired,
+        "unpaired_measured": unpaired_measured,
+        "gt_pair_rate": (total_gt_valid / float(total_expected)) if total_expected > 0 else None,
+        "coverage": (total_paired / float(total_gt_valid)) if total_gt_valid > 0 else None,
+        "pair_rate": (total_paired / float(total_measured)) if total_measured > 0 else None,
+        "paired_slot_rate": (total_paired / float(total_expected)) if total_expected > 0 else None,
+        "mean_cm": (sum(all_errors) / len(all_errors)) if all_errors else None,
+        "p50_cm": _percentile(all_errors, 50.0),
+        "p95_cm": _percentile(all_errors, 95.0),
+        "out_of_roster": {
+            "unexpected_valid_counts": dict(unexpected_valid_counts),
+            "unexpected_valid_total": sum(unexpected_valid_counts.values()),
+            "robot_rejects": dict(robot_rejects),
+            "measured_rejects": dict(measured_rejects),
+            "dropped": dict(dropped_counts or {}),
+        },
+        "by_robot": {
+            t: {
+                "pairs": len(per_robot_errors[t]),
+                "measured_unpaired": per_robot_measured_unpaired[t],
+                "hold": per_robot_hold[t],
+                "blind": per_robot_blind[t],
+                "missing": per_robot_missing[t],
+                "mean_cm": (sum(per_robot_errors[t]) / len(per_robot_errors[t]))
+                if per_robot_errors[t]
+                else None,
+                "p50_cm": _percentile(per_robot_errors[t], 50.0),
+                "p95_cm": _percentile(per_robot_errors[t], 95.0),
+            }
+            for t in targets
+        },
+    }
+
+
+def _segment_rows(
+    rows: Sequence[Dict[str, Any]],
+    *,
+    default_side: str,
+) -> List[Dict[str, Any]]:
+    """Split contiguous log rows into strictly isolated run/epoch/side/roster/clock segments."""
+    segments: List[Dict[str, Any]] = []
+    prev_key: Optional[Tuple[str, int, str, Tuple[str, ...]]] = None
+    prev_stamp_ns: Optional[int] = None
+
+    for row in rows:
+        raw_side = row.get("side") or default_side
+        seg_side, _, _ = _normalize_side_prefix(raw_side)
+        robots = row.get("robots") if isinstance(row.get("robots"), dict) else {}
+        roster = tuple(sorted((str(k) for k in robots.keys()), key=_canonical_sort_key))
+        key = (
+            str(row.get("run_id") or "default"),
+            int(row.get("sim_epoch") or 1),
+            seg_side,
+            roster,
+        )
+        sn = row.get("image_stamp_ns")
+        stamp_ns = sn if (isinstance(sn, int) and not isinstance(sn, bool) and sn >= 0) else None
+
+        reasons: List[str] = []
+        if prev_key is None:
+            reasons.append("initial")
+        else:
+            if key[0] != prev_key[0]:
+                reasons.append("run_id_changed")
+            if key[1] != prev_key[1]:
+                reasons.append("sim_epoch_changed")
+            if key[2] != prev_key[2]:
+                reasons.append("side_changed")
+            if key[3] != prev_key[3]:
+                reasons.append("target_roster_changed")
+            if stamp_ns is not None and prev_stamp_ns is not None and stamp_ns <= prev_stamp_ns:
+                reasons.append("timestamp_rollback_or_duplicate")
+
+        if prev_key is None or reasons:
+            segments.append(
+                {
+                    "segment_index": len(segments),
+                    "run_id": key[0],
+                    "sim_epoch": key[1],
+                    "side": key[2],
+                    "targets": key[3],
+                    "split_reason": "+".join(reasons),
+                    "rows": [row],
+                }
+            )
+        else:
+            segments[-1]["rows"].append(row)
+
+        prev_key = key
+        if stamp_ns is not None:
+            prev_stamp_ns = stamp_ns
+
+    return segments
+
+
+def _replay_single_segment(
+    seg: Mapping[str, Any],
+    external_gt_rows: Sequence[Mapping[str, Any]],
+    *,
+    effective_tx_rate_hz: float,
+    requested_tx_rate_hz: float,
+    tx_rate_clamped: bool,
+    link_delay_ms: float,
+    packet_loss_rate: float,
+    seed: int,
+    publish_policy: str,
+    exact_boundary_mode: str,
+    motion_mode: Optional[str],
+    max_align_dt_ms: float,
+    stationary_tol_cm: float,
+    max_frame_age_s: float,
+    availability_mode: str,
+) -> Dict[str, Any]:
+    seg_rows: List[Dict[str, Any]] = list(seg["rows"])
+    seg_run_id = str(seg["run_id"])
+    seg_epoch = int(seg["sim_epoch"])
+    seg_side = str(seg["side"])
+    targets: Tuple[str, ...] = tuple(seg["targets"])
+
+    vis_book = _compute_vision_localization(seg_rows)
+
+    seg_gt = _collect_gt_samples_for_segment(
+        seg_rows,
+        external_gt_rows,
+        run_id=seg_run_id,
+        sim_epoch=seg_epoch,
+        side=seg_side,
+        targets=targets,
+        stationary_tol_cm=stationary_tol_cm,
+    )
+    replayer = MatchProgressReplayer(
+        seg_side,
+        targets,
+        exact_boundary_mode=exact_boundary_mode,
+    )
+    rng = random.Random(int(seed))
+    tx_period_s = 1.0 / effective_tx_rate_hz
+    delay_s = float(link_delay_ms) / 1000.0
+    max_align_dt_ns = int(round(float(max_align_dt_ms) * 1_000_000.0))
+
+    seg_mode = str(seg_rows[0].get("mode") or "patrol") if seg_rows else "patrol"
+    seg_motion_mode = motion_mode or (str(seg_rows[0].get("motion_mode") or "discrete") if seg_rows else "discrete")
+    allowed_states = (
+        {"measured"}
+        if publish_policy == "fresh_measured_only"
+        else {"measured", "occlusion_hold"}
+        if publish_policy == "all_active"
+        else {"measured", "occlusion_hold", "blind_prediction"}
+    )
+
+    timeline: List[Tuple[float, float, int, Dict[str, Any]]] = []
+    avail_sources_seen: Counter = Counter()
+    missing_avail_time_frames = 0
+    missing_infer_ms_frames = 0
+    valid_stamp_frames = 0
+
+    for idx, row in enumerate(seg_rows):
+        sn = row.get("image_stamp_ns")
+        if not isinstance(sn, int) or isinstance(sn, bool) or sn < 0:
+            continue
+        valid_stamp_frames += 1
+        cap_t_s = float(sn) * 1e-9
+        proc_seq = int(row.get("proc_seq") or (idx + 1))
+
+        inf_ms = row.get("infer_ms")
+        has_infer_ms = sim_eval.is_finite_number(inf_ms) and float(inf_ms) >= 0.0
+        if not has_infer_ms:
+            missing_infer_ms_frames += 1
+
+        avail_t_s: Optional[float] = None
+        if availability_mode == "measured_sim_clock":
+            av_ns = row.get("avail_sim_stamp_ns")
+            av_ep = row.get("avail_sim_epoch")
+            if (
+                isinstance(av_ns, int)
+                and not isinstance(av_ns, bool)
+                and av_ns >= sn
+                and (av_ep is None or int(av_ep) == seg_epoch)
+            ):
+                avail_t_s = float(av_ns) * 1e-9
+                avail_sources_seen[str(row.get("avail_time_source") or "measured_sim_clock")] += 1
+            else:
+                missing_avail_time_frames += 1
+                continue
+        elif availability_mode == "ideal_zero_latency":
+            avail_t_s = cap_t_s
+            avail_sources_seen["ideal_zero_latency"] += 1
+        elif availability_mode == "wall_infer_approx":
+            inf_s = float(inf_ms) * 1e-3 if has_infer_ms else 0.0
+            avail_t_s = cap_t_s + inf_s
+            avail_sources_seen["wall_infer_approx" if has_infer_ms else "wall_infer_missing_zero"] += 1
+
+        if avail_t_s is not None:
+            timeline.append((avail_t_s, cap_t_s, proc_seq, row))
+
+    if availability_mode == "measured_sim_clock":
+        if not timeline:
+            availability_source = "missing"
+            availability_assumption = "no_measured_sim_clock_avail_time"
+        elif missing_avail_time_frames > 0:
+            availability_source = "partial_measured_sim_clock"
+            availability_assumption = "frames_without_sim_clock_excluded_unknown"
+        elif len(avail_sources_seen) == 1:
+            availability_source = next(iter(avail_sources_seen.keys()))
+            availability_assumption = "measured_sim_clock_no_wall_fabrication"
+        else:
+            availability_source = "mixed_sim_clock"
+            availability_assumption = "measured_sim_clock_no_wall_fabrication"
+    elif availability_mode == "ideal_zero_latency":
+        availability_source = "ideal_zero_latency"
+        availability_assumption = "capture_equals_available_zero_latency"
+    else:
+        availability_source = "wall_infer_approx"
+        availability_assumption = "approx_cap_plus_infer_ms"
+
+    scheduled_ticks = 0
+    no_avail_ticks = 0
+    stale_skipped_ticks = 0
+    tx_sent = 0
+    tx_delivered = 0
+    tx_dropped = 0
+    rx_gt_known_samples = 0
+    rx_gt_unknown_samples = 0
+    duration_s = 0.0
+
+    if timeline:
+        # Sort by simulated available time so late earlier frames never block newer available frames.
+        timeline.sort(key=lambda item: (item[0], item[1], item[2]))
+        t_start_s = timeline[0][0]
+        t_end_s = max(max(item[0], item[1]) for item in timeline)
+        n_ticks = max(1, int(math.floor((t_end_s - t_start_s + _EPS) / tx_period_s)) + 1)
+
+        f_ptr = 0
+        latest_avail: Optional[Tuple[float, float, int, Dict[str, Any]]] = None
+        latest_cap_key: Optional[Tuple[float, int]] = None
+        last_seg_rx_t_s: Optional[float] = None
+
+        for tick_idx in range(n_ticks):
+            tx_t_s = t_start_s + tick_idx * tx_period_s
+            if tx_t_s > t_end_s + _EPS:
+                break
+            while f_ptr < len(timeline) and timeline[f_ptr][0] <= tx_t_s + _EPS:
+                cand = timeline[f_ptr]
+                cand_key = (cand[1], cand[2])  # (cap_t_s, proc_seq)
+                if latest_cap_key is None or cand_key > latest_cap_key:
+                    latest_avail = cand
+                    latest_cap_key = cand_key
+                f_ptr += 1
+
+            rx_t_s = tx_t_s + delay_s
+            last_seg_rx_t_s = rx_t_s
+            scheduled_ticks += 1
+            drop_draw = rng.random()
+
+            if latest_avail is None:
+                no_avail_ticks += 1
+                replayer.step(rx_t_s, {})
+                continue
+
+            if (tx_t_s - latest_avail[1]) > max_frame_age_s + _EPS:
+                stale_skipped_ticks += 1
+                replayer.step(rx_t_s, {})
+                continue
+
+            tx_sent += 1
+            if packet_loss_rate > 0.0 and drop_draw < packet_loss_rate:
+                tx_dropped += 1
+                replayer.step(rx_t_s, {})
+                continue
+
+            tx_delivered += 1
+            sel_row = latest_avail[3]
+            robots = sel_row.get("robots") if isinstance(sel_row.get("robots"), dict) else {}
+            rx_stamp_ns = int(round(rx_t_s * 1_000_000_000))
+            errors_by_target: Dict[str, Optional[float]] = {}
+            gt_known_by_target: Dict[str, bool] = {}
+
+            for t in targets:
+                info = robots.get(t) if isinstance(robots.get(t), dict) else None
+                if not info:
+                    continue
+                if info.get("state", "missing") not in allowed_states:
+                    continue
+                vis_xy = info.get("vis_xy")
+                if (
+                    not isinstance(vis_xy, (list, tuple))
+                    or len(vis_xy) < 2
+                    or not sim_eval.is_finite_number(vis_xy[0])
+                    or not sim_eval.is_finite_number(vis_xy[1])
+                ):
+                    continue
+
+                q = seg_gt.query_at(
+                    t,
+                    rx_stamp_ns,
+                    mode=seg_mode,
+                    motion_mode=seg_motion_mode,
+                    max_align_dt_ns=max_align_dt_ns,
+                    stationary_tol_cm=stationary_tol_cm,
+                    max_received_at=None,
+                )
+                if q.valid and q.x_cm is not None and q.y_cm is not None:
+                    rx_gt_known_samples += 1
+                    errors_by_target[t] = math.hypot(float(vis_xy[0]) - q.x_cm, float(vis_xy[1]) - q.y_cm)
+                    gt_known_by_target[t] = True
+                else:
+                    rx_gt_unknown_samples += 1
+                    errors_by_target[t] = None
+                    gt_known_by_target[t] = False
+
+            replayer.step(rx_t_s, errors_by_target, gt_known_by_target)
+
+        if last_seg_rx_t_s is not None:
+            replayer.finish(last_seg_rx_t_s)
+            duration_s = max(0.0, last_seg_rx_t_s - t_start_s)
+
+    rule_book = replayer.summary()
+    total_rx_samples = rx_gt_known_samples + rx_gt_unknown_samples
+    rx_gt_unknown_rate = (rx_gt_unknown_samples / float(total_rx_samples)) if total_rx_samples > 0 else None
+    avail_missing_rate = (
+        missing_avail_time_frames / float(valid_stamp_frames) if valid_stamp_frames > 0 else None
+    )
+    infer_missing_rate = (
+        missing_infer_ms_frames / float(valid_stamp_frames) if valid_stamp_frames > 0 else None
+    )
+    empirical_loss_rate = (tx_dropped / float(tx_sent)) if tx_sent > 0 else None
+
+    link_info = {
+        "tx_rate_hz": effective_tx_rate_hz,
+        "requested_tx_rate_hz": float(requested_tx_rate_hz),
+        "tx_rate_clamped": tx_rate_clamped,
+        "link_delay_ms": float(link_delay_ms),
+        "packet_loss_rate": float(packet_loss_rate),
+        "empirical_loss_rate": empirical_loss_rate,
+        "seed": int(seed),
+        "publish_policy": publish_policy,
+        "exact_boundary_mode": exact_boundary_mode,
+        "timing_mode": "simulated_tx_rx",
+        "availability_mode": availability_mode,
+        "availability_source": availability_source,
+        "availability_assumption": availability_assumption,
+        "availability_sources_counts": dict(avail_sources_seen),
+        "missing_avail_time_frames": missing_avail_time_frames,
+        "avail_time_missing_rate": avail_missing_rate,
+        "missing_infer_ms_frames": missing_infer_ms_frames,
+        "infer_ms_missing_rate": infer_missing_rate,
+        "scheduled_ticks": scheduled_ticks,
+        "no_avail_ticks": no_avail_ticks,
+        "stale_skipped_ticks": stale_skipped_ticks,
+        "stale_ticks": stale_skipped_ticks,
+        "tx_sent": tx_sent,
+        "tx_attempts": tx_sent,
+        "tx_delivered": tx_delivered,
+        "tx_dropped": tx_dropped,
+        "rx_gt_known_samples": rx_gt_known_samples,
+        "rx_gt_unknown_samples": rx_gt_unknown_samples,
+        "rx_gt_unknown_rate": rx_gt_unknown_rate,
+    }
+    rule_book["is_mixed_segments"] = False
+    rule_book["aggregated_progress_valid"] = True
+    rule_book["split_reason"] = str(seg.get("split_reason") or "initial")
+    rule_book["run_id"] = seg_run_id
+    rule_book["sim_epoch"] = seg_epoch
+    rule_book["frames"] = len(seg_rows)
+    rule_book["duration_s"] = round(duration_s, 6)
+    rule_book.update(link_info)
+    rule_book["link"] = link_info
+    return {
+        "segment_index": int(seg["segment_index"]),
+        "split_reason": str(seg.get("split_reason") or "initial"),
+        "run_id": seg_run_id,
+        "sim_epoch": seg_epoch,
+        "side": seg_side,
+        "targets": list(targets),
+        "frames": len(seg_rows),
+        "vision_localization": vis_book,
+        "rule_replay": rule_book,
+    }
+
+
 def replay_stage_b_jsonl(
     jsonl_path: Path | str,
     *,
@@ -530,6 +993,8 @@ def replay_stage_b_jsonl(
     max_align_dt_ms: float = 80.0,
     stationary_tol_cm: float = 1.0,
     max_frame_age_s: float = 0.5,
+    availability_mode: str = "measured_sim_clock",
+    multi_segment_policy: str = "report_per_segment",
 ) -> Dict[str, Any]:
     """Replay a Stage B JSONL into two separate books: vision_localization vs rule_replay."""
     if publish_policy not in ("fresh_measured_only", "all_active", "all_tracked"):
@@ -538,6 +1003,10 @@ def replay_stage_b_jsonl(
         raise ValueError(f"tx_rate_hz must be > 0, got {tx_rate_hz!r}")
     if not (0.0 <= packet_loss_rate <= 1.0):
         raise ValueError(f"packet_loss_rate must be in [0, 1], got {packet_loss_rate!r}")
+    if availability_mode not in ("measured_sim_clock", "ideal_zero_latency", "wall_infer_approx"):
+        raise ValueError(f"Unsupported availability_mode: {availability_mode!r}")
+    if multi_segment_policy not in ("report_per_segment", "raise"):
+        raise ValueError(f"Unsupported multi_segment_policy: {multi_segment_policy!r}")
 
     effective_tx_rate_hz = min(float(tx_rate_hz), MAX_0305_TX_RATE_HZ)
     tx_rate_clamped = float(tx_rate_hz) > MAX_0305_TX_RATE_HZ + _EPS
@@ -592,303 +1061,144 @@ def replay_stage_b_jsonl(
                 if isinstance(obj, dict):
                     external_gt_rows.append(obj)
 
-    target_set = set()
-    inferred_side = side
-    for row in rows:
-        if inferred_side is None and isinstance(row.get("side"), str):
-            inferred_side = row["side"]
-        robots = row.get("robots")
-        if isinstance(robots, dict):
-            target_set.update(str(k) for k in robots.keys())
-    if inferred_side is None:
-        inferred_side = "B"
-    targets = tuple(sorted(target_set, key=_canonical_sort_key))
-
-    # ------------------------------------------------------------------ #
-    # Book 1: pure vision_localization (capture-aligned, matches sim_eval)
-    # ------------------------------------------------------------------ #
-    target_count = len(targets)
-    n_frames = len(rows)
-    all_errors: List[float] = []
-    per_robot_errors: Dict[str, List[float]] = {t: [] for t in targets}
-    per_robot_measured_unpaired: Dict[str, int] = {t: 0 for t in targets}
-    per_robot_hold: Dict[str, int] = {t: 0 for t in targets}
-    per_robot_blind: Dict[str, int] = {t: 0 for t in targets}
-    per_robot_missing: Dict[str, int] = {t: 0 for t in targets}
-    robot_rejects: Counter = Counter()
-    measured_rejects: Counter = Counter()
-    unexpected_valid_counts: Counter = Counter()
-    total_paired = 0
-    total_expected = 0
-    total_gt_valid = 0
-    total_measured = 0
-
-    for row in rows:
-        for uid in row.get("unexpected_valid_ids") or ():
-            unexpected_valid_counts[str(uid)] += 1
-        robots = row.get("robots") if isinstance(row.get("robots"), dict) else {}
-        total_expected += target_count
-        for t in targets:
-            info = robots.get(t) if isinstance(robots.get(t), dict) else {}
-            state = info.get("state", "missing")
-            err = info.get("err_cm")
-            gt_ok = info.get("gt_status") == "ok" and info.get("gt_xy") is not None
-            if gt_ok:
-                total_gt_valid += 1
-            else:
-                reason = info.get("reject_reason") or info.get("gt_status")
-                if reason:
-                    robot_rejects[str(reason)] += 1
-                    if state == "measured":
-                        measured_rejects[str(reason)] += 1
-
-            if state == "measured":
-                total_measured += 1
-                if gt_ok and isinstance(err, (int, float)) and not isinstance(err, bool):
-                    total_paired += 1
-                    ferr = float(err)
-                    all_errors.append(ferr)
-                    per_robot_errors[t].append(ferr)
-                else:
-                    per_robot_measured_unpaired[t] += 1
-            elif state == "occlusion_hold":
-                per_robot_hold[t] += 1
-            elif state == "blind_prediction":
-                per_robot_blind[t] += 1
-            else:
-                per_robot_missing[t] += 1
-
-    unpaired_measured = total_measured - total_paired
-    vision_book = {
-        "frames": n_frames,
-        "target_count": target_count,
-        "N": total_expected,
-        "G": total_gt_valid,
-        "M": total_measured,
-        "P": total_paired,
-        "P_pairs": total_paired,
-        "targets": list(targets),
-        "expected_slots": total_expected,
-        "gt_valid_slots": total_gt_valid,
-        "measured_total": total_measured,
-        "paired_samples": total_paired,
-        "unpaired_measured": unpaired_measured,
-        "gt_pair_rate": (total_gt_valid / float(total_expected)) if total_expected > 0 else None,
-        "coverage": (total_paired / float(total_gt_valid)) if total_gt_valid > 0 else None,
-        "pair_rate": (total_paired / float(total_measured)) if total_measured > 0 else None,
-        "paired_slot_rate": (total_paired / float(total_expected)) if total_expected > 0 else None,
-        "mean_cm": (sum(all_errors) / len(all_errors)) if all_errors else None,
-        "p50_cm": _percentile(all_errors, 50.0),
-        "p95_cm": _percentile(all_errors, 95.0),
-        "out_of_roster": {
-            "unexpected_valid_counts": dict(unexpected_valid_counts),
-            "unexpected_valid_total": sum(unexpected_valid_counts.values()),
-            "robot_rejects": dict(robot_rejects),
-            "measured_rejects": dict(measured_rejects),
-            "dropped": dict(dropped_counts),
-        },
-        "by_robot": {
-            t: {
-                "pairs": len(per_robot_errors[t]),
-                "measured_unpaired": per_robot_measured_unpaired[t],
-                "hold": per_robot_hold[t],
-                "blind": per_robot_blind[t],
-                "missing": per_robot_missing[t],
-                "mean_cm": (sum(per_robot_errors[t]) / len(per_robot_errors[t]))
-                if per_robot_errors[t]
-                else None,
-                "p50_cm": _percentile(per_robot_errors[t], 50.0),
-                "p95_cm": _percentile(per_robot_errors[t], 95.0),
-            }
-            for t in targets
-        },
-    }
-
-    # ------------------------------------------------------------------ #
-    # Book 2: deterministic RX-time referee link & 2027 mark progress
-    # ------------------------------------------------------------------ #
-    rng = random.Random(int(seed))
-    replayer = MatchProgressReplayer(
-        inferred_side,
-        targets,
-        exact_boundary_mode=exact_boundary_mode,
-    )
-    tx_period_s = 1.0 / effective_tx_rate_hz
-    delay_s = float(link_delay_ms) / 1000.0
-    max_align_dt_ns = int(round(float(max_align_dt_ms) * 1_000_000.0))
-
-    # Group contiguous rows into independent (run_id, sim_epoch, side) segments
-    segments: List[Tuple[Tuple[str, int, str], List[Dict[str, Any]]]] = []
-    for row in rows:
-        seg_key = (
-            str(row.get("run_id") or "default"),
-            int(row.get("sim_epoch") or 1),
-            str(row.get("side") or inferred_side),
+    default_side = side if side is not None else "B"
+    segments = _segment_rows(rows, default_side=default_side)
+    if multi_segment_policy == "raise" and len(segments) > 1:
+        raise ValueError(
+            f"Refusing mixed-segment replay ({len(segments)} segments in {p}): "
+            f"{[(s['run_id'], s['sim_epoch'], s['side'], s['split_reason']) for s in segments]}"
         )
-        if not segments or segments[-1][0] != seg_key:
-            segments.append((seg_key, [row]))
-        else:
-            segments[-1][1].append(row)
 
-    allowed_states = (
-        {"measured"}
-        if publish_policy == "fresh_measured_only"
-        else {"measured", "occlusion_hold"}
-        if publish_policy == "all_active"
-        else {"measured", "occlusion_hold", "blind_prediction"}
-    )
+    vision_book = _compute_vision_localization(rows, dropped_counts=dropped_counts)
 
-    tx_attempts = 0
-    tx_delivered = 0
-    tx_dropped = 0
-    stale_ticks = 0
-    rx_gt_known_samples = 0
-    rx_gt_unknown_samples = 0
-    total_duration_s = 0.0
-    segment_summaries: List[Dict[str, Any]] = []
-
-    for seg_idx, ((seg_run_id, seg_epoch, seg_side), seg_rows) in enumerate(segments):
-        seg_gt = _collect_gt_samples_for_segment(
-            seg_rows,
+    seg_reports: List[Dict[str, Any]] = [
+        _replay_single_segment(
+            seg,
             external_gt_rows,
-            run_id=seg_run_id,
-            sim_epoch=seg_epoch,
-            side=seg_side,
-            targets=targets,
+            effective_tx_rate_hz=effective_tx_rate_hz,
+            requested_tx_rate_hz=float(tx_rate_hz),
+            tx_rate_clamped=tx_rate_clamped,
+            link_delay_ms=link_delay_ms,
+            packet_loss_rate=packet_loss_rate,
+            seed=seed,
+            publish_policy=publish_policy,
+            exact_boundary_mode=exact_boundary_mode,
+            motion_mode=motion_mode,
+            max_align_dt_ms=max_align_dt_ms,
             stationary_tol_cm=stationary_tol_cm,
+            max_frame_age_s=max_frame_age_s,
+            availability_mode=availability_mode,
         )
-        seg_mode = str(seg_rows[0].get("mode") or "patrol")
-        seg_motion_mode = motion_mode or str(seg_rows[0].get("motion_mode") or "discrete")
+        for seg in segments
+    ]
 
-        timeline: List[Tuple[float, float, Dict[str, Any]]] = []
-        for idx, row in enumerate(seg_rows):
-            sn = row.get("image_stamp_ns")
-            if not isinstance(sn, int) or isinstance(sn, bool) or sn < 0:
-                continue
-            cap_t_s = float(sn) * 1e-9
-            inf_ms = row.get("infer_ms")
-            inf_s = (
-                float(inf_ms) * 1e-3
-                if sim_eval.is_finite_number(inf_ms) and float(inf_ms) >= 0.0
-                else 0.0
-            )
-            avail_t_s = cap_t_s + inf_s
-            timeline.append((cap_t_s, avail_t_s, row))
-        if not timeline:
-            continue
-        timeline.sort(key=lambda item: item[0])
+    is_mixed = len(seg_reports) > 1
+    vision_book["is_mixed_segments"] = is_mixed
+    vision_book["segment_count"] = len(seg_reports)
 
-        t_start_s = timeline[0][1]
-        t_end_s = max(timeline[-1][0], timeline[-1][1])
-        replayer.reset_for_new_segment(t_start_s if seg_idx > 0 else None)
-
-        # Build fixed TX tick schedule independent of link delay & loss
-        n_ticks = max(1, int(math.floor((t_end_s - t_start_s + _EPS) / tx_period_s)) + 1)
-        f_ptr = 0
-        latest_avail: Optional[Tuple[float, float, Dict[str, Any]]] = None
-        last_seg_rx_t_s: Optional[float] = None
-
-        for tick_idx in range(n_ticks):
-            tx_t_s = t_start_s + tick_idx * tx_period_s
-            if tx_t_s > t_end_s + _EPS:
-                break
-            while f_ptr < len(timeline) and timeline[f_ptr][1] <= tx_t_s + _EPS:
-                latest_avail = timeline[f_ptr]
-                f_ptr += 1
-
-            rx_t_s = tx_t_s + delay_s
-            last_seg_rx_t_s = rx_t_s
-            tx_attempts += 1
-
-            if latest_avail is None or (tx_t_s - latest_avail[0]) > max_frame_age_s + _EPS:
-                stale_ticks += 1
-                replayer.step(rx_t_s, {})
-                continue
-
-            if packet_loss_rate > 0.0 and rng.random() < packet_loss_rate:
-                tx_dropped += 1
-                replayer.step(rx_t_s, {})
-                continue
-
-            tx_delivered += 1
-            sel_row = latest_avail[2]
-            robots = sel_row.get("robots") if isinstance(sel_row.get("robots"), dict) else {}
-            rx_stamp_ns = int(round(rx_t_s * 1_000_000_000))
-            errors_by_target: Dict[str, Optional[float]] = {}
-            gt_known_by_target: Dict[str, bool] = {}
-
-            for t in targets:
-                info = robots.get(t) if isinstance(robots.get(t), dict) else None
-                if not info:
-                    continue
-                if info.get("state", "missing") not in allowed_states:
-                    continue
-                vis_xy = info.get("vis_xy")
-                if (
-                    not isinstance(vis_xy, (list, tuple))
-                    or len(vis_xy) < 2
-                    or not sim_eval.is_finite_number(vis_xy[0])
-                    or not sim_eval.is_finite_number(vis_xy[1])
-                ):
-                    continue
-
-                q = seg_gt.query_at(
-                    t,
-                    rx_stamp_ns,
-                    mode=seg_mode,
-                    motion_mode=seg_motion_mode,
-                    max_align_dt_ns=max_align_dt_ns,
-                    stationary_tol_cm=stationary_tol_cm,
-                    max_received_at=None,
-                )
-                if q.valid and q.x_cm is not None and q.y_cm is not None:
-                    rx_gt_known_samples += 1
-                    errors_by_target[t] = math.hypot(float(vis_xy[0]) - q.x_cm, float(vis_xy[1]) - q.y_cm)
-                    gt_known_by_target[t] = True
-                else:
-                    rx_gt_unknown_samples += 1
-                    errors_by_target[t] = None
-                    gt_known_by_target[t] = False
-
-            replayer.step(rx_t_s, errors_by_target, gt_known_by_target)
-
-        if last_seg_rx_t_s is not None:
-            replayer.finish(last_seg_rx_t_s)
-            total_duration_s += max(0.0, last_seg_rx_t_s - t_start_s)
-        segment_summaries.append(
-            {"run_id": seg_run_id, "sim_epoch": seg_epoch, "side": seg_side, "frames": len(seg_rows)}
+    if not seg_reports:
+        empty_side, _, _ = _normalize_side_prefix(default_side)
+        empty_seg = _replay_single_segment(
+            {"segment_index": 0, "run_id": "default", "sim_epoch": 1, "side": empty_side, "targets": (), "rows": []},
+            external_gt_rows,
+            effective_tx_rate_hz=effective_tx_rate_hz,
+            requested_tx_rate_hz=float(tx_rate_hz),
+            tx_rate_clamped=tx_rate_clamped,
+            link_delay_ms=link_delay_ms,
+            packet_loss_rate=packet_loss_rate,
+            seed=seed,
+            publish_policy=publish_policy,
+            exact_boundary_mode=exact_boundary_mode,
+            motion_mode=motion_mode,
+            max_align_dt_ms=max_align_dt_ms,
+            stationary_tol_cm=stationary_tol_cm,
+            max_frame_age_s=max_frame_age_s,
+            availability_mode=availability_mode,
         )
-
-    rule_book = replayer.summary()
-    total_rx_samples = rx_gt_known_samples + rx_gt_unknown_samples
-    rx_gt_unknown_rate = (rx_gt_unknown_samples / float(total_rx_samples)) if total_rx_samples > 0 else None
-    link_info = {
-        "tx_rate_hz": effective_tx_rate_hz,
-        "requested_tx_rate_hz": float(tx_rate_hz),
-        "tx_rate_clamped": tx_rate_clamped,
-        "link_delay_ms": float(link_delay_ms),
-        "packet_loss_rate": float(packet_loss_rate),
-        "seed": int(seed),
-        "publish_policy": publish_policy,
-        "exact_boundary_mode": exact_boundary_mode,
-        "timing_mode": "simulated_tx_rx",
-        "tx_attempts": tx_attempts,
-        "tx_delivered": tx_delivered,
-        "tx_dropped": tx_dropped,
-        "stale_ticks": stale_ticks,
-        "rx_gt_known_samples": rx_gt_known_samples,
-        "rx_gt_unknown_samples": rx_gt_unknown_samples,
-        "rx_gt_unknown_rate": rx_gt_unknown_rate,
-    }
-    rule_book["duration_s"] = round(total_duration_s, 6)
-    rule_book["segments"] = segment_summaries
-    rule_book.update(link_info)
-    rule_book["link"] = link_info
+        rule_book = empty_seg["rule_replay"]
+        rule_book["segments"] = []
+    elif len(seg_reports) == 1:
+        rule_book = dict(seg_reports[0]["rule_replay"])
+        rule_book["segments"] = [
+            {
+                "segment_index": 0,
+                "split_reason": seg_reports[0]["split_reason"],
+                "run_id": seg_reports[0]["run_id"],
+                "sim_epoch": seg_reports[0]["sim_epoch"],
+                "side": seg_reports[0]["side"],
+                "targets": seg_reports[0]["targets"],
+                "frames": seg_reports[0]["frames"],
+            }
+        ]
+    else:
+        sides_seen = sorted({s["side"] for s in seg_reports})
+        summary_side = sides_seen[0] if len(sides_seen) == 1 else "mixed"
+        sum_sched = sum(s["rule_replay"]["link"]["scheduled_ticks"] for s in seg_reports)
+        sum_no_avail = sum(s["rule_replay"]["link"]["no_avail_ticks"] for s in seg_reports)
+        sum_stale = sum(s["rule_replay"]["link"]["stale_skipped_ticks"] for s in seg_reports)
+        sum_sent = sum(s["rule_replay"]["link"]["tx_sent"] for s in seg_reports)
+        sum_deliv = sum(s["rule_replay"]["link"]["tx_delivered"] for s in seg_reports)
+        sum_drop = sum(s["rule_replay"]["link"]["tx_dropped"] for s in seg_reports)
+        sum_rx_k = sum(s["rule_replay"]["link"]["rx_gt_known_samples"] for s in seg_reports)
+        sum_rx_u = sum(s["rule_replay"]["link"]["rx_gt_unknown_samples"] for s in seg_reports)
+        tot_rx = sum_rx_k + sum_rx_u
+        sum_miss_av = sum(s["rule_replay"]["link"]["missing_avail_time_frames"] for s in seg_reports)
+        sum_miss_inf = sum(s["rule_replay"]["link"]["missing_infer_ms_frames"] for s in seg_reports)
+        agg_link = {
+            "tx_rate_hz": effective_tx_rate_hz,
+            "requested_tx_rate_hz": float(tx_rate_hz),
+            "tx_rate_clamped": tx_rate_clamped,
+            "link_delay_ms": float(link_delay_ms),
+            "packet_loss_rate": float(packet_loss_rate),
+            "empirical_loss_rate": (sum_drop / float(sum_sent)) if sum_sent > 0 else None,
+            "seed": int(seed),
+            "publish_policy": publish_policy,
+            "exact_boundary_mode": exact_boundary_mode,
+            "timing_mode": "simulated_tx_rx",
+            "availability_mode": availability_mode,
+            "availability_source": (
+                seg_reports[0]["rule_replay"]["link"]["availability_source"]
+                if len({s["rule_replay"]["link"]["availability_source"] for s in seg_reports}) == 1
+                else "mixed"
+            ),
+            "missing_avail_time_frames": sum_miss_av,
+            "missing_infer_ms_frames": sum_miss_inf,
+            "scheduled_ticks": sum_sched,
+            "no_avail_ticks": sum_no_avail,
+            "stale_skipped_ticks": sum_stale,
+            "stale_ticks": sum_stale,
+            "tx_sent": sum_sent,
+            "tx_attempts": sum_sent,
+            "tx_delivered": sum_deliv,
+            "tx_dropped": sum_drop,
+            "rx_gt_known_samples": sum_rx_k,
+            "rx_gt_unknown_samples": sum_rx_u,
+            "rx_gt_unknown_rate": (sum_rx_u / float(tot_rx)) if tot_rx > 0 else None,
+        }
+        rule_book = {
+            "is_mixed_segments": True,
+            "aggregated_progress_valid": False,
+            "side": summary_side,
+            "segment_count": len(seg_reports),
+            "duration_s": round(sum(s["rule_replay"]["duration_s"] for s in seg_reports), 6),
+            "opponent_union_vulnerable_s": None,
+            "opponent_union_vulnerable_s_lower": None,
+            "opponent_union_vulnerable_s_upper": None,
+            "double_vulnerability_unlocks": None,
+            "double_vulnerability_duration_available_s": None,
+            "per_target": None,
+            "segments": [s["rule_replay"] for s in seg_reports],
+            "link": agg_link,
+        }
+        rule_book.update(agg_link)
 
     return {
-        "schema": "uprising.radar.rule_replay_2027.v2",
+        "schema": "uprising.radar.rule_replay_2027.v3",
         "jsonl_path": str(p),
         "gt_jsonl_path": str(gt_path) if gt_path.is_file() else None,
+        "is_mixed_segments": is_mixed,
+        "segment_count": len(seg_reports),
+        "segments": seg_reports,
         "vision_localization": vision_book,
         "rule_replay": rule_book,
     }
@@ -915,6 +1225,18 @@ def main() -> None:
         choices=("arrival_beats_timeout", "timeout_first", "timeout_beats_arrival"),
         help="Exact 0.5s tie-break rule",
     )
+    ap.add_argument(
+        "--availability-mode",
+        default="measured_sim_clock",
+        choices=("measured_sim_clock", "ideal_zero_latency", "wall_infer_approx"),
+        help="Frame availability timestamp policy",
+    )
+    ap.add_argument(
+        "--multi-segment-policy",
+        default="report_per_segment",
+        choices=("report_per_segment", "raise"),
+        help="How to handle concatenated multi-segment JSONL inputs",
+    )
     ap.add_argument("--json-out", type=Path, default=None, help="Optional output JSON report path")
     args = ap.parse_args()
 
@@ -928,6 +1250,8 @@ def main() -> None:
         publish_policy=args.policy,
         side=args.side,
         exact_boundary_mode=args.boundary,
+        availability_mode=args.availability_mode,
+        multi_segment_policy=args.multi_segment_policy,
     )
     text = json.dumps(res, ensure_ascii=False, indent=2)
     if args.json_out:
