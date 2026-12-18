@@ -27,6 +27,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audit_field_terrain as aft  # noqa: E402
 import generate_sim_assets as gsa  # noqa: E402
+import sim_camera_profiles as scp  # noqa: E402
 import sim_eval  # noqa: E402
 import sim_scenes  # noqa: E402
 
@@ -93,6 +94,40 @@ class PinholeCameraModel:
         t_ow = -r_ow @ np.array([cam_x, cam_y, cam_z], dtype=np.float64)
         dc = np.zeros(5, dtype=np.float64) if dist_coeffs is None else np.array(dist_coeffs, dtype=np.float64)
         return cls(side=side_u, width=gsa.CAM_WIDTH, height=gsa.CAM_HEIGHT, K=K, R_ow=r_ow, t_ow=t_ow, dist_coeffs=dc)
+
+    @classmethod
+    def from_profile(
+        cls,
+        profile_name: str,
+        side: str,
+        *,
+        cx: Optional[float] = None,
+        cy: Optional[float] = None,
+        dist_coeffs: Optional[Sequence[float]] = None,
+    ) -> "PinholeCameraModel":
+        side_u = normalize_cam_side(side)
+        prof = scp.get_camera_profile(profile_name)
+        K, r_ow, t_ow, _ = scp.camera_matrices_from_profile(
+            prof, side_u, cx_override=cx, cy_override=cy
+        )
+        dc = (
+            np.array(prof.dist_coeffs, dtype=np.float64)
+            if dist_coeffs is None
+            else np.array(dist_coeffs, dtype=np.float64)
+        )
+        return cls(side=side_u, width=prof.width, height=prof.height, K=K, R_ow=r_ow, t_ow=t_ow, dist_coeffs=dc)
+
+    @classmethod
+    def from_camera_profile(
+        cls,
+        side: str,
+        profile_name: str = "legacy_4p3m",
+        camera_profile_json: Optional[Path] = None,
+    ) -> "PinholeCameraModel":
+        if camera_profile_json is not None and Path(camera_profile_json).is_file():
+            meta = json.loads(Path(camera_profile_json).read_text(encoding="utf-8"))
+            profile_name = str(meta.get("profile") or profile_name)
+        return cls.from_profile(profile_name, side)
 
     @classmethod
     def from_pnp(

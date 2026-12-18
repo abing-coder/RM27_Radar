@@ -142,23 +142,20 @@ def query_mask_layer(mask_img: Optional[np.ndarray], wx: float, wy: float, side:
 class CameraMaskProjector:
     """Project real 3D ground contact points into camera pixel and sample map_mask27 as C++ does."""
 
-    def __init__(self, mask_img: Optional[np.ndarray]) -> None:
+    def __init__(self, mask_img: Optional[np.ndarray], *, camera_profile: str = "legacy_4p3m") -> None:
         self.mask_img = mask_img
+        self.camera_profile = camera_profile
         self._cams: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
         if mask_img is None:
             return
-        from generate_sim_assets import CAM_HEIGHT, CAM_HFOV, CAM_WIDTH, CAMERA_POSES, compute_exact_homography
+        import sim_camera_profiles as scp
 
-        fx = (CAM_WIDTH / 2.0) / math.tan(CAM_HFOV / 2.0)
-        k = np.array([[fx, 0.0, CAM_WIDTH / 2.0], [0.0, fx, CAM_HEIGHT / 2.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-        r_opt_cam = np.array([[0.0, -1.0, 0.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]], dtype=np.float64)
+        prof = scp.get_camera_profile(camera_profile)
+        self._width = prof.width
+        self._height = prof.height
         for side_key, side_char in (("blue", "B"), ("red", "R")):
-            cx, cy, cz, roll, pitch, yaw = CAMERA_POSES[side_key]
-            pos_w = np.array([cx, cy, cz], dtype=np.float64)
-            r_wc = rpy_to_matrix(roll, pitch, yaw)
-            r_ow = r_opt_cam @ r_wc.T
-            t_ow = -r_ow @ pos_w
-            h0 = compute_exact_homography(CAMERA_POSES[side_key], side_char, z_plane=0.0)
+            k, r_ow, t_ow, _ = scp.camera_matrices_from_profile(prof, side_char)
+            h0 = scp.compute_homography_for_profile(prof, side_char, z_plane=0.0)
             self._cams[side_char] = (k, r_ow, t_ow, h0)
 
     def mask_at_projected(self, wx: float, wy: float, wz: float, side: str) -> str:
@@ -170,7 +167,7 @@ class CameraMaskProjector:
             return "invisible"
         uv = k @ p_o
         u, v = uv[0] / uv[2], uv[1] / uv[2]
-        if u < 0.0 or u >= 1600.0 or v < 0.0 or v >= 1000.0:
+        if u < 0.0 or u >= float(self._width) or v < 0.0 or v >= float(self._height):
             return "out_of_fov"
         mp = h0 @ np.array([u, v, 1.0], dtype=np.float64)
         mx, my = mp[0] / mp[2], mp[1] / mp[2]

@@ -17,9 +17,14 @@ EVAL_JSONL=""
 MOTION_MODE="discrete"
 GT_RATE=""
 EVAL_TOPIC="/rm_radar_sim/eval_frame"
-SCENE="legacy"
+SCENE="rules_2027_8car"
 SCENE_FILE=""
 WORLD_FILE_OVERRIDE=""
+CAMERA_PROFILE="legacy_4p3m"
+LIGHTING_PROFILE="legacy"
+ROBOT_PROFILE="basic"
+ASSET_CACHE_DIR="${RM27_ASSET_CACHE_DIR:-$HOME/.cache/rm27-radar-assets}"
+ARMOR_EMISSIVE=""
 SIM_DIAG_DIR=""
 SIM_DIAG_SAVE_CROPS=false
 RUN_DIR=""
@@ -90,6 +95,26 @@ while [[ $# -gt 0 ]]; do
       WORLD_FILE_OVERRIDE="${2:-}"
       shift 2
       ;;
+    --camera-profile)
+      CAMERA_PROFILE="${2:-legacy_4p3m}"
+      shift 2
+      ;;
+    --lighting-profile)
+      LIGHTING_PROFILE="${2:-legacy}"
+      shift 2
+      ;;
+    --robot-profile)
+      ROBOT_PROFILE="${2:-basic}"
+      shift 2
+      ;;
+    --asset-cache-dir)
+      ASSET_CACHE_DIR="${2:-$HOME/.cache/rm27-radar-assets}"
+      shift 2
+      ;;
+    --armor-emissive)
+      ARMOR_EMISSIVE="${2:-}"
+      shift 2
+      ;;
     --sim-diag-dir)
       SIM_DIAG_DIR="${2:-}"
       shift 2
@@ -131,10 +156,15 @@ Options:
   --eval-jsonl PATH Save Stage B per-frame pairing records to JSONL
   --motion-mode M   Stage B GT pairing mode: discrete (default) or continuous
   --gt-rate HZ      GetEntityState readback rate in Hz (default: 40 patrol / 10 freeze)
-  --scene NAME      Robot scene name: legacy (default), candidate_c2, or rules_2027_8car
-  --scene-file PATH Optional shared scene JSON overriding --scene
-  --world-file PATH Optional .world path overriding default side world
-  --sim-diag-dir D  Optional directory for C++ per-frame forensic JSONL & JPGs
+  --scene NAME          Robot scene name: rules_2027_8car (default), candidate_c2, or legacy
+  --scene-file PATH     Optional shared scene JSON overriding --scene
+  --world-file PATH     Optional .world path overriding default side world
+  --camera-profile P    Camera & pedestal profile: legacy_4p3m (default) or rm27_s98
+  --lighting-profile L  Arena lighting profile: legacy (default) or realistic
+  --robot-profile R     Robot geometry/armor profile: basic (default), angle15, dotmatrix, cad, cad_mat
+  --asset-cache-dir D   External CAD cache dir (default: ~/.cache/rm27-radar-assets)
+  --armor-emissive F    Optional armor dot-matrix emissive scale override
+  --sim-diag-dir D      Optional directory for C++ per-frame forensic JSONL & JPGs
   --sim-diag-save-crops Save lossless PNG ROI & armor crops for every diag frame
   --run-dir PATH    Isolated runtime directory for copied sim.yaml, generated worlds, and logs
   --keep-run-dir    Preserve temporary auto-created run directory on exit
@@ -172,10 +202,16 @@ fi
 
 if [[ -n "$WORLD_FILE_OVERRIDE" ]]; then
   WORLD_FILE="$WORLD_FILE_OVERRIDE"
-elif [[ "$SCENE" != "legacy" || -n "$SCENE_FILE" ]]; then
-  GEN_ARGS=(--scene "$SCENE" --worlds-only --output-dir "$RUN_DIR/worlds")
+elif [[ "$SCENE" != "legacy" || -n "$SCENE_FILE" || "$CAMERA_PROFILE" != "legacy_4p3m" || "$LIGHTING_PROFILE" != "legacy" || "$ROBOT_PROFILE" != "basic" ]]; then
+  GEN_ARGS=(--scene "$SCENE" --worlds-only --output-dir "$RUN_DIR/worlds" --camera-profile "$CAMERA_PROFILE" --lighting-profile "$LIGHTING_PROFILE")
   if [[ -n "$SCENE_FILE" ]]; then
     GEN_ARGS+=(--scene-file "$SCENE_FILE")
+  fi
+  if [[ "$ROBOT_PROFILE" != "basic" ]]; then
+    GEN_ARGS+=(--robot-profile "$ROBOT_PROFILE" --models-out-dir "$RUN_DIR/models" --asset-cache-dir "$ASSET_CACHE_DIR")
+    if [[ -n "$ARMOR_EMISSIVE" ]]; then
+      GEN_ARGS+=(--armor-emissive "$ARMOR_EMISSIVE")
+    fi
   fi
   python3 "$REPO_ROOT/sim/scripts/generate_sim_assets.py" "${GEN_ARGS[@]}"
   if [[ "$SIDE" == "R" ]]; then
@@ -189,15 +225,33 @@ else
   WORLD_FILE="$REPO_ROOT/sim/gazebo/worlds/rmuc2027_radar_blue.world"
 fi
 
-# Copy configs/sim.yaml into isolated RUN_DIR and sync global.state there only
+# Copy configs/sim.yaml into isolated RUN_DIR and sync global.state + isolated calibration paths there only
 RUN_SIM_YAML="$RUN_DIR/sim.yaml"
 cp "$REPO_ROOT/configs/sim.yaml" "$RUN_SIM_YAML"
-python3 - "$RUN_SIM_YAML" "$SIDE" <<'PY'
+python3 - "$RUN_SIM_YAML" "$SIDE" "$RUN_DIR/worlds" <<'PY'
 import re, sys
-path, side = sys.argv[1], sys.argv[2]
+from pathlib import Path
+path, side, worlds_dir = sys.argv[1], sys.argv[2], Path(sys.argv[3])
 with open(path, "r", encoding="utf-8") as f:
     text = f.read()
 new_text = re.sub(r"(^\s*state:\s*)'[RB]'", rf"\1'{side}'", text, count=1, flags=re.MULTILINE)
+cal_blue = worlds_dir / "arrays_sim_blue.npy"
+cal_red = worlds_dir / "arrays_sim_red.npy"
+if cal_blue.is_file() and cal_red.is_file():
+    new_text = re.sub(
+        r"(^\s*red:\s*)'[^']*arrays_sim_red\.npy'",
+        rf"\1'{cal_red}'",
+        new_text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    new_text = re.sub(
+        r"(^\s*blue:\s*)'[^']*arrays_sim_blue\.npy'",
+        rf"\1'{cal_blue}'",
+        new_text,
+        count=1,
+        flags=re.MULTILINE,
+    )
 if new_text != text:
     with open(path, "w", encoding="utf-8") as f:
         f.write(new_text)
@@ -222,7 +276,11 @@ for ov_setup in /opt/intel/openvino*/setupvars.sh; do
   fi
 done
 
-export GAZEBO_MODEL_PATH="$REPO_ROOT/sim/gazebo/models:${GAZEBO_MODEL_PATH:-}"
+if [[ -d "$RUN_DIR/models" ]]; then
+  export GAZEBO_MODEL_PATH="$RUN_DIR/models:$REPO_ROOT/sim/gazebo/models:${GAZEBO_MODEL_PATH:-}"
+else
+  export GAZEBO_MODEL_PATH="$REPO_ROOT/sim/gazebo/models:${GAZEBO_MODEL_PATH:-}"
+fi
 export GAZEBO_MODEL_DATABASE_URI=""
 export GDK_BACKEND=x11
 export DISPLAY="${DISPLAY:-:0}"

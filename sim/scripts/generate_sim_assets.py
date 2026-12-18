@@ -19,6 +19,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import sim_camera_profiles as scp  # noqa: E402
 import sim_scenes  # noqa: E402
 
 
@@ -29,15 +30,13 @@ WORLDS_DIR = SIM_DIR / "gazebo" / "worlds"
 CALIB_DIR = SIM_DIR / "calibration"
 RM_FIELD_DIR = MODELS_DIR / "rm_field"
 
-CAM_WIDTH = 1600
-CAM_HEIGHT = 1000
-CAM_HFOV = 1.24  # rad (~71.0 deg)
-CAM_FPS = 20.0
+_LEGACY_CAM = scp.get_camera_profile("legacy_4p3m")
+CAM_WIDTH = _LEGACY_CAM.width
+CAM_HEIGHT = _LEGACY_CAM.height
+CAM_HFOV = _LEGACY_CAM.hfov  # rad (~71.0 deg)
+CAM_FPS = _LEGACY_CAM.fps
 
-CAMERA_POSES = {
-    "blue": (14.8, 0.0, 4.3, 0.0, 0.38, math.pi),
-    "red": (-14.8, 0.0, 4.3, 0.0, 0.38, 0.0),
-}
+CAMERA_POSES = dict(_LEGACY_CAM.poses)
 
 # Initial poses (x, y, z, yaw) inside open lanes well within both camera FOVs
 ROBOT_SPECS = [
@@ -348,16 +347,73 @@ def write_robot_models() -> None:
         )
 
 
+def build_lighting_sdf_xml(lighting_profile: str = "legacy") -> tuple[str, str]:
+    """Return (<scene>...</scene>, <light ...>...</light>) XML blocks."""
+    lp = str(lighting_profile or "legacy").strip()
+    if lp == "legacy":
+        scene_xml = """    <scene>
+      <ambient>0.26 0.26 0.28 1</ambient>
+      <background>0.04 0.04 0.06 1</background>
+      <shadows>false</shadows>
+      <grid>false</grid>
+    </scene>"""
+        lights_xml = """    <light name="sun_main" type="directional">
+      <pose>0 0 22 0 0 0</pose>
+      <diffuse>0.36 0.36 0.38 1</diffuse>
+      <specular>0.08 0.08 0.08 1</specular>
+      <direction>-0.25 0.15 -1</direction>
+      <cast_shadows>false</cast_shadows>
+    </light>"""
+        return scene_xml, lights_xml
+    if lp == "realistic":
+        scene_xml = """    <scene>
+      <ambient>0.34 0.35 0.37 1</ambient>
+      <background>0.05 0.06 0.08 1</background>
+      <shadows>false</shadows>
+      <grid>false</grid>
+    </scene>"""
+        lights_xml = """    <light name="arena_main_key" type="directional">
+      <pose>0 0 18 0 0 0</pose>
+      <diffuse>0.46 0.46 0.48 1</diffuse>
+      <specular>0.14 0.14 0.14 1</specular>
+      <direction>-0.20 0.12 -1.0</direction>
+      <cast_shadows>false</cast_shadows>
+    </light>
+    <light name="arena_fill_east" type="directional">
+      <pose>8 4 14 0 0 0</pose>
+      <diffuse>0.20 0.20 0.22 1</diffuse>
+      <specular>0.05 0.05 0.05 1</specular>
+      <direction>0.30 -0.25 -0.92</direction>
+      <cast_shadows>false</cast_shadows>
+    </light>"""
+        return scene_xml, lights_xml
+    raise ValueError(f"Unknown lighting_profile {lighting_profile!r}; expected 'legacy' or 'realistic'")
+
+
 def write_worlds(
     output_dir: Path | None = None,
     scene_name: str = "legacy",
     scene_file: Path | None = None,
+    camera_profile: str = "legacy_4p3m",
+    lighting_profile: str = "legacy",
 ) -> Path:
+    cam_prof = scp.get_camera_profile(camera_profile)
+    if cam_prof.name != "legacy_4p3m" and output_dir is None:
+        raise ValueError(
+            "camera_profile != 'legacy_4p3m' requires an isolated output_dir to avoid overwriting checked-in worlds/calibrations"
+        )
+    if lighting_profile != "legacy" and output_dir is None:
+        raise ValueError(
+            "lighting_profile != 'legacy' requires an isolated output_dir to avoid overwriting checked-in worlds"
+        )
+
     target_worlds_dir = Path(output_dir) if output_dir is not None else WORLDS_DIR
     target_worlds_dir.mkdir(parents=True, exist_ok=True)
     specs = sim_scenes.get_scene(scene_name, scene_file)
     if output_dir is not None:
         sim_scenes.save_scene_json(target_worlds_dir / "scene.json", scene_name, specs)
+        if cam_prof.name != "legacy_4p3m" or lighting_profile != "legacy":
+            scp.write_isolated_calibration(target_worlds_dir, cam_prof)
 
     static_armors_xml = []
     for name, face_mat, scale_y, light_mat, pose in STATIC_FIELD_ARMORS:
@@ -399,9 +455,12 @@ def write_worlds(
     </include>"""
         )
 
-    for side_key, cam_pose in CAMERA_POSES.items():
+    scene_xml, lights_xml = build_lighting_sdf_xml(lighting_profile)
+    for side_key, cam_pose in cam_prof.poses.items():
         cx, cy, cz, cr, cp, cyaw = cam_pose
         gui_pose = "18.5 0 9.5 0 0.45 3.14159" if side_key == "blue" else "-18.5 0 9.5 0 0.45 0"
+        pedestal_xml = scp.build_pedestal_sdf_xml(side_key, cam_prof)
+        pedestal_block = f"{pedestal_xml}\n" if pedestal_xml else ""
         world_xml = f"""<?xml version="1.0"?>
 <sdf version="1.6">
   <world name="rmuc2027_radar_{side_key}">
@@ -416,24 +475,13 @@ def write_worlds(
       <real_time_update_rate>200</real_time_update_rate>
     </physics>
     <gravity>0 0 -9.81</gravity>
-    <scene>
-      <ambient>0.26 0.26 0.28 1</ambient>
-      <background>0.04 0.04 0.06 1</background>
-      <shadows>false</shadows>
-      <grid>false</grid>
-    </scene>
-    <light name="sun_main" type="directional">
-      <pose>0 0 22 0 0 0</pose>
-      <diffuse>0.36 0.36 0.38 1</diffuse>
-      <specular>0.08 0.08 0.08 1</specular>
-      <direction>-0.25 0.15 -1</direction>
-      <cast_shadows>false</cast_shadows>
-    </light>
+{scene_xml}
+{lights_xml}
     <include>
       <uri>model://rmuc2027_official</uri>
     </include>
 {chr(10).join(static_armors_xml)}
-    <include>
+{pedestal_block}    <include>
       <uri>model://radar_camera</uri>
       <pose>{cx:.4f} {cy:.4f} {cz:.4f} {cr:.4f} {cp:.4f} {cyaw:.9f}</pose>
     </include>
@@ -540,6 +588,8 @@ def main() -> None:
     ap.add_argument("--scene", default="legacy", choices=sorted(sim_scenes.BUILTIN_SCENES), help="Shared robot spawn/route scene")
     ap.add_argument("--scene-file", type=Path, default=None, help="Optional scene JSON overriding --scene")
     ap.add_argument("--output-dir", type=Path, default=None, help="Generate worlds & scene.json into isolated output dir without overwriting repo assets")
+    ap.add_argument("--camera-profile", default="legacy_4p3m", choices=scp.list_camera_profiles(), help="Shared radar camera & pedestal profile")
+    ap.add_argument("--lighting-profile", default="legacy", choices=("legacy", "realistic"), help="Gazebo arena lighting profile")
     ap.add_argument("--worlds-only", action="store_true", help="Skip regenerating textures, SDF models, and calibrations")
     ap.add_argument("--models-only", action="store_true", help="Regenerate robot SDF models only without rewriting worlds or calibrations")
     args = ap.parse_args()
@@ -548,14 +598,26 @@ def main() -> None:
         return
 
     if args.output_dir is not None or args.worlds_only:
-        out = write_worlds(output_dir=args.output_dir, scene_name=args.scene, scene_file=args.scene_file)
-        print(f"Generated scene={args.scene!r} worlds under {out}")
+        out = write_worlds(
+            output_dir=args.output_dir,
+            scene_name=args.scene,
+            scene_file=args.scene_file,
+            camera_profile=args.camera_profile,
+            lighting_profile=args.lighting_profile,
+        )
+        print(f"Generated scene={args.scene!r} camera={args.camera_profile!r} worlds under {out}")
         return
 
     generate_armor_textures_and_materials()
     write_radar_camera_model()
     write_robot_models()
-    write_worlds(output_dir=None, scene_name=args.scene, scene_file=args.scene_file)
+    write_worlds(
+        output_dir=None,
+        scene_name=args.scene,
+        scene_file=args.scene_file,
+        camera_profile=args.camera_profile,
+        lighting_profile=args.lighting_profile,
+    )
     write_sim_calibrations()
     print(f"Generated RM27 Gazebo simulation assets under {SIM_DIR}")
 
