@@ -20,6 +20,7 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import robot_profiles as rp  # noqa: E402
 import sim_eval  # noqa: E402
 import sim_scenes  # noqa: E402
 
@@ -556,13 +557,26 @@ def audit_pose_3d(
     *,
     tol_m: float = 0.005,
     prev_support_z: Optional[float] = None,
+    robot_geom: Optional[rp.RobotGeometrySpec] = None,
 ) -> Dict[str, Any]:
     """Audit full 3D robot pose (solid occupancy, exposed support, slope, headroom, bounds, unknown)."""
     rot = rpy_to_matrix(roll, pitch, yaw)
     origin = np.array([x, y, z], dtype=np.float64)
 
-    bottom_pts = _transform_points(rot, origin, WHEEL_CENTERS_LOCAL + WHEEL_EDGE_OFFSETS_LOCAL)
-    body_pts = _transform_points(rot, origin, BODY_ENVELOPE_LOCAL)
+    if robot_geom is not None:
+        wheel_contacts = list(robot_geom.wheel_contacts_local)
+        wheel_edges = list(robot_geom.wheel_edges_local)
+        body_local = list(robot_geom.body_envelope_local)
+        req_headroom = float(robot_geom.required_headroom_m)
+    else:
+        wheel_contacts = list(WHEEL_CENTERS_LOCAL)
+        wheel_edges = list(WHEEL_EDGE_OFFSETS_LOCAL)
+        body_local = list(BODY_ENVELOPE_LOCAL)
+        req_headroom = REQUIRED_HEADROOM_M
+    wheel_contact_labels = {c[0] for c in wheel_contacts}
+
+    bottom_pts = _transform_points(rot, origin, wheel_contacts + wheel_edges)
+    body_pts = _transform_points(rot, origin, body_local)
 
     max_pen_m = 0.0
     max_hover_m = 0.0
@@ -615,7 +629,7 @@ def audit_pose_3d(
         candidates = [
             iv
             for iv in sec["exposed_upward"]
-            if iv["z_top"] < wz + REQUIRED_HEADROOM_M
+            if iv["z_top"] < wz + req_headroom
         ]
         # Prefer drivable slopes (<= 30 deg), fall back to steepest available if none
         drivable = [iv for iv in candidates if iv["slope_deg"] <= 30.0]
@@ -624,7 +638,7 @@ def audit_pose_3d(
 
         if sup is None:
             no_support = True
-            if label in ("center", "wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"):
+            if label in wheel_contact_labels:
                 wheel_supports[label] = {"mesh": None, "link": None, "z_m": None, "slope_deg": None}
         else:
             sz = sup["z_top"]
@@ -635,7 +649,7 @@ def audit_pose_3d(
                 max_pen_m = max(max_pen_m, delta)
             elif -delta > tol_m:
                 max_hover_m = max(max_hover_m, -delta)
-            if label in ("center", "wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"):
+            if label in wheel_contact_labels:
                 wheel_supports[label] = {
                     "mesh": sup["mesh"],
                     "link": sup["link"],
@@ -674,7 +688,7 @@ def audit_pose_3d(
             occupied_entities.extend(f"{label}@wall:{w['entity']}" for w in walls)
 
     # Determine status & pass/fail strictly by risk category
-    headroom_fail = min_headroom_m is not None and min_headroom_m < REQUIRED_HEADROOM_M
+    headroom_fail = min_headroom_m is not None and min_headroom_m < req_headroom
     steep_fail = max_slope_deg > MAX_DRIVABLE_SLOPE_DEG
     pen_fail = max_pen_m > tol_m
     hover_fail = max_hover_m > tol_m
@@ -688,7 +702,7 @@ def audit_pose_3d(
     elif no_support:
         status, reason = "no_support", "missing upward drivable face"
     elif headroom_fail:
-        status, reason = "no_headroom", f"overhead_clearance={min_headroom_m:.3f}m < {REQUIRED_HEADROOM_M}m"
+        status, reason = "no_headroom", f"overhead_clearance={min_headroom_m:.3f}m < {req_headroom:.3f}m"
     elif steep_fail:
         status, reason = "steep_slope", f"slope={max_slope_deg:.2f}deg > {MAX_DRIVABLE_SLOPE_DEG}deg"
     elif pen_fail:
@@ -729,11 +743,19 @@ def _parse_world_spawns_6dof(world_path: Path) -> Dict[str, sim_scenes.Pose6D]:
     return out
 
 
-def compute_min_inter_robot_separation(specs: Dict[str, sim_scenes.RobotRouteSpec], dt: float = 0.05) -> Dict[str, Any]:
-    """Sample all 6 cars simultaneously over 60 s and record minimum XY & 3D center distance."""
+def compute_min_inter_robot_separation(
+    specs: Dict[str, sim_scenes.RobotRouteSpec],
+    dt: float = 0.05,
+    *,
+    robot_geoms: Optional[Dict[str, rp.RobotGeometrySpec]] = None,
+    min_clearance_m: float = 0.15,
+) -> Dict[str, Any]:
+    """Sample all robots simultaneously over 60 s and record minimum XY, 3D center distance, and swept clearance."""
     min_xy = float("inf")
     min_3d = float("inf")
+    min_clearance = float("inf")
     min_pair = ("", "", 0.0)
+    min_clr_pair = ("", "", 0.0)
     models = list(specs.keys())
     steps = int(round(60.0 / dt)) + 1
     for k in range(steps):
@@ -744,21 +766,37 @@ def compute_min_inter_robot_separation(specs: Dict[str, sim_scenes.RobotRouteSpe
         }
         for i in range(len(models)):
             for j in range(i + 1, len(models)):
-                a, b = poses[models[i]], poses[models[j]]
+                mi, mj = models[i], models[j]
+                a, b = poses[mi], poses[mj]
                 dxy = math.hypot(a[0] - b[0], a[1] - b[1])
                 d3d = math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
                 if dxy < min_xy:
                     min_xy = dxy
-                    min_pair = (specs[models[i]].target, specs[models[j]].target, round(t, 3))
+                    min_pair = (specs[mi].target, specs[mj].target, round(t, 3))
                 if d3d < min_3d:
                     min_3d = d3d
-    return {
+                if robot_geoms is not None:
+                    ri = robot_geoms[mi].swept_radius_m
+                    rj = robot_geoms[mj].swept_radius_m
+                    clr = dxy - (ri + rj)
+                    if clr < min_clearance:
+                        min_clearance = clr
+                        min_clr_pair = (specs[mi].target, specs[mj].target, round(t, 3))
+    passed = min_xy >= MIN_INTER_ROBOT_SEP_M
+    out: Dict[str, Any] = {
         "min_xy_m": round(min_xy, 4),
         "min_3d_m": round(min_3d, 4),
         "pair": [min_pair[0], min_pair[1]],
         "time_s": min_pair[2],
-        "passed": min_xy >= MIN_INTER_ROBOT_SEP_M,
+        "passed": passed,
     }
+    if robot_geoms is not None:
+        clr_ok = min_clearance >= min_clearance_m
+        out["min_swept_clearance_m"] = round(min_clearance, 4)
+        out["clearance_pair"] = [min_clr_pair[0], min_clr_pair[1]]
+        out["clearance_time_s"] = min_clr_pair[2]
+        out["passed"] = bool(passed and clr_ok)
+    return out
 
 
 def _interp_angle(a0: float, a1: float, t: float) -> float:
@@ -773,6 +811,8 @@ def audit_all(
     scene_file: Optional[Path | str] = None,
     world_path: Optional[Path] = None,
     tol_mm: float = 5.0,
+    robot_profile: str = "basic",
+    asset_cache_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     tol_m = tol_mm / 1000.0
     effective_world = Path(world_path) if world_path is not None else BLUE_WORLD_PATH
@@ -782,14 +822,23 @@ def audit_all(
     robot_sdf_geom = verify_robot_sdf_geometry(MODELS_DIR)
 
     specs = sim_scenes.get_scene(scene, scene_file)
+    role_geoms: Optional[Dict[str, rp.RobotGeometrySpec]] = (
+        {
+            m: rp.get_robot_geometry_spec(robot_profile, rspec.target, asset_cache_dir=asset_cache_dir)
+            for m, rspec in specs.items()
+        }
+        if robot_profile != "basic"
+        else None
+    )
     spawns_override = _parse_world_spawns_6dof(effective_world) if (world_path is not None or (scene == "legacy" and scene_file is None)) else {}
 
     point_rows: List[Dict[str, Any]] = []
     spawn_rows: List[Dict[str, Any]] = []
 
     for model_name, rspec in specs.items():
+        rgeom = role_geoms[model_name] if role_geoms is not None else None
         sx, sy, sz, sr, sp, syaw = spawns_override.get(model_name, rspec.spawn_pose)
-        r = audit_pose_3d(engine, sx, sy, sz, sr, sp, syaw, tol_m=tol_m)
+        r = audit_pose_3d(engine, sx, sy, sz, sr, sp, syaw, tol_m=tol_m, robot_geom=rgeom)
         hits_c = engine.vertical_hits(sx, sy)
         up_c = [h for h in hits_c if h["normal_z"] >= 0.5]
         hi_c = max(up_c, key=lambda h: h["z_m"]) if up_c else None
@@ -838,10 +887,14 @@ def audit_all(
             "time_s": 0.0,
             "x": round(sx, 5), "y": round(sy, 5), "z": round(sz, 5),
             "roll": round(sr, 5), "pitch": round(sp, 5), "yaw": round(syaw, 5),
-            "fl_mesh": ws.get("wheel_fl", {}).get("mesh"), "fl_z": ws.get("wheel_fl", {}).get("z_m"),
-            "fr_mesh": ws.get("wheel_fr", {}).get("mesh"), "fr_z": ws.get("wheel_fr", {}).get("z_m"),
-            "rl_mesh": ws.get("wheel_rl", {}).get("mesh"), "rl_z": ws.get("wheel_rl", {}).get("z_m"),
-            "rr_mesh": ws.get("wheel_rr", {}).get("mesh"), "rr_z": ws.get("wheel_rr", {}).get("z_m"),
+            "fl_mesh": (ws.get("wheel_fl") or ws.get("wheel_f") or {}).get("mesh"),
+            "fl_z": (ws.get("wheel_fl") or ws.get("wheel_f") or {}).get("z_m"),
+            "fr_mesh": (ws.get("wheel_fr") or ws.get("wheel_r") or {}).get("mesh"),
+            "fr_z": (ws.get("wheel_fr") or ws.get("wheel_r") or {}).get("z_m"),
+            "rl_mesh": (ws.get("wheel_rl") or ws.get("wheel_l") or {}).get("mesh"),
+            "rl_z": (ws.get("wheel_rl") or ws.get("wheel_l") or {}).get("z_m"),
+            "rr_mesh": (ws.get("wheel_rr") or ws.get("wheel_r2") or {}).get("mesh"),
+            "rr_z": (ws.get("wheel_rr") or ws.get("wheel_r2") or {}).get("z_m"),
             "pen_mm": r["max_penetration_mm"],
             "hover_mm": r["max_hover_mm"],
             "solid_occupied": r["solid_occupied"],
@@ -860,6 +913,7 @@ def audit_all(
 
     route_summaries: List[Dict[str, Any]] = []
     for model_name, rspec in specs.items():
+        rgeom = role_geoms[model_name] if role_geoms is not None else None
         wps = rspec.waypoints
         n_wp = len(wps)
         speed = rspec.speed_mps
@@ -905,7 +959,7 @@ def audit_all(
                 else:
                     m_a = sim_scenes.rpy_to_matrix(a[3], a[4], a[5])
                     rc, pc, yc = sim_scenes.surface_aligned_rpy(yaw_sweep, (m_a[0][2], m_a[1][2], m_a[2][2]))
-                res_c = audit_pose_3d(engine, a[0], a[1], a[2], rc, pc, yc, tol_m=tol_m, prev_support_z=prev_sup_z)
+                res_c = audit_pose_3d(engine, a[0], a[1], a[2], rc, pc, yc, tol_m=tol_m, prev_support_z=prev_sup_z, robot_geom=rgeom)
                 status_counter[res_c["status"]] += 1
                 total_samples += 1
                 if res_c["solid_occupied"]:
@@ -943,7 +997,7 @@ def audit_all(
                     nz = (1.0 - t) * m0[2][2] + t * m1[2][2]
                     pr, pp, pyaw = sim_scenes.surface_aligned_rpy(heading_seg, (nx, ny, nz))
 
-                res = audit_pose_3d(engine, px, py, pz, pr, pp, pyaw, tol_m=tol_m, prev_support_z=prev_sup_z)
+                res = audit_pose_3d(engine, px, py, pz, pr, pp, pyaw, tol_m=tol_m, prev_support_z=prev_sup_z, robot_geom=rgeom)
                 if res["support_z_m"] is not None:
                     prev_sup_z = res["support_z_m"]
                 total_samples += 1
@@ -1005,10 +1059,14 @@ def audit_all(
                     "time_s": round(t_sec, 3),
                     "x": round(px, 5), "y": round(py, 5), "z": round(pz, 5),
                     "roll": round(pr, 5), "pitch": round(pp, 5), "yaw": round(pyaw, 5),
-                    "fl_mesh": ws.get("wheel_fl", {}).get("mesh"), "fl_z": ws.get("wheel_fl", {}).get("z_m"),
-                    "fr_mesh": ws.get("wheel_fr", {}).get("mesh"), "fr_z": ws.get("wheel_fr", {}).get("z_m"),
-                    "rl_mesh": ws.get("wheel_rl", {}).get("mesh"), "rl_z": ws.get("wheel_rl", {}).get("z_m"),
-                    "rr_mesh": ws.get("wheel_rr", {}).get("mesh"), "rr_z": ws.get("wheel_rr", {}).get("z_m"),
+                    "fl_mesh": (ws.get("wheel_fl") or ws.get("wheel_f") or {}).get("mesh"),
+                    "fl_z": (ws.get("wheel_fl") or ws.get("wheel_f") or {}).get("z_m"),
+                    "fr_mesh": (ws.get("wheel_fr") or ws.get("wheel_r") or {}).get("mesh"),
+                    "fr_z": (ws.get("wheel_fr") or ws.get("wheel_r") or {}).get("z_m"),
+                    "rl_mesh": (ws.get("wheel_rl") or ws.get("wheel_l") or {}).get("mesh"),
+                    "rl_z": (ws.get("wheel_rl") or ws.get("wheel_l") or {}).get("z_m"),
+                    "rr_mesh": (ws.get("wheel_rr") or ws.get("wheel_r2") or {}).get("mesh"),
+                    "rr_z": (ws.get("wheel_rr") or ws.get("wheel_r2") or {}).get("z_m"),
                     "pen_mm": res["max_penetration_mm"],
                     "hover_mm": res["max_hover_mm"],
                     "solid_occupied": res["solid_occupied"],
@@ -1060,7 +1118,7 @@ def audit_all(
             }
         )
 
-    separation = compute_min_inter_robot_separation(specs)
+    separation = compute_min_inter_robot_separation(specs, robot_geoms=role_geoms)
     all_passed = (
         all(row["passed"] for row in spawn_rows)
         and all(r["passed"] for r in route_summaries)
@@ -1071,6 +1129,7 @@ def audit_all(
         "scene": scene,
         "scene_file": str(scene_file) if scene_file else None,
         "world_path": str(effective_world),
+        "robot_profile": robot_profile,
         "sample_step_m": step_m,
         "grounding_tol_mm": tol_mm,
         "mesh_count": len(engine.meshes),
@@ -1112,7 +1171,9 @@ def format_markdown(report: Dict[str, Any]) -> str:
     lines.append("| --- | --- | --- | ---: | ---: | ---: | --- | --- | --- |")
     for row in report["spawns"]:
         ws = row["wheel_supports"]
-        wtxt = f"{ws.get('wheel_fl', {}).get('mesh')}({ws.get('wheel_fl', {}).get('z_m')}) / {ws.get('wheel_rl', {}).get('mesh')}({ws.get('wheel_rl', {}).get('z_m')})"
+        w1 = ws.get("wheel_fl") or ws.get("wheel_f") or {}
+        w2 = ws.get("wheel_rl") or ws.get("wheel_l") or {}
+        wtxt = f"{w1.get('mesh')}({w1.get('z_m')}) / {w2.get('mesh')}({w2.get('z_m')})"
         lines.append(
             f"| {row['target']} | {row['spawn_pose']} | {row['status']} | {row['max_penetration_mm']:.2f} | {row['max_hover_mm']:.2f} | {row['max_slope_deg']:.2f}° | {wtxt} | {row['mask_blue_layer']} / {row['mask_proj_blue']} | {row['reason']} |"
         )
@@ -1135,6 +1196,8 @@ def main() -> None:
     p.add_argument("--world", type=Path, default=None, help="Optional Gazebo .world path")
     p.add_argument("--step", type=float, default=0.10, help="Path sampling step in meters (default 0.10)")
     p.add_argument("--tol-mm", type=float, default=5.0, help="Grounding/solid tolerance in mm (default 5.0)")
+    p.add_argument("--robot-profile", default="basic", choices=rp.list_robot_profiles(), help="Robot geometry profile")
+    p.add_argument("--asset-cache-dir", type=Path, default=None, help="External CAD cache dir")
     p.add_argument("--json-out", type=Path, default=None, help="Optional JSON output path")
     p.add_argument("--md-out", type=Path, default=None, help="Optional Markdown table output path")
     p.add_argument("--csv-out", type=Path, default=None, help="Optional detailed per-point CSV path")
@@ -1146,6 +1209,8 @@ def main() -> None:
         scene_file=args.scene_file,
         world_path=args.world,
         tol_mm=args.tol_mm,
+        robot_profile=args.robot_profile,
+        asset_cache_dir=args.asset_cache_dir,
     )
     md = format_markdown(report)
     if args.csv_out:

@@ -79,6 +79,27 @@ def pose_rpy_to_quat(roll: float, pitch: float, yaw: float) -> Quaternion:
     return q
 
 
+def _quat_to_rpy(ori: Any) -> Optional[tuple[float, float, float]]:
+    if ori is None:
+        return None
+    qx = getattr(ori, "x", None)
+    qy = getattr(ori, "y", None)
+    qz = getattr(ori, "z", None)
+    qw = getattr(ori, "w", None)
+    if not all(is_finite_number(v) for v in (qx, qy, qz, qw)):
+        return None
+    fx, fy, fz, fw = float(qx), float(qy), float(qz), float(qw)
+    norm = math.sqrt(fx * fx + fy * fy + fz * fz + fw * fw)
+    if norm <= 1e-12:
+        return None
+    fx, fy, fz, fw = fx / norm, fy / norm, fz / norm, fw / norm
+    roll = math.atan2(2.0 * (fw * fx + fy * fz), 1.0 - 2.0 * (fx * fx + fy * fy))
+    sinp = 2.0 * (fw * fy - fz * fx)
+    pitch = math.copysign(math.pi / 2.0, sinp) if abs(sinp) >= 1.0 else math.asin(sinp)
+    yaw = math.atan2(2.0 * (fw * fz + fx * fy), 1.0 - 2.0 * (fy * fy + fz * fz))
+    return roll, pitch, yaw
+
+
 class SimPatrolAndEvalNode(Node):
     def __init__(self, args: argparse.Namespace) -> None:
         super().__init__("rm27_sim_patrol_eval")
@@ -444,6 +465,7 @@ class SimPatrolAndEvalNode(Node):
         err_reason = None
         x_m = y_m = z_m = stamp_sec = 0.0
         stamp_ns = 0
+        rpy_val: Optional[tuple[float, float, float]] = None
         frame_id = "world"
         if not bool(getattr(resp, "success", False)):
             err_reason = f"get_failed:{model_name}"
@@ -481,6 +503,7 @@ class SimPatrolAndEvalNode(Node):
                     z_m = float(raw_z)
                     stamp_ns = int(raw_sec) * 1_000_000_000 + int(raw_nsec)
                     stamp_sec = float(raw_sec) + float(raw_nsec) * 1e-9
+                    rpy_val = _quat_to_rpy(getattr(pose, "orientation", None))
                     valid_resp = True
                 else:
                     err_reason = f"non_finite:{model_name}"
@@ -514,6 +537,9 @@ class SimPatrolAndEvalNode(Node):
                 rtt_s=rtt_s,
             )
             if self.stage_b is not None:
+                gt_rpy_kw: Dict[str, Any] = {}
+                if rpy_val is not None:
+                    gt_rpy_kw = {"roll_rad": rpy_val[0], "pitch_rad": rpy_val[1], "yaw_rad": rpy_val[2]}
                 self.stage_b.record_gt_readback(
                     model_name,
                     success=True,
@@ -525,6 +551,7 @@ class SimPatrolAndEvalNode(Node):
                     reference_frame=frame_id,
                     stamp_ns=stamp_ns,
                     rtt_s=rtt_s,
+                    **gt_rpy_kw,
                 )
 
     # ---- 遥测结算（每条合格消息仅一次） ----

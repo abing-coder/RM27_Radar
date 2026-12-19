@@ -16,18 +16,53 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+import numpy as np
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from eval_e2_projection import PinholeCameraModel, referee_cm_to_world_xy
-import sim_eval
+from eval_e2_projection import PinholeCameraModel, referee_cm_to_world_xy  # noqa: E402
+import robot_profiles as rp  # noqa: E402
+import sim_armor_module as sam  # noqa: E402
+import sim_camera_profiles as scp  # noqa: E402
+import sim_eval  # noqa: E402
 
 # Standard RM ground robot bounding envelope around Gazebo model origin (meters)
 ROBOT_HALF_XY_M = 0.28
 ROBOT_MIN_Z_OFF_M = 0.0
 ROBOT_MAX_Z_OFF_M = 0.50
 ROBOT_CENTER_Z_OFF_M = 0.25
+
+
+def _rpy_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:
+    cr, sr = math.cos(roll), math.sin(roll)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    rx = np.array([[1.0, 0.0, 0.0], [0.0, cr, -sr], [0.0, sr, cr]], dtype=np.float64)
+    ry = np.array([[cp, 0.0, sp], [0.0, 1.0, 0.0], [-sp, 0.0, cp]], dtype=np.float64)
+    rz = np.array([[cy, -sy, 0.0], [sy, cy, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    return rz @ ry @ rx
+
+
+def _ray_hits_box(origin: np.ndarray, target: np.ndarray, box_min: Sequence[float], box_max: Sequence[float]) -> bool:
+    d = target - origin
+    tmin, tmax = 0.0, 1.0
+    for ax in range(3):
+        if abs(float(d[ax])) < 1e-9:
+            if float(origin[ax]) < float(box_min[ax]) or float(origin[ax]) > float(box_max[ax]):
+                return False
+        else:
+            inv = 1.0 / float(d[ax])
+            t1 = (float(box_min[ax]) - float(origin[ax])) * inv
+            t2 = (float(box_max[ax]) - float(origin[ax])) * inv
+            if t1 > t2:
+                t1, t2 = t2, t1
+            tmin = max(tmin, t1)
+            tmax = min(tmax, t2)
+            if tmax < tmin:
+                return False
+    return 0.01 < tmin < 0.99
 
 
 def _bbox_iou(a: Tuple[float, float, float, float], b: Tuple[float, float, float, float]) -> float:
@@ -67,11 +102,30 @@ def project_gt_robot_bbox(
     z_cm: float,
     *,
     half_xy_m: float = ROBOT_HALF_XY_M,
+    roll: float = 0.0,
+    pitch: float = 0.0,
+    yaw: float = 0.0,
+    robot_geom: Optional[rp.RobotGeometrySpec] = None,
+    pedestal_boxes: Optional[Sequence[Dict[str, Any]]] = None,
+    armor_width_m: float = sam.ArmorModuleConfig.plate_w,
 ) -> Optional[Dict[str, Any]]:
-    """Project a 3D robot bounding box into camera pixel coordinates."""
+    """Project a 3D robot 6-DOF bounding box & visible armor widths into camera pixel coordinates."""
     wx, wy = referee_cm_to_world_xy(x_cm, y_cm)
     wz_base = float(z_cm) / 100.0
-    center_uv = cam.project_world(wx, wy, wz_base + ROBOT_CENTER_Z_OFF_M)
+    rot_robot = _rpy_matrix(float(roll), float(pitch), float(yaw))
+    origin = np.array([wx, wy, wz_base], dtype=np.float64)
+
+    if robot_geom is not None:
+        bx0, by0, bz0 = robot_geom.bbox_min_xyz
+        bx1, by1, bz1 = robot_geom.bbox_max_xyz
+        center_z_off = 0.5 * (bz0 + bz1)
+    else:
+        bx0, by0, bz0 = -half_xy_m, -half_xy_m, ROBOT_MIN_Z_OFF_M
+        bx1, by1, bz1 = half_xy_m, half_xy_m, ROBOT_MAX_Z_OFF_M
+        center_z_off = ROBOT_CENTER_Z_OFF_M
+
+    c_w = origin + rot_robot @ np.array([0.0, 0.0, center_z_off], dtype=np.float64)
+    center_uv = cam.project_world(float(c_w[0]), float(c_w[1]), float(c_w[2]))
     if center_uv is None:
         return None
     cu, cv = center_uv
@@ -80,10 +134,11 @@ def project_gt_robot_bbox(
 
     us: List[float] = []
     vs: List[float] = []
-    for dx in (-half_xy_m, half_xy_m):
-        for dy in (-half_xy_m, half_xy_m):
-            for dz in (ROBOT_MIN_Z_OFF_M, ROBOT_MAX_Z_OFF_M):
-                uv = cam.project_world(wx + dx, wy + dy, wz_base + dz)
+    for lx in (bx0, bx1):
+        for ly in (by0, by1):
+            for lz in (bz0, bz1):
+                pw = origin + rot_robot @ np.array([lx, ly, lz], dtype=np.float64)
+                uv = cam.project_world(float(pw[0]), float(pw[1]), float(pw[2]))
                 if uv is not None:
                     us.append(uv[0])
                     vs.append(uv[1])
@@ -97,14 +152,52 @@ def project_gt_robot_bbox(
     if u2 <= u1 + 1.0 or v2 <= v1 + 1.0:
         return None
 
-    # Approximate camera-to-robot depth in world coordinates (meters)
-    cam_pos = -cam.R_ow.T @ cam.t_ow
-    dist_m = math.sqrt((wx - float(cam_pos[0])) ** 2 + (wy - float(cam_pos[1])) ** 2 + (wz_base + ROBOT_CENTER_Z_OFF_M - float(cam_pos[2])) ** 2)
+    cam_pos = (-cam.R_ow.T @ cam.t_ow).astype(np.float64).reshape(3)
+    dist_m = float(np.linalg.norm(c_w - cam_pos))
+
+    ped_blocked = False
+    if pedestal_boxes:
+        for pb in pedestal_boxes:
+            if "bounds" in pb:
+                x0_b, x1_b, y0_b, y1_b, z0_b, z1_b = pb["bounds"]
+                bmin = (float(x0_b), float(y0_b), float(z0_b))
+                bmax = (float(x1_b), float(y1_b), float(z1_b))
+            else:
+                cx_b, cy_b, cz_b = pb["center"]
+                sx_b, sy_b, sz_b = pb["size"]
+                bmin = (cx_b - 0.5 * sx_b, cy_b - 0.5 * sy_b, cz_b - 0.5 * sz_b)
+                bmax = (cx_b + 0.5 * sx_b, cy_b + 0.5 * sy_b, cz_b + 0.5 * sz_b)
+            if _ray_hits_box(cam_pos, c_w, bmin, bmax):
+                ped_blocked = True
+                break
+
+    vis_armor_widths: Dict[str, float] = {}
+    if robot_geom is not None:
+        for m in robot_geom.armor_mounts_local:
+            r_mount = _rpy_matrix(float(m.roll), float(m.pitch), float(m.yaw))
+            a_w = origin + rot_robot @ np.array([m.cx, m.cy, m.cz], dtype=np.float64)
+            n_w = rot_robot @ r_mount[:, 0]
+            to_cam = cam_pos - a_w
+            if float(np.dot(n_w, to_cam)) <= 0.0:
+                continue
+            y_w = rot_robot @ r_mount[:, 1]
+            p_l = a_w - 0.5 * armor_width_m * y_w
+            p_r = a_w + 0.5 * armor_width_m * y_w
+            uv_l = cam.project_world(float(p_l[0]), float(p_l[1]), float(p_l[2]))
+            uv_r = cam.project_world(float(p_r[0]), float(p_r[1]), float(p_r[2]))
+            if uv_l is not None and uv_r is not None:
+                w_px = math.hypot(uv_r[0] - uv_l[0], uv_r[1] - uv_l[1])
+                vis_armor_widths[m.name] = round(float(w_px), 3)
+
+    max_armor_px = round(max(vis_armor_widths.values()), 3) if vis_armor_widths else 0.0
     return {
         "bbox": (u1, v1, u2, v2),
         "center_uv": (cu, cv),
         "depth_m": dist_m,
         "gt_xy": (float(x_cm), float(y_cm), float(z_cm)),
+        "visible_armor_widths_px": vis_armor_widths,
+        "max_armor_width_px": max_armor_px,
+        "pedestal_occluded": ped_blocked,
     }
 
 
@@ -161,11 +254,30 @@ def label_frame_tracks_independent(
     min_iou: float = 0.12,
     ambig_iou_ratio: float = 0.45,
     ambig_center_dist_px: float = 24.0,
+    robot_profile: str = "basic",
+    asset_cache_dir: Optional[Path] = None,
+    pedestal_boxes: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, int]]:
     """Label each observed track in one frame strictly from geometry + GT poses."""
+    geom_cache: Dict[str, rp.RobotGeometrySpec] = {}
     projected: Dict[str, Dict[str, Any]] = {}
     for tgt, gt_row in frame_gt.items():
-        proj = project_gt_robot_bbox(cam, float(gt_row["x_cm"]), float(gt_row["y_cm"]), float(gt_row.get("z_cm", 0.0)))
+        role = rp.role_from_target_or_model(tgt)
+        if role not in geom_cache:
+            geom_cache[role] = rp.get_robot_geometry_spec(
+                robot_profile, role, asset_cache_dir=asset_cache_dir
+            )
+        proj = project_gt_robot_bbox(
+            cam,
+            float(gt_row["x_cm"]),
+            float(gt_row["y_cm"]),
+            float(gt_row.get("z_cm", 0.0)),
+            roll=float(gt_row.get("roll", 0.0) or 0.0),
+            pitch=float(gt_row.get("pitch", 0.0) or 0.0),
+            yaw=float(gt_row.get("yaw", 0.0) or 0.0),
+            robot_geom=geom_cache[role],
+            pedestal_boxes=pedestal_boxes,
+        )
         if proj is not None:
             projected[tgt] = proj
 
@@ -297,12 +409,15 @@ def label_frame_tracks_independent(
             }
         else:
             stats["judgeable_roster"] += 1
+            best_proj = projected[best_tgt]
             labels_out[tid] = {
                 "true_label": best_tgt,
-                "occluded": bool(gt_overlap_pairs.get(best_tgt)),
+                "occluded": bool(gt_overlap_pairs.get(best_tgt) or best_proj.get("pedestal_occluded")),
                 "unjudgeable": bool(gt_overlap_pairs.get(best_tgt)),
                 "reason": "gt_overlap_margin" if gt_overlap_pairs.get(best_tgt) else "unique_gt_match",
                 "iou": round(best_iou, 4),
+                "expected_armor_width_px": best_proj.get("max_armor_width_px", 0.0),
+                "depth_m": round(float(best_proj.get("depth_m", 0.0)), 3),
             }
             if gt_overlap_pairs.get(best_tgt):
                 stats["judgeable_roster"] -= 1
@@ -329,6 +444,9 @@ def label_patrol_sequence(
     side: Optional[str] = None,
     summary_json: Optional[Path] = None,
     max_dt_ms: float = 120.0,
+    robot_profile: str = "basic",
+    camera_profile: str = "legacy_4p3m",
+    asset_cache_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Generate independent per-frame track labels JSONL for a patrol sequence."""
     if not diag_jsonl.is_file():
@@ -340,12 +458,20 @@ def label_patrol_sequence(
     max_dt_ns = int(round(max_dt_ms * 1_000_000.0))
 
     inferred_side = _to_cam_side(side)
-    cam: Optional[PinholeCameraModel] = PinholeCameraModel.from_gazebo_side(inferred_side) if inferred_side else None
+    cam_prof = scp.get_camera_profile(camera_profile)
+    cam: Optional[PinholeCameraModel] = PinholeCameraModel.from_profile(camera_profile, inferred_side) if inferred_side else None
+    ped_boxes = (
+        scp.pedestal_occlusion_boxes("blue" if inferred_side == "B" else "red", cam_prof)
+        if inferred_side and cam_prof.has_pedestal
+        else None
+    )
 
     out_jsonl.parent.mkdir(parents=True, exist_ok=True)
     agg = {
         "frames": 0,
         "side": sim_eval.normalize_side(inferred_side or "") if inferred_side else "",
+        "robot_profile": robot_profile,
+        "camera_profile": camera_profile,
         "total_tracks": 0,
         "observed_tracks": 0,
         "unobserved_lost_tracks": 0,
@@ -366,7 +492,13 @@ def label_patrol_sequence(
                 row_side = _to_cam_side(str(j.get("side") or ""))
                 if not row_side:
                     raise ValueError(f"Unable to determine camera side in {diag_jsonl}; pass --side B|R")
-                cam = PinholeCameraModel.from_gazebo_side(row_side)
+                inferred_side = row_side
+                cam = PinholeCameraModel.from_profile(camera_profile, row_side)
+                ped_boxes = (
+                    scp.pedestal_occlusion_boxes("blue" if row_side == "B" else "red", cam_prof)
+                    if cam_prof.has_pedestal
+                    else None
+                )
                 agg["side"] = sim_eval.normalize_side(row_side)
 
             pseq = int(j.get("proc_seq", agg["frames"] + 1))
@@ -383,7 +515,14 @@ def label_patrol_sequence(
                 if tr.get("track_id") is not None
             ]
             frame_gt = lookup_frame_gt(gt_series, stamp_ns, max_dt_ns=max_dt_ns)
-            frame_labels, fstats = label_frame_tracks_independent(cam, sanitized_tracks, frame_gt)
+            frame_labels, fstats = label_frame_tracks_independent(
+                cam,
+                sanitized_tracks,
+                frame_gt,
+                robot_profile=robot_profile,
+                asset_cache_dir=asset_cache_dir,
+                pedestal_boxes=ped_boxes,
+            )
 
             agg["frames"] += 1
             for k in (
@@ -417,6 +556,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--side", default=None, help="Camera side B or R (auto-inferred from diag if omitted)")
     parser.add_argument("--summary-json", type=Path, default=None)
     parser.add_argument("--max-dt-ms", type=float, default=120.0)
+    parser.add_argument("--robot-profile", default="basic", choices=rp.list_robot_profiles())
+    parser.add_argument("--camera-profile", default="legacy_4p3m", choices=scp.list_camera_profiles())
+    parser.add_argument("--asset-cache-dir", type=Path, default=None)
     args = parser.parse_args(argv)
 
     summary = label_patrol_sequence(
@@ -426,6 +568,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         side=args.side,
         summary_json=args.summary_json,
         max_dt_ms=args.max_dt_ms,
+        robot_profile=args.robot_profile,
+        camera_profile=args.camera_profile,
+        asset_cache_dir=args.asset_cache_dir,
     )
     print(json.dumps(summary, ensure_ascii=False))
     return 0

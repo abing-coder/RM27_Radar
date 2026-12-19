@@ -19,8 +19,10 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import robot_profiles as rp  # noqa: E402
 import sim_armor_module as sam  # noqa: E402
 import sim_camera_profiles as scp  # noqa: E402
+import sim_realism_materials as srm  # noqa: E402
 import sim_scenes  # noqa: E402
 
 
@@ -345,11 +347,94 @@ ALL_ROBOT_MODEL_SPECS = [
 ]
 
 
+def build_cad_robot_sdf(
+    model_name: str,
+    team: str,
+    number: str,
+    *,
+    robot_profile: str = "cad_mat",
+    spec: rp.RobotGeometrySpec,
+    meshes_info: dict[str, dict],
+    armor_config: sam.ArmorModuleConfig | None = None,
+) -> str:
+    """Build kinematic Gazebo robot SDF backed by converted CAD/URDF meshes + S120-S130 dot-matrix armor."""
+    cfg = armor_config or sam.ArmorModuleConfig()
+    armor_xml = sam.build_armor_assembly_xml(
+        spec.armor_mounts_local,
+        team,
+        number,
+        mode="dotmatrix",
+        config=cfg,
+    )
+    hx, hy = spec.bumper_half_xy
+    bz_max = max(0.35, float(spec.bbox_max_xyz[2]))
+    turret_h = max(0.14, bz_max - 0.27)
+    turret_z = 0.27 + 0.5 * turret_h
+
+    coll_parts = [
+        f"""      <collision name="chassis_collision">
+        <pose>0 0 0.1600 0 0 0</pose>
+        <geometry><box><size>{hx * 2.0:.4f} {hy * 2.0:.4f} 0.2200</size></box></geometry>
+      </collision>""",
+        f"""      <collision name="turret_collision">
+        <pose>0 0 {turret_z:.4f} 0 0 0</pose>
+        <geometry><box><size>{hx * 0.95:.4f} {hy * 0.95:.4f} {turret_h:.4f}</size></box></geometry>
+      </collision>""",
+    ]
+    for lbl, wx, wy, _ in spec.wheel_contacts_local:
+        if lbl == "center":
+            continue
+        coll_parts.append(
+            f"""      <collision name="{lbl}_collision">
+        <pose>{wx:.4f} {wy:.4f} 0.0600 1.5707963 0 0</pose>
+        <geometry><cylinder><radius>0.0600</radius><length>0.0450</length></cylinder></geometry>
+      </collision>"""
+        )
+    coll_xml = "\n".join(coll_parts)
+
+    vis_parts = []
+    for bname, minfo in sorted(meshes_info.items()):
+        stl_uri = Path(minfo["lod0_stl"]).resolve().as_uri()
+        mat_name = srm.resolve_bucket_material(robot_profile, bname, team)
+        vis_parts.append(
+            f"""      <visual name="cad_{bname}">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry><mesh><uri>{stl_uri}</uri><scale>1 1 1</scale></mesh></geometry>
+        <material><script><uri>model://rm27_realism_materials/materials/scripts</uri><name>{mat_name}</name></script></material>
+      </visual>"""
+        )
+    vis_xml = "\n".join(vis_parts)
+
+    inertia_xx = round(max(0.25, spec.mass_kg * (hy ** 2 + 0.08) / 3.0), 4)
+    inertia_yy = round(max(0.25, spec.mass_kg * (hx ** 2 + 0.08) / 3.0), 4)
+    inertia_zz = round(max(0.35, spec.mass_kg * (hx ** 2 + hy ** 2) / 3.0), 4)
+
+    return f"""<?xml version="1.0"?>
+<sdf version="1.6">
+  <model name="{model_name}">
+    <static>false</static>
+    <link name="base_link">
+      <kinematic>true</kinematic>
+      <gravity>false</gravity>
+      <inertial>
+        <mass>{spec.mass_kg:.2f}</mass>
+        <inertia><ixx>{inertia_xx}</ixx><iyy>{inertia_yy}</iyy><izz>{inertia_zz}</izz></inertia>
+      </inertial>
+{coll_xml}
+{vis_xml}
+{armor_xml}
+    </link>
+  </model>
+</sdf>
+"""
+
+
 def write_robot_models(
     *,
     models_out_dir: Path | None = None,
     robot_profile: str = "basic",
     armor_emissive: float | None = None,
+    asset_cache_dir: Path | None = None,
 ) -> Path:
     if robot_profile != "basic" and models_out_dir is None:
         raise ValueError(
@@ -361,8 +446,12 @@ def write_robot_models(
     armor_cfg = sam.ArmorModuleConfig(
         emissive_scale=(float(armor_emissive) if armor_emissive is not None else sam.ArmorModuleConfig.emissive_scale)
     )
-    if robot_profile == "dotmatrix":
+    man = None
+    if robot_profile in ("dotmatrix", "cad", "cad_mat"):
         sam.write_gazebo_armor_asset_model(target_models_dir, config=armor_cfg)
+    if robot_profile in ("cad", "cad_mat"):
+        man = rp.require_converted_manifest(asset_cache_dir)
+        srm.write_gazebo_realism_material_model(target_models_dir)
 
     for code, team, number in ALL_ROBOT_MODEL_SPECS:
         model_name = f"rm_robot_{code}"
@@ -379,16 +468,32 @@ def write_robot_models(
 """,
             encoding="utf-8",
         )
-        (robot_dir / "model.sdf").write_text(
-            build_robot_model_sdf(
+        if robot_profile in ("cad", "cad_mat"):
+            assert man is not None
+            spec = rp.get_robot_geometry_spec(
+                robot_profile,
+                number,
+                asset_cache_dir=asset_cache_dir,
+                manifest=man,
+            )
+            sdf_text = build_cad_robot_sdf(
+                model_name,
+                team,
+                number,
+                robot_profile=robot_profile,
+                spec=spec,
+                meshes_info=man["roles"][number]["meshes"],
+                armor_config=armor_cfg,
+            )
+        else:
+            sdf_text = build_robot_model_sdf(
                 model_name,
                 team,
                 number,
                 robot_profile=robot_profile,
                 armor_config=armor_cfg,
-            ),
-            encoding="utf-8",
-        )
+            )
+        (robot_dir / "model.sdf").write_text(sdf_text, encoding="utf-8")
     return target_models_dir
 
 
@@ -465,6 +570,7 @@ def write_worlds(
             models_out_dir=eff_models_dir,
             robot_profile=robot_profile,
             armor_emissive=armor_emissive,
+            asset_cache_dir=asset_cache_dir,
         )
 
     target_worlds_dir = Path(output_dir) if output_dir is not None else WORLDS_DIR
@@ -650,7 +756,7 @@ def main() -> None:
     ap.add_argument("--output-dir", type=Path, default=None, help="Generate worlds & scene.json into isolated output dir without overwriting repo assets")
     ap.add_argument("--camera-profile", default="legacy_4p3m", choices=scp.list_camera_profiles(), help="Shared radar camera & pedestal profile")
     ap.add_argument("--lighting-profile", default="legacy", choices=("legacy", "realistic"), help="Gazebo arena lighting profile")
-    ap.add_argument("--robot-profile", default="basic", choices=("basic", "angle15", "dotmatrix"), help="Robot geometry/armor profile")
+    ap.add_argument("--robot-profile", default="basic", choices=rp.list_robot_profiles(), help="Robot geometry/armor profile")
     ap.add_argument("--models-out-dir", type=Path, default=None, help="Isolated output directory for non-basic robot models")
     ap.add_argument("--asset-cache-dir", type=Path, default=None, help="External CAD cache dir")
     ap.add_argument("--armor-emissive", type=float, default=None, help="Optional dot-matrix emissive scale")
@@ -662,6 +768,7 @@ def main() -> None:
             models_out_dir=args.models_out_dir,
             robot_profile=args.robot_profile,
             armor_emissive=args.armor_emissive,
+            asset_cache_dir=args.asset_cache_dir,
         )
         return
 

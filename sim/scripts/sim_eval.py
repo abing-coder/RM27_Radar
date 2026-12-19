@@ -355,6 +355,9 @@ class GtPoseSample:
     z_cm: float
     received_at: float
     stable_count: int = 1
+    roll: Optional[float] = None
+    pitch: Optional[float] = None
+    yaw: Optional[float] = None
 
 
 @dataclass
@@ -439,6 +442,9 @@ class GroundTruthTracker:
         reference_frame: str = "world",
         stamp_ns: Optional[int] = None,
         rtt_s: Optional[float] = None,
+        roll_rad: Optional[float] = None,
+        pitch_rad: Optional[float] = None,
+        yaw_rad: Optional[float] = None,
     ) -> bool:
         target = self.expected_models.get(model_name)
         if target is None:
@@ -485,7 +491,19 @@ class GroundTruthTracker:
         )
         hist = self._history.setdefault(target, deque(maxlen=self.history_maxlen))
         stamps = self._history_stamps.setdefault(target, deque(maxlen=self.history_maxlen))
-        hist.append(GtPoseSample(stamp_ns_val, x_cm, y_cm, z_cm, float(received_at), stable))
+        hist.append(
+            GtPoseSample(
+                stamp_ns_val,
+                x_cm,
+                y_cm,
+                z_cm,
+                float(received_at),
+                stable,
+                float(roll_rad) if is_finite_number(roll_rad) else None,
+                float(pitch_rad) if is_finite_number(pitch_rad) else None,
+                float(yaw_rad) if is_finite_number(yaw_rad) else None,
+            )
+        )
         stamps.append(stamp_ns_val)
 
         if target in self._last_received_at:
@@ -1704,6 +1722,10 @@ class StageBEvaluator:
                     "z_cm": round(sample.z_cm, 4),
                     "received_mono_s": round(sample.received_at, 6),
                 }
+                if sample.roll is not None and sample.pitch is not None and sample.yaw is not None:
+                    rec["roll"] = round(sample.roll, 6)
+                    rec["pitch"] = round(sample.pitch, 6)
+                    rec["yaw"] = round(sample.yaw, 6)
                 self._gt_jsonl_file.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 self._gt_jsonl_file.flush()
         now = float(kwargs.get("received_at", 0.0))
