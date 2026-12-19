@@ -21,9 +21,17 @@ sim/
 │       ├── rmuc2027_radar_blue.world
 │       └── rmuc2027_radar_red.world
 ├── scripts/
-│   ├── generate_sim_assets.py    # 一键生成机器人模型、数字贴图、World 与解析标定矩阵（支持 --scene legacy/candidate_c2）
-│   ├── sim_scenes.py             # 共享 6-DOF 仿真场景定义（legacy 默认基线 + candidate_c2 三维地形验证场景）
-│   ├── audit_field_terrain.py    # 81 块官方 CAD 碰撞网格三维审计（实体水密区间、四轮支承、边角扫掠与六车间距）
+│   ├── generate_sim_assets.py    # 一键生成机器人模型、数字贴图、World 与解析标定矩阵（支持 --scene/--robot-profile/--camera-profile/--lighting-profile）
+│   ├── sim_scenes.py             # 共享 6-DOF 仿真场景定义（rules_2027_8car 默认、candidate_c2、legacy 历史回归）
+│   ├── sim_camera_profiles.py    # 雷达相机与基座护栏配置（legacy_4p3m / rm27_s98）及隔离标定写入
+│   ├── sim_armor_module.py       # RMUC 2027 S120-S130 15° 小装甲点阵模块（sim_approx_dotmatrix_v1，is_official_glyph=False）
+│   ├── robot_profiles.py         # 分车型 6-DOF 包络、轮底接触点、扫掠半径与装甲锚点配置
+│   ├── sim_realism_materials.py  # 中性灰与差异化 OGRE 机械材质生成
+│   ├── convert_cad_robots.py     # 离线 STEP(OCP)/URDF 转换与递进网格简化工具（输出至 ~/.cache/rm27-radar-assets/converted/）
+│   ├── audit_map_projectors.py   # 42,000 点官方场地 G0/G1/G2 投影与护栏遮挡审计
+│   ├── audit_field_terrain.py    # 81 块官方 CAD 碰撞网格三维审计（支持 --robot-profile 分车型包络与扫掠净空）
+│   ├── label_patrol_tracks_independent.py # 6-DOF 分车型独立 GT 框与装甲像素宽度标注
+│   ├── run_stage4_ablation.py    # 阶段四 V0-V6 单因素真实度消融、截图与 G0/G1/G2 同像素对照脚本
 │   ├── sim_eval.py               # 纯 Python 评分核心（无 ROS 依赖）：真值存储、遥测校验、去重、统计
 │   └── sim_patrol_and_eval.py    # ROS 节点：巡逻写入 + GetEntityState 真值读回 + 遥测订阅与 [SimEval] 报告
 └── README.md
@@ -102,12 +110,24 @@ cmake --build cpp/build -j
 python3 sim/scripts/generate_sim_assets.py --scene candidate_c2 --worlds-only --output-dir /tmp/cand_c2_worlds
 python3 sim/scripts/audit_field_terrain.py --scene candidate_c2 --world /tmp/cand_c2_worlds/rmuc2027_radar_blue.world --step 0.05
 ./scripts/sim_radar.sh --side B --scene candidate_c2 --scene-file /tmp/cand_c2_worlds/scene.json --world-file /tmp/cand_c2_worlds/rmuc2027_radar_blue.world
+
+# 10. 阶段四高真实性仿真（默认场景已切换为 rules_2027_8car；保留 --scene legacy 历史回归）
+# 离线转换外部缓存 STEP/URDF（第三方模型与 STL 始终保留在 ~/.cache/rm27-radar-assets/，不入 Git）
+~/miniconda3/envs/radar/bin/python sim/scripts/convert_cad_robots.py --reuse-work
+# 启动完整高真实性仿真（CAD/URDF + S120 15° 点阵装甲 + rm27_s98 相机护栏 + 真实补光）
+./scripts/sim_radar.sh --side B --headless --scene rules_2027_8car \
+  --robot-profile cad_mat --camera-profile rm27_s98 --lighting-profile realistic
+# 分车型 0.02m 步长地形审计
+~/miniconda3/envs/radar/bin/python sim/scripts/audit_field_terrain.py \
+  --scene rules_2027_8car --robot-profile cad --step 0.02
+# 运行 V0-V6 单因素真实度消融对照
+~/miniconda3/envs/radar/bin/python sim/scripts/run_stage4_ablation.py
 # 如需保存 C++ 首帧/逐帧识别调试图：可追加 --sim-diag-dir /tmp/sim_diag
 ```
 
 > **提示**：在完整 Gazebo GUI 中如果想在 Gazebo 内部再看一眼相机原始画面，可在顶部菜单打开 `Window -> Topic Visualization`（快捷键 `Ctrl+T`），展开 `Image` 选择 `/radar/camera/image_raw`。而 C++ 识别叠加框第一视角窗口为 `img`，2D 战术地图窗口为 `map_main`。
 
-如需重新生成仿真机器人、World 文件与解析标定矩阵（默认 `--scene legacy`；支持 `--scene candidate_c2` 与隔离 `--output-dir` / `--worlds-only`）：
+如需重新生成仿真机器人、World 文件与解析标定矩阵（`sim_radar.sh` 默认 `--scene rules_2027_8car`；`generate_sim_assets.py` 支持 `--robot-profile basic|angle15|dotmatrix|cad|cad_mat`、`--camera-profile legacy_4p3m|rm27_s98`、`--lighting-profile legacy|realistic` 以及隔离 `--output-dir` / `--models-out-dir`）：
 
 ```bash
 python3 sim/scripts/generate_sim_assets.py
