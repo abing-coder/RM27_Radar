@@ -167,10 +167,12 @@ def build_single_factor_variants(
 
 def build_v6_recheck_variants(
     *,
-    base_domain_id: int = 221,
-    base_gazebo_port: int = 19221,
+    base_domain_id: int = 151,
+    base_gazebo_port: int = 19151,
 ) -> List[AblationVariant]:
     """Fresh V6 suite: 3x Blue/Red freeze + 3x Blue/Red >=60s continuous sim-time patrol."""
+    if base_domain_id + 11 > 220:
+        raise ValueError(f"base_domain_id={base_domain_id} exceeds safe FastDDS cap (max 209 for 12 runs)")
     out: List[AblationVariant] = []
     idx = 0
     for side, sname in (("B", "blue"), ("R", "red")):
@@ -188,7 +190,7 @@ def build_v6_recheck_variants(
                     gt_rate=20.0,
                     min_eval_frames=24,
                     active_hold_s=6.0,
-                    max_wall_s=65.0,
+                    max_wall_s=110.0,
                     ros_domain_id=base_domain_id + idx,
                     gazebo_port=base_gazebo_port + idx,
                     min_sim_elapsed_s=0.0,
@@ -210,7 +212,7 @@ def build_v6_recheck_variants(
                     gt_rate=40.0,
                     min_eval_frames=28,
                     active_hold_s=10.0,
-                    max_wall_s=240.0,
+                    max_wall_s=260.0,
                     ros_domain_id=base_domain_id + idx,
                     gazebo_port=base_gazebo_port + idx,
                     min_sim_elapsed_s=60.0,
@@ -1324,6 +1326,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--skip-g2", action="store_true", help="Skip Open3D BVH G2 projector comparison")
     ap.add_argument("--timing-trace", action="store_true", help="Enable opt-in sim_patrol_and_eval timing trace JSONL")
     ap.add_argument("--identity-overlay-yaml", type=Path, default=None, help="Optional YAML fragment merged into runtime identity config")
+    ap.add_argument("--base-domain-id", type=int, default=151, help="Base ROS_DOMAIN_ID for isolated suite runs (must keep <=220)")
+    ap.add_argument("--base-gazebo-port", type=int, default=19151, help="Base Gazebo master port for isolated suite runs")
     args = ap.parse_args(argv)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -1332,7 +1336,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     elif args.suite == "armor_isolation":
         variants = build_armor_isolation_variants()
     elif args.suite == "v6_recheck":
-        variants = build_v6_recheck_variants()
+        variants = build_v6_recheck_variants(
+            base_domain_id=args.base_domain_id,
+            base_gazebo_port=args.base_gazebo_port,
+        )
     else:
         variants = build_ablation_variants()
     if args.only:
