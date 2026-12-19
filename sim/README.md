@@ -4,6 +4,73 @@
 
 ---
 
+## 八车共用一款 2026 组合车体
+
+在仓库根目录运行。先按下文准备外部缓存并用 ROS 2 模式编译 C++。本机已准备好模型时，可直接运行以下命令。
+
+```bash
+# 蓝方静态检查，显示相机和战术地图
+bash scripts/sim_radar.sh --shared-demo --side B --freeze --no-gazebo-gui
+
+# 红方八车巡逻。去掉 --no-gazebo-gui 可同时看三维场地
+bash scripts/sim_radar.sh --shared-demo --side R --no-gazebo-gui
+
+# 无头运行并保存末帧 cpp_camera.jpg、cpp_map.jpg
+bash scripts/sim_radar.sh --shared-demo --side B --freeze --headless \
+  --frames 12 --save-dir /tmp/rm27-preview
+
+# 同车体、同机位、同光照，使用原 OpenVINO 双检测器
+FASTRTPS_DEFAULT_PROFILES_FILE="$PWD/sim/fastdds_hd.xml" \
+bash scripts/sim_radar.sh --robot-profile shared_2026 --camera-profile rm27_s98_hd_offset \
+  --lighting-profile realistic --side B --freeze --no-gazebo-gui
+```
+
+**两种模式的结果要分开看。** 单独传 `--robot-profile shared_2026` 只更换车体。带 `--shared-demo` 时，程序仍初始化已有模型，但跳过两级神经网络推理。相机左上角显示 `SIM ONLY`。该模式适合检查装甲显示、遮挡、投影与地图，不能用于评估比赛模型的召回率。
+
+* 八辆车共用同一套底盘与云台网格，保留各车的红蓝灯条及 1、3、4、7 号点阵屏。装甲板宽高 140 × 125 mm，法向朝上 15°。点阵字模仍为 `sim_approx_dotmatrix_v1`，未获得官方精确字模。该组合体仅作视觉替身，不能据此判断真实装配可行性、重量或各兵种尺寸合规性。
+* `rm27_s98_hd_offset` 保持 3.78 m 高度与 1.24 rad 水平视场，三脚架向蓝方世界坐标 +Y、红方 −Y 各横移 0.85 m，减少中央机构对远端装甲的遮挡。相机为 3200 × 2000、标称 10 Hz。可用 `rm27_s98_hd` 复查平台中心。相机模型和双层标定只写入运行目录。每次运行请使用不同的 `--run-dir` 或使用自动临时目录。
+* 光学读号器根据两个同色灯条截取数字区，与渲染点阵屏的四张公共模板做相关匹配。缺少一根灯条、亮度不足、相关系数低于 0.72 或前两名差值低于 0.14 时拒收。每个颜色和数字组合只保留分数最高的观测，再进行多帧确认。它不读取 Gazebo 模型名称、路线、位置或真值。投影使用装甲中心下方约 100 mm 的经验取点和现有双层映射，坡面、转弯和远距离仍有偏差。
+* `--sim-diag-dir` 下的光学诊断记录含 `detector=sim_dotmatrix` 和 `track_box_kind=armor_plate`。轨迹框是装甲框，`raw_car_detections` 为空，不能用于车体检测统计。HUD 的 FPS 是处理耗时的倒数。要核对实际帧率，请用 `--eval-jsonl` 中的图像时间戳。演示模式在未指定其他 DDS 配置时使用 `sim/fastdds_hd.xml`，配置每个本地参与者 64 MiB 的共享内存段及回环发现。跨机器运行请自行指定适用的 DDS 配置。
+
+### 本地重建
+
+机械来源为 [安徽信息工程学院 Artisans 战队 RM2026 隧道英雄](https://bbs.robomaster.com/article/1685269?source=8) 与 [浙江大学 Hello World 战队 RM2026 步兵云台](https://bbs.robomaster.com/article/1937989?source=11)。原帖分别标示 CC BY-NC-SA 4.0 与 CC BY-NC-ND 4.0，云台发布者还限定参赛队交流使用。请遵守各自的授权和署名要求。仓库仅保存转换代码，不分发 STEP、转换网格或第三方附件。
+
+将第一篇的 `26-英雄.STEP` 与第二篇附件内的 `步兵鹅颈云台V1.3.3 Omni.STEP` 分别保存为下述文件。转换脚本会检查两个源文件的 SHA-256，防止版本变更导致轴向、尺寸或安装位置错误。
+
+```text
+~/.cache/rm27-radar-assets/Artisans_2026_hero.step
+~/.cache/rm27-radar-assets/ZJU_2026_Omni.STEP
+```
+
+```bash
+# 主解释器需要 NumPy 和 Open3D，独立的 STEP 解释器需要 cadquery-ocp 与 NumPy
+~/miniconda3/envs/radar/bin/python sim/scripts/convert_shared_robot.py \
+  --ocp-python ~/.cache/rm27-radar-assets/cad_venv/bin/python
+source /opt/ros/humble/setup.bash
+cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release -DRADAR_ENABLE_ROS2=ON
+cmake --build cpp/build -j6
+```
+
+转换保留底盘 0.30 m 以下三角面，用简化连接座安装云台。网格与带哈希的清单位于缓存的 `shared_2026/`，不依赖旧四车型清单。指定其他缓存时，请在转换与启动时分别传入 `--cache-dir` 和 `--asset-cache-dir`。文件缺失或校验失败时会停止生成。
+
+### Gazebo 11 本机复测（仅仿真）
+
+同一款 46,061 三角面的车体、相同的八车初始位姿和侧移高清相机。下表只统计敌方。N 是全部敌方车次，G 是可用真值车次，P 是完成配对的实测车次。误差按相同编号在同一图像时间的裁判坐标计算。分母 G 包含未输出车次，未计入保持或盲区预测。覆盖数不等同于可见目标召回率。
+
+| 场景 | 图像跨度（秒） | 帧数 | N | G | P | 误差 <80 cm / G | 配对误差均值 / P95（cm） |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 蓝冻 OpenVINO | 3.245 | 11 | 44 | 44 | 8 | 8/44 (18.18%) | 59.68 / 59.68 |
+| 红冻 OpenVINO | 3.625 | 12 | 48 | 48 | 0 | 0/48 (0.00%) | 无配对 |
+| 蓝冻光学读号 | 3.680 | 12 | 48 | 48 | 40 | 40/48 (83.33%) | 33.04 / 42.00 |
+| 红冻光学读号 | 3.235 | 11 | 44 | 44 | 36 | 36/44 (81.82%) | 33.04 / 42.00 |
+| 蓝巡光学读号 | 60.270 | 283 | 1132 | 884 | 684 | 547/884 (61.88%) | 53.27 / 107.48 |
+| 红巡光学读号 | 60.110 | 272 | 1088 | 855 | 675 | 551/855 (64.44%) | 54.10 / 105.34 |
+
+光学模式冻结时，蓝方 12 帧中有 10 帧、红方 11 帧中有 9 帧同时得到 8 个误差小于 80 cm 的实测位置。前两帧用于确认。原网络仍会把 7 号识别为 1 号，蓝冻出现约 473 cm 的同编号位置偏差。巡逻每侧仅一次，存在丢帧、遮挡与真值无法配对的情况。若对比其他机器，请同时报告图像跨度、G/N 与 P/G。
+
+八车在红蓝世界各以 0.02 m 步长通过地形审计，最小扫掠净空 0.2259 m。地图 42,000 点校验与旧基线相同，蓝红两侧仍分别有 509、510 个选层不一致点。此次没有改动地图、原相机标定或检测权重。
+
 ## 1. 目录结构
 
 ```text

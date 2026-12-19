@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -145,6 +145,13 @@ RM27_S98_RAILING_POSITIVE_TEST_PROFILE = CameraProfile(
 BUILTIN_CAMERA_PROFILES: Dict[str, CameraProfile] = {
     "legacy_4p3m": LEGACY_4P3M_PROFILE,
     "rm27_s98": RM27_S98_PROFILE,
+    "rm27_s98_hd": replace(RM27_S98_PROFILE, name="rm27_s98_hd", width=3200, height=2000, fps=10.0),
+    "rm27_s98_hd_offset": replace(
+        RM27_S98_PROFILE, name="rm27_s98_hd_offset", width=3200, height=2000, fps=10.0,
+        notes="S98 HD on the same deck, with the tripod moved 0.85 m laterally to reduce occlusion.",
+        poses={side: (x, 0.85 if side == "blue" else -0.85, *rest)
+               for side, (x, _, *rest) in RM27_S98_PROFILE.poses.items()},
+    ),
     "rm27_s98_nopedestal": RM27_S98_NOPEDESTAL_PROFILE,
     "rm27_s98_railing_positive_test": RM27_S98_RAILING_POSITIVE_TEST_PROFILE,
 }

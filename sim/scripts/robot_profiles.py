@@ -9,6 +9,7 @@ required overhead headroom, and S120-S130 armor mount anchors across:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from dataclasses import dataclass
@@ -29,6 +30,7 @@ ROBOT_PROFILES = (
     "dotmatrix",
     "cad",
     "cad_mat",
+    "shared_2026",
 )
 
 
@@ -60,6 +62,23 @@ def role_from_target_or_model(name: str) -> str:
         if ch in ("1", "3", "4", "7"):
             return ch
     return "3"
+
+
+def require_shared_manifest(asset_cache_dir: Optional[Path] = None) -> Dict[str, Any]:
+    root = Path(asset_cache_dir or DEFAULT_CACHE_DIR) / "shared_2026"
+    path = root / "manifest.json"
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing {path}. Run sim/scripts/convert_shared_robot.py first.")
+    data = json.loads(path.read_text())
+    meshes = data.get("roles", {}).get("shared", {}).get("meshes", {})
+    if data.get("schema") != "shared_2026.v1" or set(meshes) != {"dark", "rubber", "carbon", "aluminum", "shell"}:
+        raise ValueError(f"Incomplete shared robot manifest: {path}")
+    for bucket, item in meshes.items():
+        mesh = root / f"{bucket}.stl"
+        if item["lod0_stl"] != mesh.name or hashlib.sha256(mesh.read_bytes()).hexdigest() != item["sha256"]:
+            raise ValueError(f"Shared robot mesh mismatch: {mesh}")
+        item["lod0_stl"] = str(mesh.resolve())
+    return data
 
 
 def load_converted_manifest(asset_cache_dir: Optional[Path] = None) -> Optional[Dict[str, Any]]:
@@ -237,9 +256,12 @@ def get_robot_geometry_spec(
     ):
         return _legacy_basic_spec(p, r)
 
-    man = manifest if manifest is not None else load_converted_manifest(asset_cache_dir)
-    if man is not None and r in (man.get("roles") or {}):
-        ri = man["roles"][r]
+    key = "shared" if p == "shared_2026" else r
+    man = manifest
+    if man is None:
+        man = require_shared_manifest(asset_cache_dir) if p == "shared_2026" else load_converted_manifest(asset_cache_dir)
+    if man is not None and (key == "shared" or key in man["roles"]):
+        ri = man["roles"][key]
         bmin = tuple(float(v) for v in ri["bbox_min_xyz"])
         bmax = tuple(float(v) for v in ri["bbox_max_xyz"])
         bhx, bhy = float(ri["bumper_half_xy"][0]), float(ri["bumper_half_xy"][1])

@@ -429,7 +429,7 @@ def _ocp_extract_step(
         bx = b.Get()
         sp = [bx[3] - bx[0], bx[4] - bx[1], bx[5] - bx[2]]
         diag = math.sqrt(sp[0] ** 2 + sp[1] ** 2 + sp[2] ** 2)
-        bkt = bucket_fn(nm)
+        bkt = "aluminum" if role == "omni" else bucket_fn(nm)
         if bkt is None:
             stats["dropped_by_name"] += 1
             return
@@ -444,11 +444,11 @@ def _ocp_extract_step(
 
     print(f"[OCP] Walked {stats}, meshing {len(kept)} kept instances (deflection={deflection_mm}mm)...", flush=True)
     # Cache triangulation per underlying TShape to speed up repeated instances massively
-    tri_cache: Dict[int, np.ndarray] = {}
+    tri_cache: Dict[Any, np.ndarray] = {}
     bucket_tris: Dict[str, List[np.ndarray]] = {}
 
     for nm, bkt, shp, loc in kept:
-        key = id(shp.TShape())
+        key = shp  # Keep the shape alive. Temporary TShape wrapper IDs can be reused.
         if key not in tri_cache:
             BRepMesh_IncrementalMesh(shp, deflection_mm, False, 0.35, False).Perform()
             local_tris: List[Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]]] = []
@@ -493,9 +493,9 @@ def _ocp_extract_step(
             y_gz = -pts[:, 0]
             z_gz = pts[:, 2]
         else:
-            # SaltWave sentry: raw is mm, +Y-up, +Z_raw is barrel/camera forward.
+            # SaltWave and Omni are +Y up, +Z forward. Retain the legacy sentry transform.
             x_gz = pts[:, 2]
-            y_gz = -pts[:, 0]
+            y_gz = pts[:, 0] if role == "omni" else -pts[:, 0]
             z_gz = pts[:, 1]
         combined_by_bucket[bkt] = (np.column_stack([x_gz, y_gz, z_gz]) * 0.001).reshape(-1, 3, 3)
 

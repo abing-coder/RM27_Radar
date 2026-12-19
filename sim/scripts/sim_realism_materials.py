@@ -211,7 +211,7 @@ BUCKET_MATERIAL_MAP: Dict[str, Dict[str, str]] = {
 
 
 def resolve_bucket_material(robot_profile: str, bucket: str, team: str) -> str:
-    if robot_profile == "cad":
+    if robot_profile in ("cad", "shared_2026"):
         return BUCKET_MATERIAL_MAP["cad"].get(bucket, "RM27/CadNeutral")
     if bucket == "shell":
         return BUCKET_MATERIAL_MAP["cad_mat"]["shell_red" if team == "red" else "shell_blue"]

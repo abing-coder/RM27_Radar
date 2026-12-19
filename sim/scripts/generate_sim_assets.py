@@ -128,8 +128,8 @@ material RM/ArmorNum{num}
     mat_path.write_text(raw + "\n\n" + "\n".join(extra_blocks) + "\n", encoding="utf-8")
 
 
-def write_radar_camera_model() -> None:
-    cam_dir = MODELS_DIR / "radar_camera"
+def write_radar_camera_model(models_dir: Path = MODELS_DIR, profile: scp.CameraProfile = _LEGACY_CAM) -> None:
+    cam_dir = models_dir / "radar_camera"
     cam_dir.mkdir(parents=True, exist_ok=True)
     (cam_dir / "model.config").write_text(
         """<?xml version="1.0"?>
@@ -160,13 +160,13 @@ def write_radar_camera_model() -> None:
       </visual>
       <sensor name="camera" type="camera">
         <always_on>true</always_on>
-        <update_rate>{CAM_FPS}</update_rate>
+        <update_rate>{profile.fps}</update_rate>
         <visualize>false</visualize>
         <camera name="radar">
-          <horizontal_fov>{CAM_HFOV}</horizontal_fov>
+          <horizontal_fov>{profile.hfov}</horizontal_fov>
           <image>
-            <width>{CAM_WIDTH}</width>
-            <height>{CAM_HEIGHT}</height>
+            <width>{profile.width}</width>
+            <height>{profile.height}</height>
             <format>R8G8B8</format>
           </image>
           <clip>
@@ -474,10 +474,11 @@ def write_robot_models(
         emissive_scale=(float(armor_emissive) if armor_emissive is not None else sam.ArmorModuleConfig.emissive_scale)
     )
     man = None
-    if robot_profile in ("sf_glyph_dotmatrix", "dotmatrix", "cad", "cad_mat"):
+    if robot_profile in ("sf_glyph_dotmatrix", "dotmatrix", "cad", "cad_mat", "shared_2026"):
         sam.write_gazebo_armor_asset_model(target_models_dir, config=armor_cfg)
-    if robot_profile in ("cad", "cad_mat"):
-        man = rp.require_converted_manifest(asset_cache_dir)
+    if robot_profile in ("cad", "cad_mat", "shared_2026"):
+        man = (rp.require_shared_manifest(asset_cache_dir) if robot_profile == "shared_2026"
+               else rp.require_converted_manifest(asset_cache_dir))
         srm.write_gazebo_realism_material_model(target_models_dir)
 
     for code, team, number in ALL_ROBOT_MODEL_SPECS:
@@ -495,7 +496,7 @@ def write_robot_models(
 """,
             encoding="utf-8",
         )
-        if robot_profile in ("cad", "cad_mat"):
+        if robot_profile in ("cad", "cad_mat", "shared_2026"):
             assert man is not None
             spec = rp.get_robot_geometry_spec(
                 robot_profile,
@@ -509,7 +510,7 @@ def write_robot_models(
                 number,
                 robot_profile=robot_profile,
                 spec=spec,
-                meshes_info=man["roles"][number]["meshes"],
+                meshes_info=man["roles"]["shared" if robot_profile == "shared_2026" else number]["meshes"],
                 armor_config=armor_cfg,
             )
         else:
@@ -587,12 +588,15 @@ def write_worlds(
         raise ValueError(
             "lighting_profile != 'legacy' requires an isolated output_dir to avoid overwriting checked-in worlds"
         )
+    if output_dir is not None:
+        eff_models_dir = Path(models_out_dir) if models_out_dir is not None else (Path(output_dir).parent / "models")
+        if (cam_prof.width, cam_prof.height, cam_prof.hfov, cam_prof.fps) != (CAM_WIDTH, CAM_HEIGHT, CAM_HFOV, CAM_FPS):
+            write_radar_camera_model(eff_models_dir, cam_prof)
     if robot_profile != "basic":
         if output_dir is None:
             raise ValueError(
                 "robot_profile != 'basic' requires isolated output_dir to avoid overwriting checked-in models"
             )
-        eff_models_dir = Path(models_out_dir) if models_out_dir is not None else (Path(output_dir).parent / "models")
         write_robot_models(
             models_out_dir=eff_models_dir,
             robot_profile=robot_profile,

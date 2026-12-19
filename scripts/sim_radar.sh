@@ -28,6 +28,9 @@ ROBOT_PROFILE="basic"
 ASSET_CACHE_DIR="${RM27_ASSET_CACHE_DIR:-$HOME/.cache/rm27-radar-assets}"
 ARMOR_EMISSIVE=""
 SIM_DIAG_DIR=""
+SIM_DOTMATRIX=false
+SAVE_DIR=""
+MAX_FRAMES=""
 SIM_DIAG_SAVE_CROPS=false
 RUN_DIR=""
 KEEP_RUN_DIR=false
@@ -125,6 +128,21 @@ while [[ $# -gt 0 ]]; do
       ARMOR_EMISSIVE="${2:-}"
       shift 2
       ;;
+    --save-dir)
+      SAVE_DIR="${2:?expected output directory}"
+      shift 2
+      ;;
+    --frames)
+      MAX_FRAMES="${2:?expected frame count}"
+      shift 2
+      ;;
+    --shared-demo)
+      ROBOT_PROFILE="shared_2026"
+      CAMERA_PROFILE="rm27_s98_hd_offset"
+      LIGHTING_PROFILE="realistic"
+      SIM_DOTMATRIX=true
+      shift
+      ;;
     --sim-diag-dir)
       SIM_DIAG_DIR="${2:-}"
       shift 2
@@ -171,11 +189,14 @@ Options:
   --scene NAME          Robot scene name: rules_2027_8car (default), candidate_c2, or legacy
   --scene-file PATH     Optional shared scene JSON overriding --scene
   --world-file PATH     Optional .world path overriding default side world
-  --camera-profile P    Camera & pedestal profile: legacy_4p3m (default) or rm27_s98
+  --camera-profile P    Camera & pedestal profile: legacy_4p3m (default), rm27_s98, rm27_s98_hd, rm27_s98_hd_offset
   --lighting-profile L  Arena lighting profile: legacy (default) or realistic
-  --robot-profile R     Robot geometry/armor profile: basic (default), angle15, dotmatrix, cad, cad_mat
+  --robot-profile R     Robot geometry/armor profile: basic (default), angle15, dotmatrix, cad, cad_mat, shared_2026
   --asset-cache-dir D   External CAD cache dir (default: ~/.cache/rm27-radar-assets)
   --armor-emissive F    Optional armor dot-matrix emissive scale override
+  --save-dir DIR        Save the final annotated camera and map images
+  --frames N            Exit after N vision frames
+  --shared-demo         Shared 2026 CAD, S98 HD and synthetic optical plate tracking (no neural inference)
   --sim-diag-dir D      Optional directory for C++ per-frame forensic JSONL & JPGs
   --sim-diag-save-crops Save lossless PNG ROI & armor crops for every diag frame
   --run-dir PATH    Isolated runtime directory for copied sim.yaml, generated worlds, and logs
@@ -191,6 +212,15 @@ EOF
       ;;
   esac
 done
+
+if [[ -n "$MAX_FRAMES" && ! "$MAX_FRAMES" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Error: --frames expects a positive integer" >&2
+  exit 1
+fi
+if [[ "$SIM_DOTMATRIX" == true && ( "$ROBOT_PROFILE" != shared_2026 || -n "$WORLD_FILE_OVERRIDE" ) ]]; then
+  echo "Error: --shared-demo needs the generated shared_2026 world and glyphs" >&2
+  exit 1
+fi
 
 AUTO_RUN_DIR=false
 if [[ -z "$RUN_DIR" ]]; then
@@ -323,6 +353,11 @@ if [[ -d "$RUN_DIR/models" ]]; then
 else
   export GAZEBO_MODEL_PATH="$REPO_ROOT/sim/gazebo/models:${GAZEBO_MODEL_PATH:-}"
 fi
+# Keep DDS discovery local to the machine for the high-resolution demo.
+# Leave user-supplied transport settings untouched.
+if [[ "$SIM_DOTMATRIX" == true && -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" && -z "${FASTDDS_DEFAULT_PROFILES_FILE:-}" ]]; then
+  export FASTRTPS_DEFAULT_PROFILES_FILE="$REPO_ROOT/sim/fastdds_hd.xml"
+fi
 export GAZEBO_MODEL_DATABASE_URI=""
 export GDK_BACKEND=x11
 export DISPLAY="${DISPLAY:-:0}"
@@ -443,6 +478,7 @@ fi
 
 if [[ -z "$RUN_ID" ]]; then
   RUN_ID="sim-$(date +%s)-$$"
+  if [[ "$SIM_DOTMATRIX" == true ]]; then RUN_ID="dotmatrix-$RUN_ID"; fi
 fi
 if [[ -z "$GT_RATE" ]]; then
   if [[ "$FREEZE" == true ]]; then
@@ -489,6 +525,11 @@ else
     exit 1
   fi
   VISION_ARGS=(--config "$RUN_SIM_YAML" --sim-eval-topic "$EVAL_TOPIC" --sim-run-id "$RUN_ID")
+  if [[ "$SIM_DOTMATRIX" == true ]]; then
+    VISION_ARGS+=(--sim-dotmatrix-dir "$RUN_DIR/models/rm27_armor_assets/materials/textures")
+  fi
+  if [[ -n "$SAVE_DIR" ]]; then VISION_ARGS+=(--save-dir "$SAVE_DIR"); fi
+  if [[ -n "$MAX_FRAMES" ]]; then VISION_ARGS+=(--frames "$MAX_FRAMES"); fi
   if [[ -n "$SIM_DIAG_DIR" ]]; then
     VISION_ARGS+=(--sim-diag-dir "$SIM_DIAG_DIR")
     if [[ "$SIM_DIAG_SAVE_CROPS" == true ]]; then

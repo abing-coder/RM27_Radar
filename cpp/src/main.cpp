@@ -49,6 +49,9 @@ void draw_hud_overlay(cv::Mat& img,
 
   std::snprintf(buf, sizeof(buf), "RM27 Radar C++ | Side: %c | Mode: %s | OV: %s",
                 cfg.side, cfg.camera_mode.c_str(), ov_label.c_str());
+  if (!cfg.sim_dotmatrix_dir.empty()) {
+    std::snprintf(buf, sizeof(buf), "SIM ONLY | Side %c | Optical dot-matrix reader", cfg.side);
+  }
   lines.push_back({buf, cv::Scalar(0, 225, 255), 0.56 * s, std::max(1, static_cast<int>(std::round(1.6 * s)))});
 
   std::snprintf(buf, sizeof(buf), "FPS: %.1f | Total: %.1fms (Car %.1f | Armor %.1f | Post %.1f)",
@@ -146,6 +149,7 @@ int main(int argc, char** argv) {
   std::string save_dir;
   std::string sim_eval_topic;
   std::string sim_run_id;
+  std::string sim_dotmatrix_dir;
   std::string sim_diag_dir;
   bool sim_diag_save_crops = false;
 
@@ -163,6 +167,8 @@ int main(int argc, char** argv) {
       sim_eval_topic = argv[++i];
     } else if (arg == "--sim-run-id" && i + 1 < argc) {
       sim_run_id = argv[++i];
+    } else if (arg == "--sim-dotmatrix-dir" && i + 1 < argc) {
+      sim_dotmatrix_dir = argv[++i];
     } else if (arg == "--sim-diag-dir" && i + 1 < argc) {
       sim_diag_dir = argv[++i];
     } else if (arg == "--sim-diag-save-crops") {
@@ -171,7 +177,7 @@ int main(int argc, char** argv) {
       std::cout << "Usage: " << argv[0]
                 << " [--config config.yaml] [--headless] [--frames N] [--save-dir DIR]"
                 << " [--sim-eval-topic TOPIC] [--sim-run-id ID] [--sim-diag-dir DIR]"
-                << " [--sim-diag-save-crops]\n";
+                << " [--sim-diag-save-crops] [--sim-dotmatrix-dir DIR]\n";
       return 0;
     }
   }
@@ -180,6 +186,16 @@ int main(int argc, char** argv) {
     radar::RadarConfig cfg = radar::load_radar_config(config_path);
     if (!sim_eval_topic.empty()) cfg.sim_eval_topic = sim_eval_topic;
     if (!sim_run_id.empty()) cfg.sim_run_id = sim_run_id;
+    if (!sim_dotmatrix_dir.empty()) {
+      if (cfg.camera_mode != "ros2" || sim_eval_topic.empty())
+        throw std::runtime_error("Synthetic dot-matrix reader requires ROS2 simulation evaluation");
+      cfg.sim_dotmatrix_dir = sim_dotmatrix_dir;
+      // Shared 125 mm plate, measured from the top. Aim 100 mm below its
+      // center as a compromise between ground contact and chassis depth.
+      cfg.car_y_ratio = 0.5 + 100.0 / 125.0;
+      cfg.point_source = "sim_plate_anchor";
+      std::cout << "[SIM ONLY] Tracking optical dot-matrix plates. OpenVINO inference disabled.\n";
+    }
     radar::RadarVisionPipeline pipeline(cfg);
     radar::FrameSource source(cfg);
     radar::TelemetryPublisher telemetry(cfg);
@@ -515,6 +531,10 @@ int main(int argc, char** argv) {
             {"serialization_blocked_counts", radar::count_serialization_blocked_targets(last_res)},
             {"targets", std::move(diag_targets)},
         };
+        if (!cfg.sim_dotmatrix_dir.empty()) {
+          row["detector"] = "sim_dotmatrix";
+          row["track_box_kind"] = "armor_plate";
+        }
         diag_jsonl << row.dump() << "\n";
         diag_jsonl.flush();
       }

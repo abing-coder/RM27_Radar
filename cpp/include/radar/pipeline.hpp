@@ -4,6 +4,7 @@
 #include "radar/digit_verifier.hpp"
 #include "radar/openvino_detector.hpp"
 #include "radar/projector.hpp"
+#include "radar/sim_dotmatrix.hpp"
 #include "radar/tracker.hpp"
 #include "radar/types.hpp"
 #include "radar/vehicle_color.hpp"
@@ -42,6 +43,9 @@ class RadarVisionPipeline {
   static Point2d display_from_referee(const Point2d& pt);
 
   RadarConfig cfg_;
+  std::unique_ptr<SimDotMatrix> sim_reader_;
+  std::map<std::string, VehicleTrack> sim_plate_tracks_;
+  int next_plate_track_id_ = 1;
   ov::Core ov_core_;
   OpenVinoCarDetector car_detector_;
   OpenVinoArmorAsyncDetector armor_detector_;
