@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import sim_armor_module as sam
 
 DEFAULT_CACHE_DIR = Path.home() / ".cache" / "rm27-radar-assets"
-ROBOT_PROFILES = ("basic", "angle15", "dotmatrix", "cad", "cad_mat")
+ROBOT_PROFILES = ("basic", "angle15_large", "angle15", "dotmatrix", "cad", "cad_mat")
 
 
 @dataclass(frozen=True)
@@ -175,6 +175,14 @@ def _legacy_basic_spec(profile: str, role: str) -> RobotGeometrySpec:
             sam.ArmorMountSpec("left", 0.0, 0.275, 0.175, math.pi / 2.0, p_rad, 0.0, "+Y"),
             sam.ArmorMountSpec("right", 0.0, -0.275, 0.175, -math.pi / 2.0, p_rad, 0.0, "-Y"),
         )
+    elif profile == "angle15_large":
+        p_rad = -math.radians(15.0)
+        mounts = (
+            sam.ArmorMountSpec("front", 0.315, 0.0, 0.175, 0.0, p_rad, 0.0, "+X"),
+            sam.ArmorMountSpec("back", -0.315, 0.0, 0.175, math.pi, p_rad, 0.0, "-X"),
+            sam.ArmorMountSpec("left", 0.0, 0.275, 0.175, math.pi / 2.0, p_rad, 0.0, "+Y"),
+            sam.ArmorMountSpec("right", 0.0, -0.275, 0.175, -math.pi / 2.0, p_rad, 0.0, "-Y"),
+        )
     else:
         mounts = tuple(sam.default_basic_armor_mounts())
     return RobotGeometrySpec(
@@ -206,7 +214,7 @@ def get_robot_geometry_spec(
         raise ValueError(f"Unknown robot profile {profile!r}; expected one of {ROBOT_PROFILES}")
     r = role_from_target_or_model(role)
 
-    if p in ("basic", "angle15", "dotmatrix"):
+    if p in ("basic", "angle15_large", "angle15", "dotmatrix"):
         return _legacy_basic_spec(p, r)
 
     man = manifest if manifest is not None else load_converted_manifest(asset_cache_dir)

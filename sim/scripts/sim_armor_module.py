@@ -470,7 +470,7 @@ def build_armor_assembly_xml(
     """Generate SDF <visual> elements for all 4 armor modules attached to a robot chassis link.
 
     Modes:
-      - 'angle15': V1 baseline (legacy 0.195x0.155 plate & RM/ArmorNum{N}, only pitch changed to -15 deg)
+      - 'angle15': S120 real-size 0.140x0.125 plate @ -15 deg with legacy RM/ArmorNum{N} sticker (size/mount ablation)
       - 'dotmatrix': V2+ RM27 S120-S130 real-size 0.140x0.125 small armor with RM27/DotMatrixNum{N} & support bracket
     """
     cfg = config or ArmorModuleConfig()
@@ -489,28 +489,28 @@ def build_armor_assembly_xml(
                 return float(w[0]), float(w[1]), float(w[2])
 
             bx, by, bz = off(0.0, 0.0, 0.0)
-            sx, sy, sz = off(0.009, 0.0, 0.0)
-            l1x, l1y, l1z = off(0.011, -0.082, 0.0)
-            l2x, l2y, l2z = off(0.011, 0.082, 0.0)
+            sx, sy, sz = off(cfg.plate_d * 0.5 + 0.0008, 0.0, 0.0)
+            l1x, l1y, l1z = off(cfg.plate_d * 0.5 + 0.002, -cfg.light_bar_offset_y, 0.0)
+            l2x, l2y, l2z = off(cfg.plate_d * 0.5 + 0.002, cfg.light_bar_offset_y, 0.0)
             parts.append(
                 f"""      <visual name="armor_{m.name}_plate">
         <pose>{bx:.4f} {by:.4f} {bz:.4f} {m.roll:.4f} {m.pitch:.6f} {m.yaw:.4f}</pose>
-        <geometry><box><size>0.014 0.195 0.155</size></box></geometry>
+        <geometry><box><size>{cfg.plate_d:.3f} {cfg.plate_w:.3f} {cfg.plate_h:.3f}</size></box></geometry>
         <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/ArmorBody</name></script></material>
       </visual>
       <visual name="armor_{m.name}_sticker">
         <pose>{sx:.4f} {sy:.4f} {sz:.4f} {m.roll:.4f} {m.pitch:.6f} {m.yaw:.4f}</pose>
-        <geometry><mesh><uri>model://rm_field/meshes/armor_face.dae</uri><scale>1 0.150 0.138</scale></mesh></geometry>
+        <geometry><mesh><uri>model://rm_field/meshes/armor_face.dae</uri><scale>1 {cfg.screen_w:.3f} {cfg.screen_h:.3f}</scale></mesh></geometry>
         <material><script><uri>model://rm_field/materials/scripts</uri><uri>model://rm_field/materials/textures</uri><name>{sticker_mat}</name></script></material>
       </visual>
       <visual name="armor_{m.name}_light_l">
         <pose>{l1x:.4f} {l1y:.4f} {l1z:.4f} {m.roll:.4f} {m.pitch:.6f} {m.yaw:.4f}</pose>
-        <geometry><box><size>0.014 0.025 0.095</size></box></geometry>
+        <geometry><box><size>{cfg.light_bar_d:.3f} {cfg.light_bar_w:.3f} {cfg.light_bar_h:.3f}</size></box></geometry>
         <material><script><uri>model://rm_field/materials/scripts</uri><name>{light_mat}</name></script></material>
       </visual>
       <visual name="armor_{m.name}_light_r">
         <pose>{l2x:.4f} {l2y:.4f} {l2z:.4f} {m.roll:.4f} {m.pitch:.6f} {m.yaw:.4f}</pose>
-        <geometry><box><size>0.014 0.025 0.095</size></box></geometry>
+        <geometry><box><size>{cfg.light_bar_d:.3f} {cfg.light_bar_w:.3f} {cfg.light_bar_h:.3f}</size></box></geometry>
         <material><script><uri>model://rm_field/materials/scripts</uri><name>{light_mat}</name></script></material>
       </visual>"""
             )

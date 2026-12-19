@@ -858,11 +858,14 @@ def evaluate_run_v2(
     cam = e2.PinholeCameraModel.from_profile(camera_profile, side_u)
     ped_boxes = scp.pedestal_occlusion_boxes(side_key, cam_prof) if cam_prof.has_pedestal else []
     geom_by_role = {r: rp.get_robot_geometry_spec(robot_profile, r) for r in ("1", "3", "4", "7")}
+    is_large_armor = robot_profile in ("basic", "angle15_large")
     vis_scene = VisibilityScene(
         cam,
         pedestal_boxes=ped_boxes,
         field_scene=field_scene,
         has_complete_field_geometry=(field_scene is not None),
+        armor_width_m=0.195 if is_large_armor else 0.14,
+        armor_height_m=0.155 if is_large_armor else 0.125,
     )
 
     aligned = align_run_logs(diag_path, eval_path, gt_path, drops_path)

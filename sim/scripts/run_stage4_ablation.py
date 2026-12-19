@@ -8,6 +8,7 @@ metrics from GT labeling.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -16,6 +17,7 @@ import signal
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,9 +37,32 @@ import label_patrol_tracks_independent as lpt  # noqa: E402
 import robot_profiles as rp  # noqa: E402
 import sim_camera_profiles as scp  # noqa: E402
 import sim_eval  # noqa: E402
+import stage4_visibility_eval as sve  # noqa: E402
 
 SIM_RADAR_SH = REPO_ROOT / "scripts" / "sim_radar.sh"
 DEFAULT_OUT_DIR = Path.home() / ".gemini/antigravity/brain/e5bdb089-7557-4fba-a15c-fe723cc02851/scratch/stage4_realism_logs/p4_ablation"
+DEFAULT_SEED = 42
+MODEL_WEIGHT_REL_PATHS: Dict[str, str] = {
+    "car_xml": "models/car_openvino_model/car.xml",
+    "car_bin": "models/car_openvino_model/car.bin",
+    "armor_xml": "models/armor_batch_openvino_model/armor_batch.xml",
+    "armor_bin": "models/armor_batch_openvino_model/armor_batch.bin",
+}
+
+
+def compute_model_weight_hashes() -> Dict[str, Optional[str]]:
+    out: Dict[str, Optional[str]] = {}
+    for key, rel in MODEL_WEIGHT_REL_PATHS.items():
+        p = REPO_ROOT / rel
+        if p.is_file():
+            h = hashlib.sha256()
+            with p.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+            out[key] = h.hexdigest()
+        else:
+            out[key] = None
+    return out
 
 
 @dataclass(frozen=True)
@@ -56,6 +81,7 @@ class AblationVariant:
     max_wall_s: float
     ros_domain_id: int
     gazebo_port: int
+    min_sim_elapsed_s: float = 0.0
 
 
 def build_ablation_variants(
@@ -69,7 +95,7 @@ def build_ablation_variants(
         ("V2_dotmatrix", "Single-factor: S120-S130 16x16 dot-matrix armor module", "B", "rules_2027_8car", "dotmatrix", "legacy_4p3m", "legacy", True, 20.0, 22, 5.5, 48.0),
         ("V3_cad_neutral", "Single-factor: CAD/URDF silhouettes (neutral grey materials)", "B", "rules_2027_8car", "cad", "legacy_4p3m", "legacy", True, 20.0, 22, 5.5, 55.0),
         ("V4_cad_mat_light", "Single-factor: differentiated PBR-like materials + realistic lighting", "B", "rules_2027_8car", "cad_mat", "legacy_4p3m", "realistic", True, 20.0, 22, 5.5, 55.0),
-        ("V5_basic_s98cam", "Single-factor: RM27 S98 3.2m camera + pedestal/railing occlusion", "B", "rules_2027_8car", "basic", "rm27_s98", "legacy", True, 20.0, 22, 5.5, 48.0),
+        ("V5_basic_s98cam", "Single-factor: RM27 S98 3.78m camera + pedestal/railing occlusion", "B", "rules_2027_8car", "basic", "rm27_s98", "legacy", True, 20.0, 22, 5.5, 48.0),
         ("V6_full_blue_freeze", "Full realism (Blue freeze): cad_mat + rm27_s98 + realistic lighting", "B", "rules_2027_8car", "cad_mat", "rm27_s98", "realistic", True, 20.0, 24, 6.0, 58.0),
         ("V6_full_red_freeze", "Full realism (Red freeze): cad_mat + rm27_s98 + realistic lighting", "R", "rules_2027_8car", "cad_mat", "rm27_s98", "realistic", True, 20.0, 24, 6.0, 58.0),
         ("V6_full_blue_patrol", "Full realism (Blue patrol): cad_mat + rm27_s98 + realistic lighting", "B", "rules_2027_8car", "cad_mat", "rm27_s98", "realistic", False, 40.0, 28, 9.0, 62.0),
@@ -98,39 +124,311 @@ def build_ablation_variants(
     return out
 
 
-def _count_lines(path: Path) -> int:
-    if not path.is_file():
-        return 0
-    with path.open("r", encoding="utf-8") as fh:
-        return sum(1 for ln in fh if ln.strip())
+def build_single_factor_variants(
+    *,
+    base_domain_id: int = 201,
+    base_gazebo_port: int = 19201,
+) -> List[AblationVariant]:
+    """True single-factor isolation suite (tilt / size / dotmatrix, 2x2 mat x light, pedestal)."""
+    specs = [
+        ("SF_A0_basic_25deg_large", "Armor base: legacy 195x155mm plate @ 25.21 deg tilt", "B", "rules_2027_8car", "basic", "legacy_4p3m", "legacy", True, 20.0, 22, 5.5, 60.0),
+        ("SF_A1_basic_15deg_large", "Armor tilt only: 195x155mm plate @ 15.0 deg tilt", "B", "rules_2027_8car", "angle15_large", "legacy_4p3m", "legacy", True, 20.0, 22, 5.5, 60.0),
+        ("SF_A2_basic_15deg_small", "Armor size only: S120 140x125mm plate @ 15.0 deg tilt", "B", "rules_2027_8car", "angle15", "legacy_4p3m", "legacy", True, 20.0, 22, 5.5, 60.0),
+        ("SF_A3_basic_15deg_dotmatrix", "Armor texture only: 140x125mm @ 15.0 deg + 16x16 dotmatrix", "B", "rules_2027_8car", "dotmatrix", "legacy_4p3m", "legacy", True, 20.0, 22, 5.5, 60.0),
+        ("SF_M0_cad_legacy", "2x2 base: neutral CAD meshes + legacy lighting", "B", "rules_2027_8car", "cad", "legacy_4p3m", "legacy", True, 20.0, 22, 5.5, 60.0),
+        ("SF_M1_cad_realistic", "2x2 light only: neutral CAD meshes + realistic lighting", "B", "rules_2027_8car", "cad", "legacy_4p3m", "realistic", True, 20.0, 22, 5.5, 60.0),
+        ("SF_M2_cadmat_legacy", "2x2 mat only: PBR-like CAD materials + legacy lighting", "B", "rules_2027_8car", "cad_mat", "legacy_4p3m", "legacy", True, 20.0, 22, 5.5, 60.0),
+        ("SF_M3_cadmat_realistic", "2x2 both: PBR-like CAD materials + realistic lighting", "B", "rules_2027_8car", "cad_mat", "legacy_4p3m", "realistic", True, 20.0, 22, 5.5, 60.0),
+        ("SF_C0_s98_nopedestal", "Cam base: RM27 S98 3.78m pose without pedestal/railing", "B", "rules_2027_8car", "basic", "rm27_s98_nopedestal", "legacy", True, 20.0, 22, 5.5, 60.0),
+        ("SF_C1_s98_withpedestal", "Cam railing only: RM27 S98 3.78m pose with pedestal/railing", "B", "rules_2027_8car", "basic", "rm27_s98", "legacy", True, 20.0, 22, 5.5, 60.0),
+    ]
+    out: List[AblationVariant] = []
+    for i, (vid, desc, side, sc, rp_name, cp_name, lp_name, frz, gr, mfr, hold_s, max_s) in enumerate(specs):
+        out.append(
+            AblationVariant(
+                variant_id=vid,
+                description=desc,
+                side=side,
+                scene=sc,
+                robot_profile=rp_name,
+                camera_profile=cp_name,
+                lighting_profile=lp_name,
+                freeze=frz,
+                gt_rate=gr,
+                min_eval_frames=mfr,
+                active_hold_s=hold_s,
+                max_wall_s=max_s,
+                ros_domain_id=base_domain_id + i,
+                gazebo_port=base_gazebo_port + i,
+            )
+        )
+    return out
 
 
-def _sample_proc_resources(run_tag: str) -> Dict[str, float]:
-    """Sample CPU% and RSS MB for gzserver & radar_vision_cpp belonging to run_tag."""
-    res = {"gz_cpu_pct": 0.0, "gz_rss_mb": 0.0, "cpp_cpu_pct": 0.0, "cpp_rss_mb": 0.0}
+def build_v6_recheck_variants(
+    *,
+    base_domain_id: int = 221,
+    base_gazebo_port: int = 19221,
+) -> List[AblationVariant]:
+    """Fresh V6 suite: 3x Blue/Red freeze + 3x Blue/Red >=60s continuous sim-time patrol."""
+    out: List[AblationVariant] = []
+    idx = 0
+    for side, sname in (("B", "blue"), ("R", "red")):
+        for rep in (1, 2, 3):
+            out.append(
+                AblationVariant(
+                    variant_id=f"V6_{sname}_freeze_rep{rep}",
+                    description=f"Fresh V6 {sname} freeze replicate {rep}/3 (cad_mat + rm27_s98 + realistic)",
+                    side=side,
+                    scene="rules_2027_8car",
+                    robot_profile="cad_mat",
+                    camera_profile="rm27_s98",
+                    lighting_profile="realistic",
+                    freeze=True,
+                    gt_rate=20.0,
+                    min_eval_frames=24,
+                    active_hold_s=6.0,
+                    max_wall_s=65.0,
+                    ros_domain_id=base_domain_id + idx,
+                    gazebo_port=base_gazebo_port + idx,
+                    min_sim_elapsed_s=0.0,
+                )
+            )
+            idx += 1
+    for side, sname in (("B", "blue"), ("R", "red")):
+        for rep in (1, 2, 3):
+            out.append(
+                AblationVariant(
+                    variant_id=f"V6_{sname}_patrol_rep{rep}",
+                    description=f"Fresh V6 {sname} patrol replicate {rep}/3 (>=60s sim after stable)",
+                    side=side,
+                    scene="rules_2027_8car",
+                    robot_profile="cad_mat",
+                    camera_profile="rm27_s98",
+                    lighting_profile="realistic",
+                    freeze=False,
+                    gt_rate=40.0,
+                    min_eval_frames=28,
+                    active_hold_s=10.0,
+                    max_wall_s=240.0,
+                    ros_domain_id=base_domain_id + idx,
+                    gazebo_port=base_gazebo_port + idx,
+                    min_sim_elapsed_s=60.0,
+                )
+            )
+            idx += 1
+    return out
+
+
+def _read_last_gt_stamp_ns(gt_path: Path) -> Optional[int]:
+    if not gt_path.is_file():
+        return None
     try:
-        out = subprocess.check_output(["ps", "-eo", "pcpu,rss,args"], text=True, timeout=3.0)
+        with gt_path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            if size <= 0:
+                return None
+            fh.seek(max(0, size - 8192), os.SEEK_SET)
+            chunk = fh.read().decode("utf-8", errors="ignore")
+        for ln in reversed(chunk.splitlines()):
+            s = ln.strip()
+            if not s:
+                continue
+            try:
+                j = json.loads(s)
+            except json.JSONDecodeError:
+                continue
+            if j.get("stamp_ns") is not None:
+                return int(j["stamp_ns"])
+    except OSError:
+        return None
+    return None
+
+
+def _match_ps_line(
+    line: str,
+    run_tag: str,
+    world_path: Optional[Path] = None,
+) -> Optional[Tuple[str, int, float, float]]:
+    parts = line.strip().split(None, 4)
+    if len(parts) < 5:
+        return None
+    pid_s, pcpu_s, rss_s, comm, args = parts
+    comm_l = comm.strip().lower()
+    if comm_l in ("xvfb-run", "bash", "sh", "dash"):
+        return None
+    argv0 = args.strip().split(None, 1)[0] if args.strip() else ""
+    base0 = os.path.basename(argv0).lower()
+    if base0 in ("xvfb-run", "bash", "sh", "dash"):
+        return None
+    try:
+        pid = int(pid_s)
+        pcpu = float(pcpu_s)
+        rss_mb = float(rss_s) / 1024.0
+    except ValueError:
+        return None
+
+    world_str = str(world_path) if world_path is not None else None
+    if comm_l == "radar_vision_cpp" or base0 == "radar_vision_cpp":
+        if run_tag in args:
+            return ("cpp", pid, pcpu, rss_mb)
+    if comm_l == "gzserver" or base0 == "gzserver":
+        if run_tag in args or (world_str is not None and world_str in args):
+            return ("gz", pid, pcpu, rss_mb)
+    return None
+
+
+def _sample_proc_resources(run_tag: str, world_path: Optional[Path] = None) -> Dict[str, Any]:
+    """Sample CPU% and RSS MB for real gzserver (skipping xvfb-run) & radar_vision_cpp."""
+    res: Dict[str, Any] = {
+        "gz_cpu_pct": 0.0,
+        "gz_rss_mb": 0.0,
+        "cpp_cpu_pct": 0.0,
+        "cpp_rss_mb": 0.0,
+        "gz_pids": [],
+        "cpp_pids": [],
+    }
+    try:
+        out = subprocess.check_output(["ps", "-eo", "pid,pcpu,rss,comm,args"], text=True, timeout=3.0)
     except Exception:
         return res
     for ln in out.splitlines()[1:]:
-        parts = ln.strip().split(None, 2)
-        if len(parts) < 3:
+        hit = _match_ps_line(ln, run_tag, world_path=world_path)
+        if hit is None:
             continue
-        pcpu_s, rss_s, args = parts
-        if run_tag not in args and "gzserver" not in args:
-            continue
-        try:
-            pcpu = float(pcpu_s)
-            rss_mb = float(rss_s) / 1024.0
-        except ValueError:
-            continue
-        if "radar_vision_cpp" in args and run_tag in args:
+        kind, pid, pcpu, rss_mb = hit
+        if kind == "cpp":
             res["cpp_cpu_pct"] += pcpu
             res["cpp_rss_mb"] += rss_mb
-        elif "gzserver" in args and run_tag in args:
+            res["cpp_pids"].append(pid)
+        elif kind == "gz":
             res["gz_cpu_pct"] += pcpu
             res["gz_rss_mb"] += rss_mb
+            res["gz_pids"].append(pid)
     return res
+
+
+def extract_sdf_summary(vdir: Path, variant: AblationVariant) -> Dict[str, Any]:
+    side_key = "blue" if variant.side == "B" else "red"
+    prefix = "r" if variant.side == "B" else "b"
+    world_path = vdir / "run" / "worlds" / f"rmuc2027_radar_{side_key}.world"
+    rob_path = vdir / "run" / "models" / f"rm_robot_{prefix}1" / "model.sdf"
+    if not rob_path.is_file():
+        rob_path = REPO_ROOT / "sim" / "gazebo" / "models" / f"rm_robot_{prefix}1" / "model.sdf"
+
+    info: Dict[str, Any] = {
+        "world_sdf_path": str(world_path) if world_path.is_file() else None,
+        "robot_sdf_path": str(rob_path) if rob_path.is_file() else None,
+        "armor_tilt_deg": None,
+        "armor_size_wh_m": None,
+        "uses_dotmatrix_material": False,
+        "cull_hardware_none_count": 0,
+        "camera_pose": None,
+        "camera_hfov": None,
+        "camera_resolution": None,
+        "has_pedestal_model": False,
+        "lighting_ambient": None,
+        "lighting_shadows": None,
+        "robot_profile": variant.robot_profile,
+        "camera_profile": variant.camera_profile,
+        "lighting_profile": variant.lighting_profile,
+    }
+    if world_path.is_file():
+        wtxt = world_path.read_text(encoding="utf-8", errors="ignore")
+        info["has_pedestal_model"] = ("radar_pedestal" in wtxt)
+        try:
+            wroot = ET.fromstring(wtxt)
+            cam_el = wroot.find(".//sensor[@type='camera']")
+            if cam_el is not None:
+                hf = cam_el.findtext("camera/horizontal_fov")
+                cw = cam_el.findtext("camera/image/width")
+                ch = cam_el.findtext("camera/image/height")
+                if hf is not None:
+                    info["camera_hfov"] = round(float(hf), 6)
+                if cw is not None and ch is not None:
+                    info["camera_resolution"] = [int(cw), int(ch)]
+            for mdl in wroot.findall(".//model"):
+                if "radar_camera" in (mdl.attrib.get("name") or ""):
+                    ptxt = mdl.findtext("pose")
+                    if ptxt:
+                        info["camera_pose"] = [round(float(x), 4) for x in ptxt.split()]
+                    break
+            if info["camera_pose"] is None:
+                for inc in wroot.findall(".//include"):
+                    uri = inc.findtext("uri") or ""
+                    if "radar_camera" in uri:
+                        ptxt = inc.findtext("pose")
+                        if ptxt:
+                            info["camera_pose"] = [round(float(x), 4) for x in ptxt.split()]
+                        break
+            if info["camera_hfov"] is None or info["camera_resolution"] is None:
+                cprof = scp.get_camera_profile(variant.camera_profile)
+                info["camera_hfov"] = round(float(cprof.hfov), 6)
+                info["camera_resolution"] = [int(cprof.width), int(cprof.height)]
+            amb = wroot.findtext(".//scene/ambient")
+            if amb:
+                info["lighting_ambient"] = [round(float(x), 4) for x in amb.split()]
+            shd = wroot.findtext(".//scene/shadows")
+            if shd is not None:
+                info["lighting_shadows"] = (shd.strip().lower() in ("1", "true"))
+        except ET.ParseError:
+            pass
+
+    if rob_path.is_file():
+        rtxt = rob_path.read_text(encoding="utf-8", errors="ignore")
+        info["uses_dotmatrix_material"] = ("dotmatrix" in rtxt.lower())
+        try:
+            rroot = ET.fromstring(rtxt)
+            plate = rroot.find(".//visual[@name='armor_front_plate']")
+            if plate is not None:
+                sz = plate.findtext("geometry/box/size")
+                pt = plate.findtext("pose")
+                if sz:
+                    dims = [float(x) for x in sz.split()]
+                    if len(dims) == 3:
+                        sdims = sorted(dims, reverse=True)
+                        info["armor_size_wh_m"] = [round(sdims[0], 4), round(sdims[1], 4)]
+                if pt:
+                    vals = [float(x) for x in pt.split()]
+                    if len(vals) == 6:
+                        info["armor_tilt_deg"] = round(abs(math.degrees(vals[4])), 3)
+                        info["armor_front_xyz_m"] = [round(vals[0], 4), round(vals[1], 4), round(vals[2], 4)]
+        except ET.ParseError:
+            pass
+
+    mat_dir = vdir / "run" / "models"
+    if mat_dir.is_dir():
+        cnt = 0
+        for mp in mat_dir.rglob("*.material"):
+            cnt += mp.read_text(encoding="utf-8", errors="ignore").count("cull_hardware none")
+        info["cull_hardware_none_count"] = cnt
+    return info
+
+
+def compute_sdf_diffs(results: List[Dict[str, Any]]) -> Dict[str, Any]:
+    by_id = {r["variant_id"]: r.get("sdf_params") or {} for r in results}
+    pairs = [
+        ("SF_A0_basic_25deg_large", "SF_A1_basic_15deg_large"),
+        ("SF_A1_basic_15deg_large", "SF_A2_basic_15deg_small"),
+        ("SF_A2_basic_15deg_small", "SF_A3_basic_15deg_dotmatrix"),
+        ("SF_M0_cad_legacy", "SF_M1_cad_realistic"),
+        ("SF_M0_cad_legacy", "SF_M2_cadmat_legacy"),
+        ("SF_M0_cad_legacy", "SF_M3_cadmat_realistic"),
+        ("SF_C0_s98_nopedestal", "SF_C1_s98_withpedestal"),
+    ]
+    ignore = {"world_sdf_path", "robot_sdf_path", "robot_profile", "camera_profile", "lighting_profile"}
+    diffs: Dict[str, Any] = {}
+    for a, b in pairs:
+        if a not in by_id or b not in by_id:
+            continue
+        da, db = by_id[a], by_id[b]
+        changed: Dict[str, Any] = {}
+        for k in sorted((set(da.keys()) | set(db.keys())) - ignore):
+            if da.get(k) != db.get(k):
+                changed[k] = {"from": da.get(k), "to": db.get(k)}
+        diffs[f"{a}__vs__{b}"] = changed
+    return diffs
 
 
 def _stop_process_group(proc: subprocess.Popen[Any]) -> None:
@@ -271,7 +569,14 @@ def _summarize_errs(vals: List[float]) -> Dict[str, Any]:
     }
 
 
-def _parse_runtime_log(log_path: Path, gt_path: Path, diag_path: Path, res_samples: List[Dict[str, float]], active_wall_s: float) -> Dict[str, Any]:
+def _count_lines(path: Path) -> int:
+    if not path.is_file():
+        return 0
+    with path.open("r", encoding="utf-8") as fh:
+        return sum(1 for ln in fh if ln.strip())
+
+
+def _parse_runtime_log(log_path: Path, gt_path: Path, diag_path: Path, res_samples: List[Dict[str, Any]], active_wall_s: float) -> Dict[str, Any]:
     text = log_path.read_text(encoding="utf-8", errors="ignore") if log_path.is_file() else ""
     cpp_fps = None
     m_fps = re.search(r"avg total=[\d.]+\s*ms\s*\(([\d.]+)\s*FPS\)", text)
@@ -320,6 +625,8 @@ def _parse_runtime_log(log_path: Path, gt_path: Path, diag_path: Path, res_sampl
         vals = [s[key] for s in res_samples if s[key] > 0.0]
         return round(sum(vals) / len(vals), 2) if vals else None
 
+    gz_pids = sorted({int(p) for s in res_samples for p in (s.get("gz_pids") or [])})
+    cpp_pids = sorted({int(p) for s in res_samples for p in (s.get("cpp_pids") or [])})
     return {
         "rtf_estimate": rtf,
         "sim_span_s": round(sim_span_s, 3) if sim_span_s is not None else None,
@@ -332,8 +639,10 @@ def _parse_runtime_log(log_path: Path, gt_path: Path, diag_path: Path, res_sampl
         "gpu_used": bool(ov_devices and "GPU" in ov_devices),
         "gzserver_cpu_pct_avg": _avg("gz_cpu_pct"),
         "gzserver_rss_mb_avg": _avg("gz_rss_mb"),
+        "gzserver_pids": gz_pids,
         "cpp_cpu_pct_avg": _avg("cpp_cpu_pct"),
         "cpp_rss_mb_avg": _avg("cpp_rss_mb"),
+        "cpp_pids": cpp_pids,
         "resource_samples": len(res_samples),
     }
 
@@ -402,11 +711,14 @@ def evaluate_variant_files(
 
     # Pixel-matched G0/G1/G2 records collected strictly using exact proj_input_px
     g_samples: List[Dict[str, Any]] = []
-    cal_dir = vdir / "run" / "worlds"
-    if not (cal_dir / f"arrays_sim_{'blue' if variant.side == 'B' else 'red'}.npy").is_file():
-        cal_dir = REPO_ROOT / "sim" / "calibration"
     side_key = "blue" if variant.side == "B" else "red"
-    h_arr = np.load(str(cal_dir / f"arrays_sim_{side_key}.npy"))
+    cal_dir = vdir / "run" / "worlds"
+    cal_path = cal_dir / f"arrays_sim_{side_key}.npy"
+    if not cal_path.is_file():
+        if variant.camera_profile != "legacy_4p3m":
+            raise FileNotFoundError(f"Non-default camera profile {variant.camera_profile!r} missing isolated calibration {cal_path}")
+        cal_path = REPO_ROOT / "sim" / "calibration" / f"arrays_sim_{side_key}.npy"
+    h_arr = np.load(str(cal_path))
     mask_img = cv2.imread(str(REPO_ROOT / "assets/maps/2027/map_mask27.png"))
     g0_proj = e2.Homography2LayerProjector(variant.side, h_pair=h_arr, mask_img=mask_img) if mask_img is not None else None
 
@@ -589,6 +901,17 @@ def evaluate_variant_files(
         for t, v in sorted(by_target.items())
     }
 
+    v2_metrics = sve.evaluate_run_v2(
+        vdir,
+        side=variant.side,
+        robot_profile=variant.robot_profile,
+        camera_profile=variant.camera_profile,
+        field_audit=field_audit,
+        field_scene=(g2_bundle[0] if g2_bundle is not None else None),
+        g2_bundle=g2_bundle,
+        require_isolated_cal=(variant.camera_profile != "legacy_4p3m"),
+    )
+
     return {
         "variant_id": variant.variant_id,
         "description": variant.description,
@@ -600,6 +923,9 @@ def evaluate_variant_files(
             "lighting_profile": variant.lighting_profile,
             "freeze": variant.freeze,
             "gt_rate": variant.gt_rate,
+            "seed": DEFAULT_SEED,
+            "headless": True,
+            "min_sim_elapsed_s": variant.min_sim_elapsed_s,
         },
         "eval_e2e": {
             "frames": eval_summary.get("frames"),
@@ -644,6 +970,7 @@ def evaluate_variant_files(
         "strata_distance": dist_out,
         "per_target": target_out,
         "geometry_pixel_matched": geom_comp,
+        "v2_metrics": v2_metrics,
     }
 
 
@@ -688,11 +1015,15 @@ def run_variant(
     if variant.freeze:
         cmd.append("--freeze")
 
-    print(f"[Ablation] Starting {variant.variant_id} (side={variant.side} robot={variant.robot_profile} cam={variant.camera_profile} light={variant.lighting_profile} freeze={variant.freeze})...", flush=True)
+    print(f"[Ablation] Starting {variant.variant_id} (side={variant.side} robot={variant.robot_profile} cam={variant.camera_profile} light={variant.lighting_profile} freeze={variant.freeze} min_sim={variant.min_sim_elapsed_s}s)...", flush=True)
+    side_key = "blue" if variant.side == "B" else "red"
+    world_path = run_dir / "worlds" / f"rmuc2027_radar_{side_key}.world"
     t0 = time.monotonic()
     first_eval_t: Optional[float] = None
+    stable_stamp_ns: Optional[int] = None
+    sim_elapsed_after_stable_s = 0.0
     last_sample_t = 0.0
-    res_samples: List[Dict[str, float]] = []
+    res_samples: List[Dict[str, Any]] = []
 
     with log_path.open("w", encoding="utf-8") as fh:
         proc = subprocess.Popen(cmd, cwd=str(REPO_ROOT), stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
@@ -702,10 +1033,21 @@ def run_variant(
                 n_eval = _count_lines(eval_path)
                 if n_eval > 0 and first_eval_t is None:
                     first_eval_t = now
+                    stable_stamp_ns = _read_last_gt_stamp_ns(gt_path)
+                if stable_stamp_ns is not None:
+                    cur_ns = _read_last_gt_stamp_ns(gt_path)
+                    if cur_ns is not None and cur_ns >= stable_stamp_ns:
+                        sim_elapsed_after_stable_s = (cur_ns - stable_stamp_ns) / 1e9
                 if first_eval_t is not None and (now - last_sample_t) >= 1.0:
-                    res_samples.append(_sample_proc_resources(run_tag))
+                    res_samples.append(_sample_proc_resources(run_tag, world_path=world_path))
                     last_sample_t = now
-                if n_eval >= variant.min_eval_frames and first_eval_t is not None and (now - first_eval_t) >= variant.active_hold_s:
+                sim_ok = (variant.min_sim_elapsed_s <= 0.0) or (sim_elapsed_after_stable_s >= variant.min_sim_elapsed_s)
+                if (
+                    n_eval >= variant.min_eval_frames
+                    and first_eval_t is not None
+                    and (now - first_eval_t) >= variant.active_hold_s
+                    and sim_ok
+                ):
                     break
                 if proc.poll() is not None:
                     break
@@ -720,30 +1062,39 @@ def run_variant(
     _save_lossless_png_from_diag(diag_dir, png_path, pick="mid")
 
     res = evaluate_variant_files(variant, vdir, field_audit=field_audit, g2_bundle=g2_bundle)
-    res["runtime"] = _parse_runtime_log(log_path, gt_path, diag_dir / "diag_frames.jsonl", res_samples, active_wall_s)
+    rt_info = _parse_runtime_log(log_path, gt_path, diag_dir / "diag_frames.jsonl", res_samples, active_wall_s)
+    rt_info["sim_elapsed_after_stable_s"] = round(sim_elapsed_after_stable_s, 3)
+    res["runtime"] = rt_info
+    res["sdf_params"] = extract_sdf_summary(vdir, variant)
     res["screenshot_png"] = str(png_path) if png_path.is_file() else None
     (vdir / "summary.json").write_text(json.dumps(res, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     ev = res["eval_e2e"]
     di = res["detection_and_identity"]
     rt = res["runtime"]
     print(
-        f"[Ablation] Done {variant.variant_id}: frames={ev['frames']} car_rec={di['car_recall']} "
-        f"armor_rec={di['armor_recall']} id_acc={di['id_accuracy']} cov={ev['coverage']} "
-        f"mean={ev['mean_cm']}cm p95={ev['p95_cm']}cm rtf={rt['rtf_estimate']} fps={rt['cpp_inference_fps']}",
+        f"[Ablation] Done {variant.variant_id}: frames={ev['frames']} sim_after={rt['sim_elapsed_after_stable_s']}s "
+        f"gz_cpu={rt['gzserver_cpu_pct_avg']} gz_rss={rt['gzserver_rss_mb_avg']}MB "
+        f"cov={ev['coverage']} mean={ev['mean_cm']}cm p95={ev['p95_cm']}cm rtf={rt['rtf_estimate']} fps={rt['cpp_inference_fps']}",
         flush=True,
     )
     return res
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="Run Stage 4 V0-V6 single-factor visual realism ablation")
+    ap = argparse.ArgumentParser(description="Run Stage 4 visual realism ablation & recheck suites")
+    ap.add_argument("--suite", choices=("legacy_v0_v6", "single_factor", "v6_recheck"), default="legacy_v0_v6")
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     ap.add_argument("--only", nargs="*", default=None, help="Run subset of variant IDs")
     ap.add_argument("--skip-g2", action="store_true", help="Skip Open3D BVH G2 projector comparison")
     args = ap.parse_args(argv)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    variants = build_ablation_variants()
+    if args.suite == "single_factor":
+        variants = build_single_factor_variants()
+    elif args.suite == "v6_recheck":
+        variants = build_v6_recheck_variants()
+    else:
+        variants = build_ablation_variants()
     if args.only:
         allow = set(args.only)
         variants = [v for v in variants if v.variant_id in allow]
@@ -763,12 +1114,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     report = {
         "schema": "uprising.radar.stage4_ablation.v1",
+        "v2_schema": "uprising.radar.stage4_ablation.v2",
+        "suite": args.suite,
+        "seed": DEFAULT_SEED,
         "is_sim_only": True,
         "generated_at_epoch_s": round(time.time(), 3),
         "model_weights": {
-            "car": "models/car_openvino_model/car.xml",
-            "armor": "models/armor_batch_openvino_model/armor_batch.xml",
+            "car": MODEL_WEIGHT_REL_PATHS["car_xml"],
+            "armor": MODEL_WEIGHT_REL_PATHS["armor_xml"],
         },
+        "model_weights_sha256": compute_model_weight_hashes(),
+        "sdf_diffs": compute_sdf_diffs(results),
         "variants": results,
     }
     out_json = args.out_dir / "ablation_report.json"

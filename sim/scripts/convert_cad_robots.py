@@ -128,7 +128,7 @@ def box_triangles(bounds: Tuple[float, float, float, float, float, float]) -> np
     )
 
 
-def decimate_triangles(tris: np.ndarray, target_tris: int) -> np.ndarray:
+def decimate_triangles(tris: np.ndarray, target_tris: int, *, boundary_weight: float = 0.0) -> np.ndarray:
     """Decimate triangle soup cleanly via progressive vertex clustering + quadric decimation."""
     import open3d as o3d
 
@@ -154,9 +154,9 @@ def decimate_triangles(tris: np.ndarray, target_tris: int) -> np.ndarray:
     mesh.remove_duplicated_triangles()
     mesh.remove_degenerate_triangles()
 
-    vc_cap = max(int(target_tris * 2), 12000)
+    vc_cap = max(int(target_tris * 1.8), 12000)
     if len(mesh.triangles) > int(target_tris * 1.5):
-        for vs in (0.004, 0.006, 0.008, 0.010, 0.013, 0.016, 0.020, 0.025, 0.032, 0.040):
+        for vs in (0.003, 0.004, 0.005, 0.006, 0.007, 0.009, 0.011, 0.014, 0.018, 0.024, 0.032, 0.040):
             cand = mesh.simplify_vertex_clustering(
                 voxel_size=vs,
                 contraction=o3d.geometry.SimplificationContraction.Quadric,
@@ -171,7 +171,7 @@ def decimate_triangles(tris: np.ndarray, target_tris: int) -> np.ndarray:
     if len(mesh.triangles) > target_tris:
         simp = mesh.simplify_quadric_decimation(
             target_number_of_triangles=int(target_tris),
-            boundary_weight=0.0,
+            boundary_weight=float(boundary_weight),
         )
         simp.remove_duplicated_triangles()
         simp.remove_degenerate_triangles()
@@ -180,7 +180,7 @@ def decimate_triangles(tris: np.ndarray, target_tris: int) -> np.ndarray:
 
     # Final safety guard if non-manifold slivers still keep count above target
     if len(mesh.triangles) > int(target_tris * 1.25):
-        for vs in (0.012, 0.018, 0.026, 0.036, 0.050):
+        for vs in (0.010, 0.014, 0.018, 0.026, 0.036, 0.050):
             cand = mesh.simplify_vertex_clustering(
                 voxel_size=vs,
                 contraction=o3d.geometry.SimplificationContraction.Average,
@@ -599,10 +599,11 @@ def _extract_dynamicx_buckets(cache_dir: Path, role: str) -> Dict[str, np.ndarra
 def _post_decimation_additions(role: str) -> Dict[str, np.ndarray]:
     """Low-poly crisp structural additions appended AFTER decimation so they never collapse."""
     if role == "1":
-        # Compact 42mm heavy turret module proxy above Artisans 2026 yaw hub (z=0.415..0.545m)
+        # Compact 42mm heavy turret module proxy + yaw pedestal anchored to Artisans 2026 deck (z=0.240..0.545m)
+        pedestal = box_triangles((-0.075, 0.065, -0.075, 0.075, 0.240, 0.420))
         turret_shroud = box_triangles((-0.14, 0.12, -0.11, 0.11, 0.415, 0.545))
         barrel_box = box_triangles((0.10, 0.34, -0.025, 0.025, 0.465, 0.515))
-        return {"dark": np.concatenate([turret_shroud, barrel_box], axis=0)}
+        return {"dark": np.concatenate([pedestal, turret_shroud, barrel_box], axis=0)}
     if role == "3":
         # Slim recessed bumper rails around base frame for S127 wall protection
         b_rails = [
@@ -616,7 +617,7 @@ def _post_decimation_additions(role: str) -> Dict[str, np.ndarray]:
         # Distinct external mechanical fairings extending beyond DynamicX guard ring:
         #   - Wide side sponsons/fenders + boxy front/rear bumper plates
         #   - Rear supercapacitor backpack on deck
-        #   - Raised wide armored turret cowl + auxiliary top lidar pod (z_max=0.558m)
+        #   - Raised wide armored turret cowl + auxiliary top lidar pod (z_max=0.558m) + gimbal neck anchor
         skirts = [
             box_triangles((-0.275, 0.275, -0.335, -0.290, 0.055, 0.135)),
             box_triangles((-0.275, 0.275, 0.290, 0.335, 0.055, 0.135)),
@@ -624,11 +625,24 @@ def _post_decimation_additions(role: str) -> Dict[str, np.ndarray]:
             box_triangles((-0.305, -0.265, -0.335, 0.335, 0.055, 0.125)),
         ]
         supercap = box_triangles((-0.255, -0.115, -0.135, 0.135, 0.245, 0.365))
+        gimbal_neck = box_triangles((-0.055, 0.045, -0.055, 0.055, 0.240, 0.380))
         turret_cowl = box_triangles((-0.155, 0.105, -0.125, 0.125, 0.375, 0.515))
         top_lidar_pod = box_triangles((-0.080, 0.050, -0.070, 0.070, 0.515, 0.558))
         return {
             "shell": np.concatenate(skirts + [turret_cowl], axis=0),
-            "dark": np.concatenate([supercap, top_lidar_pod], axis=0),
+            "dark": np.concatenate([supercap, gimbal_neck, top_lidar_pod], axis=0),
+        }
+    if role == "7":
+        # Internal opaque structural core proxies strictly inside SaltWave diamond chassis & gimbal envelope
+        # (all well inside +-0.278m armor mounts and z>=0.095m above wheels; outer bbox/IoU silhouette unchanged)
+        chassis_core = box_triangles((-0.175, 0.175, -0.175, 0.175, 0.095, 0.215))
+        gimbal_core = box_triangles((-0.095, 0.105, -0.085, 0.085, 0.420, 0.535))
+        cross_x = box_triangles((-0.220, 0.220, -0.100, 0.100, 0.105, 0.195))
+        cross_y = box_triangles((-0.100, 0.100, -0.220, 0.220, 0.105, 0.195))
+        slip_mast = box_triangles((-0.065, 0.065, -0.065, 0.065, 0.210, 0.440))
+        return {
+            "carbon": np.concatenate([chassis_core, gimbal_core], axis=0),
+            "dark": np.concatenate([cross_x, cross_y, slip_mast], axis=0),
         }
     return {}
 
@@ -640,7 +654,7 @@ ROLE_LOD_BUDGET: Dict[str, Tuple[int, int]] = {
     "1": (26000, 9000),
     "3": (22000, 8000),
     "4": (24000, 8500),
-    "7": (28000, 10000),
+    "7": (44000, 14000),
 }
 
 ROLE_ROBOT_METADATA: Dict[str, Dict[str, Any]] = {
@@ -805,8 +819,9 @@ def convert_all(
                 frac = max(0.05, float(len(r_tris)) / max(1, orig_raw_count))
                 t0_target = max(24, int(round(lod0_budget * frac)))
                 t1_target = max(16, int(round(lod1_budget * frac)))
-                d0 = decimate_triangles(r_tris, t0_target)
-                d1 = decimate_triangles(r_tris, t1_target)
+                bw = 1.0 if role == "7" else 0.0
+                d0 = decimate_triangles(r_tris, t0_target, boundary_weight=bw)
+                d1 = decimate_triangles(r_tris, t1_target, boundary_weight=bw)
             else:
                 d0 = np.zeros((0, 3, 3), dtype=np.float64)
                 d1 = np.zeros((0, 3, 3), dtype=np.float64)

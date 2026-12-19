@@ -218,18 +218,18 @@ def build_robot_model_sdf(
         for wn, wx, wy, wz in wheels
     )
 
-    if robot_profile == "basic":
-        # Legacy: 4 armor plates around chassis, pitched -0.44 rad (~25.21 deg upward tilt)
+    if robot_profile in ("basic", "angle15_large"):
+        # Legacy large armor housing (195x155mm), varying ONLY tilt: -0.44 rad (~25.21 deg) vs S120 -15.0 deg
         armors = [
             ("front", 0.315, 0.0, 0.175, 0.0),
             ("back", -0.315, 0.0, 0.175, math.pi),
             ("left", 0.0, 0.275, 0.175, math.pi / 2.0),
             ("right", 0.0, -0.275, 0.175, -math.pi / 2.0),
         ]
+        p = -0.44 if robot_profile == "basic" else -math.radians(15.0)
         armor_xml_parts = []
         for side_name, ax, ay, az, ayaw in armors:
             ca, sa = math.cos(ayaw), math.sin(ayaw)
-            p = -0.44
 
             def world_off(lx: float, ly: float, lz: float) -> tuple[float, float, float]:
                 xp = lx * math.cos(p) + lz * math.sin(p)

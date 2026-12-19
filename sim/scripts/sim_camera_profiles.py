@@ -104,9 +104,49 @@ RM27_S98_PROFILE = CameraProfile(
     },
 )
 
+RM27_S98_NOPEDESTAL_PROFILE = CameraProfile(
+    name="rm27_s98_nopedestal",
+    source_status="single_factor_ablation_s98_pose_without_pedestal",
+    notes=(
+        "Exact same camera pose/intrinsics as rm27_s98 (|X|=14.68m, Z=3.78m, pitch=0.34rad) "
+        "with has_pedestal=False strictly for single-factor railing/pedestal ablation."
+    ),
+    width=1600,
+    height=1000,
+    hfov=1.24,
+    fps=20.0,
+    dist_coeffs=(0.0, 0.0, 0.0, 0.0, 0.0),
+    poses=dict(RM27_S98_PROFILE.poses),
+    has_pedestal=False,
+    pedestal_spec=dict(RM27_S98_PROFILE.pedestal_spec),
+)
+
+RM27_S98_RAILING_POSITIVE_TEST_PROFILE = CameraProfile(
+    name="rm27_s98_railing_positive_test",
+    source_status="test_only_positive_control_below_railing",
+    notes=(
+        "Test-only positive control lowering camera behind the 3.50m railing (Z=3.20m) "
+        "to confirm railing/pedestal occlusion raycasting detects real obstructions. "
+        "Never use as a competition/formal simulation profile."
+    ),
+    width=1600,
+    height=1000,
+    hfov=1.24,
+    fps=20.0,
+    dist_coeffs=(0.0, 0.0, 0.0, 0.0, 0.0),
+    poses={
+        "blue": (14.68, 0.0, 3.20, 0.0, 0.34, math.pi),
+        "red": (-14.68, 0.0, 3.20, 0.0, 0.34, 0.0),
+    },
+    has_pedestal=True,
+    pedestal_spec=dict(RM27_S98_PROFILE.pedestal_spec),
+)
+
 BUILTIN_CAMERA_PROFILES: Dict[str, CameraProfile] = {
     "legacy_4p3m": LEGACY_4P3M_PROFILE,
     "rm27_s98": RM27_S98_PROFILE,
+    "rm27_s98_nopedestal": RM27_S98_NOPEDESTAL_PROFILE,
+    "rm27_s98_railing_positive_test": RM27_S98_RAILING_POSITIVE_TEST_PROFILE,
 }
 
 

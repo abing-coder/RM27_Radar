@@ -44,6 +44,8 @@ material RM27/CadNeutral
     pass
     {
       lighting on
+      cull_hardware none
+      cull_software none
       ambient 0.24 0.25 0.27 1
       diffuse 0.34 0.35 0.38 1
       specular 0.08 0.08 0.08 1 12
@@ -58,6 +60,8 @@ material RM27/CadNeutralDark
     pass
     {
       lighting on
+      cull_hardware none
+      cull_software none
       ambient 0.14 0.15 0.16 1
       diffuse 0.20 0.21 0.23 1
       specular 0.05 0.05 0.05 1 10
@@ -72,6 +76,8 @@ material RM27/BrushedAlum
     pass
     {
       lighting on
+      cull_hardware none
+      cull_software none
       ambient 0.42 0.44 0.47 1
       diffuse 0.64 0.66 0.70 1
       specular 0.42 0.44 0.48 1 36
@@ -86,6 +92,8 @@ material RM27/CarbonFiber
     pass
     {
       lighting on
+      cull_hardware none
+      cull_software none
       ambient 0.14 0.15 0.17 1
       diffuse 0.22 0.23 0.26 1
       specular 0.26 0.27 0.29 1 32
@@ -100,6 +108,8 @@ material RM27/MatteRubber
     pass
     {
       lighting on
+      cull_hardware none
+      cull_software none
       ambient 0.040 0.042 0.045 1
       diffuse 0.060 0.062 0.065 1
       specular 0.03 0.03 0.03 1 8
@@ -114,6 +124,8 @@ material RM27/DarkAnodized
     pass
     {
       lighting on
+      cull_hardware none
+      cull_software none
       ambient 0.11 0.115 0.125 1
       diffuse 0.16 0.17 0.18 1
       specular 0.20 0.21 0.23 1 24
@@ -128,6 +140,8 @@ material RM27/RedShell
     pass
     {
       lighting on
+      cull_hardware none
+      cull_software none
       ambient 0.40 0.06 0.06 1
       diffuse 0.58 0.08 0.08 1
       specular 0.14 0.10 0.10 1 18
@@ -142,6 +156,8 @@ material RM27/BlueShell
     pass
     {
       lighting on
+      cull_hardware none
+      cull_software none
       ambient 0.06 0.14 0.44 1
       diffuse 0.08 0.20 0.62 1
       specular 0.10 0.12 0.16 1 18

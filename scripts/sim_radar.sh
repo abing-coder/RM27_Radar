@@ -257,6 +257,13 @@ if new_text != text:
         f.write(new_text)
 PY
 
+if [[ "$CAMERA_PROFILE" != "legacy_4p3m" && -z "$WORLD_FILE_OVERRIDE" ]]; then
+  if [[ ! -f "$RUN_DIR/worlds/arrays_sim_blue.npy" || ! -f "$RUN_DIR/worlds/arrays_sim_red.npy" ]]; then
+    echo "Error: non-default --camera-profile '$CAMERA_PROFILE' requires isolated arrays_sim_{blue,red}.npy under $RUN_DIR/worlds (refusing fallback to legacy calibration)" >&2
+    exit 1
+  fi
+fi
+
 if [[ -f /opt/ros/humble/setup.bash ]]; then
   set +u
   source /opt/ros/humble/setup.bash
