@@ -576,7 +576,199 @@ def _count_lines(path: Path) -> int:
         return sum(1 for ln in fh if ln.strip())
 
 
-def _parse_runtime_log(log_path: Path, gt_path: Path, diag_path: Path, res_samples: List[Dict[str, Any]], active_wall_s: float) -> Dict[str, Any]:
+def build_armor_isolation_variants(
+    *,
+    base_domain_id: int = 141,
+    base_gazebo_port: int = 19141,
+) -> List[AblationVariant]:
+    """Pure single-factor armor isolation suite (each step mutates only its whitelisted SDF attributes)."""
+    specs = [
+        ("SF_ISO_0_15deg_large", "Base: 195x155mm @ 15 deg, mount (0.315,0.275,0.175), large bars, OpenCV glyph", "B", "rules_2027_8car", "angle15_large", "legacy_4p3m", "legacy", True, 20.0, 22, 5.5, 60.0),
+        ("SF_ISO_1_housing_small", "Isolate housing size only: plate (w,h) -> 140x125mm (thickness 14mm unchanged)", "B", "rules_2027_8car", "sf_housing_small", "legacy_4p3m", "legacy", True, 20.0, 22, 5.5, 60.0),
+        ("SF_ISO_2_mount_recess", "Isolate mount recess only: (0.315,0.275,0.175) -> (0.285,0.245,0.165)", "B", "rules_2027_8car", "sf_mount_recess", "legacy_4p3m", "legacy", True, 20.0, 22, 5.5, 60.0),
+        ("SF_ISO_3_lightbar_small", "Isolate lightbar only: (25x95)@82mm -> (11x55)@65.5mm", "B", "rules_2027_8car", "sf_lightbar_small", "legacy_4p3m", "legacy", True, 20.0, 22, 5.5, 60.0),
+        ("SF_ISO_4_glyph_dotmatrix", "Isolate glyph/dotmatrix only: RM/ArmorNum -> RM27/DotMatrixNum @ 104x104mm", "B", "rules_2027_8car", "sf_glyph_dotmatrix", "legacy_4p3m", "legacy", True, 20.0, 22, 5.5, 60.0),
+    ]
+    out: List[AblationVariant] = []
+    for i, (vid, desc, side, sc, rp_name, cp_name, lp_name, frz, gr, mfr, hold_s, max_s) in enumerate(specs):
+        out.append(
+            AblationVariant(
+                variant_id=vid,
+                description=desc,
+                side=side,
+                scene=sc,
+                robot_profile=rp_name,
+                camera_profile=cp_name,
+                lighting_profile=lp_name,
+                freeze=frz,
+                gt_rate=gr,
+                min_eval_frames=mfr,
+                active_hold_s=hold_s,
+                max_wall_s=max_s,
+                ros_domain_id=base_domain_id + i,
+                gazebo_port=base_gazebo_port + i,
+            )
+        )
+    return out
+
+
+def check_eval_span_status(
+    eval_path: Path,
+    *,
+    min_eval_span_s: float = 0.0,
+    early_exit: bool = False,
+    timed_out: bool = False,
+    unflushed_tail: bool = False,
+) -> Dict[str, Any]:
+    """Compute same-epoch valid eval.jsonl image_stamp_ns span & eval rate."""
+    by_epoch: Dict[int, List[int]] = defaultdict(list)
+    total_rows = 0
+    if eval_path.is_file():
+        with eval_path.open("r", encoding="utf-8") as fh:
+            for ln in fh:
+                if not ln.strip():
+                    continue
+                total_rows += 1
+                try:
+                    j = json.loads(ln)
+                except json.JSONDecodeError:
+                    continue
+                st = j.get("image_stamp_ns")
+                if st is not None:
+                    by_epoch[int(j.get("sim_epoch", 1))].append(int(st))
+
+    best_epoch = None
+    best_span_s = 0.0
+    best_n = 0
+    for ep, sts in sorted(by_epoch.items()):
+        if len(sts) >= 2:
+            span = (max(sts) - min(sts)) / 1e9
+            if span >= best_span_s:
+                best_span_s = span
+                best_epoch = ep
+                best_n = len(sts)
+        elif len(sts) == 1 and best_epoch is None:
+            best_epoch = ep
+            best_n = 1
+
+    eval_img_hz = round((best_n - 1) / best_span_s, 3) if (best_n >= 2 and best_span_s > 0.0) else None
+    eval_span_met = (min_eval_span_s <= 0.0) or (best_span_s >= min_eval_span_s and not early_exit and not timed_out)
+    return {
+        "eval_total_rows": total_rows,
+        "eval_best_epoch": best_epoch,
+        "eval_epoch_count": len(by_epoch),
+        "eval_epoch_rows": best_n,
+        "eval_img_span_s": round(best_span_s, 3),
+        "eval_img_hz": eval_img_hz,
+        "eval_span_met": bool(eval_span_met),
+        "early_exit": bool(early_exit),
+        "timed_out": bool(timed_out),
+        "unflushed_tail": bool(unflushed_tail),
+    }
+
+
+def _extract_armor_whitelist_attrs(run_dir: Path, side: str = "B") -> Dict[str, Any]:
+    prefix = "r" if side.upper().startswith("B") else "b"
+    rob_path = run_dir / "models" / f"rm_robot_{prefix}1" / "model.sdf"
+    if not rob_path.is_file():
+        rob_path = REPO_ROOT / "sim" / "gazebo" / "models" / f"rm_robot_{prefix}1" / "model.sdf"
+    attrs: Dict[str, Any] = {
+        "armor_plate_size": None,
+        "armor_tilt_deg": None,
+        "armor_mount_xyz": None,
+        "armor_plate_material": None,
+        "armor_sticker_material": None,
+        "armor_sticker_scale": None,
+        "armor_lightbar_size_and_offset": None,
+        "armor_lightbar_material": None,
+        "armor_bracket_present": False,
+        "material_sha256": {},
+    }
+    if not rob_path.is_file():
+        return attrs
+    rtxt = rob_path.read_text(encoding="utf-8", errors="ignore")
+    root = ET.fromstring(rtxt)
+    attrs["armor_bracket_present"] = (root.find(".//visual[@name='armor_front_bracket']") is not None)
+    plate = root.find(".//visual[@name='armor_front_plate']")
+    if plate is not None:
+        sz = plate.findtext("geometry/box/size")
+        pt = plate.findtext("pose")
+        if sz:
+            attrs["armor_plate_size"] = [round(float(x), 4) for x in sz.split()]
+        if pt:
+            vals = [float(x) for x in pt.split()]
+            attrs["armor_mount_xyz"] = [round(vals[0], 4), round(vals[1], 4), round(vals[2], 4)]
+            attrs["armor_tilt_deg"] = round(abs(math.degrees(vals[4])), 3)
+        attrs["armor_plate_material"] = plate.findtext("material/script/name")
+    sticker = root.find(".//visual[@name='armor_front_sticker']")
+    if sticker is not None:
+        sc = sticker.findtext("geometry/mesh/scale")
+        if sc:
+            attrs["armor_sticker_scale"] = [round(float(x), 4) for x in sc.split()]
+        attrs["armor_sticker_material"] = sticker.findtext("material/script/name")
+    ll = root.find(".//visual[@name='armor_front_light_l']")
+    if ll is not None:
+        sz = ll.findtext("geometry/box/size")
+        pt = ll.findtext("pose")
+        l_size = [round(float(x), 4) for x in sz.split()] if sz else None
+        l_y = round(abs(float(pt.split()[1])), 4) if pt else None
+        attrs["armor_lightbar_size_and_offset"] = {"size": l_size, "y_offset_m": l_y}
+        attrs["armor_lightbar_material"] = ll.findtext("material/script/name")
+
+    mat_hashes: Dict[str, str] = {}
+    for mat_uri in sorted(set(el.text.strip() for el in root.findall(".//material/script/uri") if el.text)):
+        if mat_uri.startswith("model://"):
+            rel = mat_uri[len("model://"):]
+            cand = run_dir / "models" / rel
+            if not cand.is_dir():
+                cand = REPO_ROOT / "sim" / "gazebo" / "models" / rel
+            if cand.is_dir():
+                for mp in sorted(cand.glob("*.material")):
+                    h = hashlib.sha256(mp.read_bytes()).hexdigest()
+                    mat_hashes[f"{rel}/{mp.name}"] = h
+    attrs["material_sha256"] = mat_hashes
+    return attrs
+
+
+def verify_sdf_whitelist_diff(
+    run_dir_a: Path,
+    run_dir_b: Path,
+    *,
+    allowed_keys: set[str] | frozenset[str],
+    side: str = "B",
+) -> Dict[str, Any]:
+    """Compare full armor SDF attributes + material SHA-256 hashes against an explicit whitelist."""
+    aa = _extract_armor_whitelist_attrs(run_dir_a, side=side)
+    ab = _extract_armor_whitelist_attrs(run_dir_b, side=side)
+    changed: Dict[str, Any] = {}
+    unexpected: List[str] = []
+    for k in sorted(set(aa.keys()) | set(ab.keys())):
+        if aa.get(k) != ab.get(k):
+            changed[k] = {"from": aa.get(k), "to": ab.get(k)}
+            if k not in allowed_keys:
+                unexpected.append(k)
+    return {
+        "passed": len(unexpected) == 0,
+        "allowed_keys": sorted(allowed_keys),
+        "changed_keys": sorted(changed.keys()),
+        "unexpected_changes": unexpected,
+        "diff": changed,
+    }
+
+
+def _parse_runtime_log(
+    log_path: Path,
+    gt_path: Path,
+    diag_path: Path,
+    res_samples: List[Dict[str, Any]],
+    active_wall_s: float,
+    *,
+    eval_path: Optional[Path] = None,
+    camera_profile: str = "legacy_4p3m",
+    min_eval_span_s: float = 0.0,
+    early_exit: bool = False,
+    timed_out: bool = False,
+) -> Dict[str, Any]:
     text = log_path.read_text(encoding="utf-8", errors="ignore") if log_path.is_file() else ""
     cpp_fps = None
     m_fps = re.search(r"avg total=[\d.]+\s*ms\s*\(([\d.]+)\s*FPS\)", text)
@@ -590,10 +782,10 @@ def _parse_runtime_log(log_path: Path, gt_path: Path, diag_path: Path, res_sampl
     m_rx = re.findall(r"rx_fps=([\d.]+)", text)
     if m_rx:
         rx_fps = float(m_rx[-1])
-    eval_fps = None
+    eval_fps_log = None
     m_ev = re.findall(r"eval_fps=([\d.]+)", text)
     if m_ev:
-        eval_fps = float(m_ev[-1])
+        eval_fps_log = float(m_ev[-1])
 
     sim_span_s = None
     if gt_path.is_file():
@@ -618,8 +810,22 @@ def _parse_runtime_log(log_path: Path, gt_path: Path, diag_path: Path, res_sampl
     uniq_cam = sorted(set(cam_stamps))
     cam_fps_est = None
     if len(uniq_cam) >= 2 and (uniq_cam[-1] - uniq_cam[0]) > 0:
-        cam_fps_est = round((len(uniq_cam) - 1) / ((uniq_cam[-1] - uniq_cam[0]) / 1e9), 2)
+        cam_fps_est = round((len(uniq_cam) - 1) / ((uniq_cam[-1] - uniq_cam[0]) / 1e9), 3)
 
+    unflushed_tail = False
+    eval_span_info: Dict[str, Any] = {}
+    if eval_path is not None and eval_path.is_file():
+        ev_n = _count_lines(eval_path)
+        unflushed_tail = (len(cam_stamps) > ev_n)
+        eval_span_info = check_eval_span_status(
+            eval_path,
+            min_eval_span_s=min_eval_span_s,
+            early_exit=early_exit,
+            timed_out=timed_out,
+            unflushed_tail=unflushed_tail,
+        )
+
+    sensor_fps_cfg = float(scp.get_camera_profile(camera_profile).fps)
     rtf = round(sim_span_s / active_wall_s, 3) if (sim_span_s is not None and active_wall_s > 0.5) else None
     def _avg(key: str) -> Optional[float]:
         vals = [s[key] for s in res_samples if s[key] > 0.0]
@@ -627,14 +833,24 @@ def _parse_runtime_log(log_path: Path, gt_path: Path, diag_path: Path, res_sampl
 
     gz_pids = sorted({int(p) for s in res_samples for p in (s.get("gz_pids") or [])})
     cpp_pids = sorted({int(p) for s in res_samples for p in (s.get("cpp_pids") or [])})
-    return {
+    out_rt = {
         "rtf_estimate": rtf,
         "sim_span_s": round(sim_span_s, 3) if sim_span_s is not None else None,
+        "sim_gt_span_s": round(sim_span_s, 3) if sim_span_s is not None else None,
         "active_wall_s": round(active_wall_s, 3),
+        "sensor_fps_config": sensor_fps_cfg,
         "cam_rx_fps": rx_fps,
         "cam_unique_fps_sim": cam_fps_est,
-        "eval_fps": eval_fps,
+        "cpp_proc_fps": cpp_fps,
         "cpp_inference_fps": cpp_fps,
+        "eval_fps": eval_fps_log,
+        "eval_img_hz": eval_span_info.get("eval_img_hz"),
+        "tx_rate_est_hz": None,
+        "eval_img_span_s": eval_span_info.get("eval_img_span_s"),
+        "eval_span_met": eval_span_info.get("eval_span_met"),
+        "early_exit": eval_span_info.get("early_exit"),
+        "timed_out": eval_span_info.get("timed_out"),
+        "unflushed_tail": eval_span_info.get("unflushed_tail"),
         "openvino_devices": ov_devices,
         "gpu_used": bool(ov_devices and "GPU" in ov_devices),
         "gzserver_cpu_pct_avg": _avg("gz_cpu_pct"),
@@ -645,6 +861,7 @@ def _parse_runtime_log(log_path: Path, gt_path: Path, diag_path: Path, res_sampl
         "cpp_pids": cpp_pids,
         "resource_samples": len(res_samples),
     }
+    return out_rt
 
 
 def evaluate_variant_files(
@@ -980,10 +1197,12 @@ def run_variant(
     *,
     field_audit: Optional[Any] = None,
     g2_bundle: Optional[Any] = None,
+    timing_trace: bool = False,
+    identity_overlay_yaml: Optional[Path] = None,
 ) -> Dict[str, Any]:
     vdir = out_dir / variant.variant_id
     if vdir.exists():
-        for fn in ("eval.jsonl", "eval.gt.jsonl", "eval.drops.jsonl", "sim_radar.log"):
+        for fn in ("eval.jsonl", "eval.gt.jsonl", "eval.drops.jsonl", "timing_trace.jsonl", "sim_radar.log"):
             p = vdir / fn
             if p.exists():
                 p.unlink()
@@ -991,6 +1210,7 @@ def run_variant(
     eval_path = vdir / "eval.jsonl"
     gt_path = vdir / "eval.gt.jsonl"
     drop_path = vdir / "eval.drops.jsonl"
+    trace_path = vdir / "timing_trace.jsonl"
     diag_dir = vdir / "diag"
     run_dir = vdir / "run"
     log_path = vdir / "sim_radar.log"
@@ -1012,16 +1232,21 @@ def run_variant(
         "--eval-jsonl", str(eval_path),
         "--sim-diag-dir", str(diag_dir),
     ]
+    if timing_trace:
+        cmd.extend(["--timing-trace-jsonl", str(trace_path)])
+    if identity_overlay_yaml is not None:
+        cmd.extend(["--identity-overlay-yaml", str(identity_overlay_yaml)])
     if variant.freeze:
         cmd.append("--freeze")
 
-    print(f"[Ablation] Starting {variant.variant_id} (side={variant.side} robot={variant.robot_profile} cam={variant.camera_profile} light={variant.lighting_profile} freeze={variant.freeze} min_sim={variant.min_sim_elapsed_s}s)...", flush=True)
+    print(f"[Ablation] Starting {variant.variant_id} (side={variant.side} robot={variant.robot_profile} cam={variant.camera_profile} light={variant.lighting_profile} freeze={variant.freeze} min_eval_span={variant.min_sim_elapsed_s}s)...", flush=True)
     side_key = "blue" if variant.side == "B" else "red"
     world_path = run_dir / "worlds" / f"rmuc2027_radar_{side_key}.world"
     t0 = time.monotonic()
     first_eval_t: Optional[float] = None
-    stable_stamp_ns: Optional[int] = None
-    sim_elapsed_after_stable_s = 0.0
+    eval_img_span_s = 0.0
+    early_exit = False
+    timed_out = False
     last_sample_t = 0.0
     res_samples: List[Dict[str, Any]] = []
 
@@ -1033,15 +1258,13 @@ def run_variant(
                 n_eval = _count_lines(eval_path)
                 if n_eval > 0 and first_eval_t is None:
                     first_eval_t = now
-                    stable_stamp_ns = _read_last_gt_stamp_ns(gt_path)
-                if stable_stamp_ns is not None:
-                    cur_ns = _read_last_gt_stamp_ns(gt_path)
-                    if cur_ns is not None and cur_ns >= stable_stamp_ns:
-                        sim_elapsed_after_stable_s = (cur_ns - stable_stamp_ns) / 1e9
+                if n_eval >= 2:
+                    st_chk = check_eval_span_status(eval_path, min_eval_span_s=variant.min_sim_elapsed_s)
+                    eval_img_span_s = float(st_chk["eval_img_span_s"])
                 if first_eval_t is not None and (now - last_sample_t) >= 1.0:
                     res_samples.append(_sample_proc_resources(run_tag, world_path=world_path))
                     last_sample_t = now
-                sim_ok = (variant.min_sim_elapsed_s <= 0.0) or (sim_elapsed_after_stable_s >= variant.min_sim_elapsed_s)
+                sim_ok = (variant.min_sim_elapsed_s <= 0.0) or (eval_img_span_s >= variant.min_sim_elapsed_s)
                 if (
                     n_eval >= variant.min_eval_frames
                     and first_eval_t is not None
@@ -1050,8 +1273,10 @@ def run_variant(
                 ):
                     break
                 if proc.poll() is not None:
+                    early_exit = True
                     break
                 if (now - t0) >= variant.max_wall_s:
+                    timed_out = True
                     break
                 time.sleep(0.5)
         finally:
@@ -1062,35 +1287,50 @@ def run_variant(
     _save_lossless_png_from_diag(diag_dir, png_path, pick="mid")
 
     res = evaluate_variant_files(variant, vdir, field_audit=field_audit, g2_bundle=g2_bundle)
-    rt_info = _parse_runtime_log(log_path, gt_path, diag_dir / "diag_frames.jsonl", res_samples, active_wall_s)
-    rt_info["sim_elapsed_after_stable_s"] = round(sim_elapsed_after_stable_s, 3)
+    rt_info = _parse_runtime_log(
+        log_path,
+        gt_path,
+        diag_dir / "diag_frames.jsonl",
+        res_samples,
+        active_wall_s,
+        eval_path=eval_path,
+        camera_profile=variant.camera_profile,
+        min_eval_span_s=variant.min_sim_elapsed_s,
+        early_exit=early_exit,
+        timed_out=timed_out,
+    )
+    rt_info["sim_elapsed_after_stable_s"] = rt_info["eval_img_span_s"]
     res["runtime"] = rt_info
     res["sdf_params"] = extract_sdf_summary(vdir, variant)
+    res["armor_whitelist_attrs"] = _extract_armor_whitelist_attrs(run_dir, side=variant.side)
     res["screenshot_png"] = str(png_path) if png_path.is_file() else None
     (vdir / "summary.json").write_text(json.dumps(res, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     ev = res["eval_e2e"]
-    di = res["detection_and_identity"]
     rt = res["runtime"]
     print(
-        f"[Ablation] Done {variant.variant_id}: frames={ev['frames']} sim_after={rt['sim_elapsed_after_stable_s']}s "
-        f"gz_cpu={rt['gzserver_cpu_pct_avg']} gz_rss={rt['gzserver_rss_mb_avg']}MB "
-        f"cov={ev['coverage']} mean={ev['mean_cm']}cm p95={ev['p95_cm']}cm rtf={rt['rtf_estimate']} fps={rt['cpp_inference_fps']}",
+        f"[Ablation] Done {variant.variant_id}: frames={ev['frames']} eval_span={rt['eval_img_span_s']}s met={rt['eval_span_met']} "
+        f"eval_hz={rt['eval_img_hz']} gz_cpu={rt['gzserver_cpu_pct_avg']} gz_rss={rt['gzserver_rss_mb_avg']}MB "
+        f"cov={ev['coverage']} mean={ev['mean_cm']}cm p95={ev['p95_cm']}cm rtf={rt['rtf_estimate']}",
         flush=True,
     )
     return res
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="Run Stage 4 visual realism ablation & recheck suites")
-    ap.add_argument("--suite", choices=("legacy_v0_v6", "single_factor", "v6_recheck"), default="legacy_v0_v6")
+    ap = argparse.ArgumentParser(description="Run Stage 4/5 visual realism ablation & recheck suites")
+    ap.add_argument("--suite", choices=("legacy_v0_v6", "single_factor", "armor_isolation", "v6_recheck"), default="legacy_v0_v6")
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     ap.add_argument("--only", nargs="*", default=None, help="Run subset of variant IDs")
     ap.add_argument("--skip-g2", action="store_true", help="Skip Open3D BVH G2 projector comparison")
+    ap.add_argument("--timing-trace", action="store_true", help="Enable opt-in sim_patrol_and_eval timing trace JSONL")
+    ap.add_argument("--identity-overlay-yaml", type=Path, default=None, help="Optional YAML fragment merged into runtime identity config")
     args = ap.parse_args(argv)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     if args.suite == "single_factor":
         variants = build_single_factor_variants()
+    elif args.suite == "armor_isolation":
+        variants = build_armor_isolation_variants()
     elif args.suite == "v6_recheck":
         variants = build_v6_recheck_variants()
     else:
@@ -1110,11 +1350,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     results: List[Dict[str, Any]] = []
     for v in variants:
-        results.append(run_variant(v, args.out_dir, field_audit=field_audit, g2_bundle=g2_bundle))
+        results.append(
+            run_variant(
+                v,
+                args.out_dir,
+                field_audit=field_audit,
+                g2_bundle=g2_bundle,
+                timing_trace=args.timing_trace,
+                identity_overlay_yaml=args.identity_overlay_yaml,
+            )
+        )
+
+    armor_iso_checks: Dict[str, Any] = {}
+    if args.suite == "armor_isolation":
+        by_id = {r["variant_id"]: args.out_dir / r["variant_id"] / "run" for r in results}
+        chain_rules = [
+            ("SF_ISO_0_15deg_large", "SF_ISO_1_housing_small", {"armor_plate_size"}),
+            ("SF_ISO_1_housing_small", "SF_ISO_2_mount_recess", {"armor_mount_xyz"}),
+            ("SF_ISO_2_mount_recess", "SF_ISO_3_lightbar_small", {"armor_lightbar_size_and_offset"}),
+            ("SF_ISO_3_lightbar_small", "SF_ISO_4_glyph_dotmatrix", {"armor_sticker_material", "armor_sticker_scale", "material_sha256"}),
+        ]
+        for a, b, allow in chain_rules:
+            if a in by_id and b in by_id:
+                armor_iso_checks[f"{a}__vs__{b}"] = verify_sdf_whitelist_diff(by_id[a], by_id[b], allowed_keys=allow, side="B")
 
     report = {
         "schema": "uprising.radar.stage4_ablation.v1",
-        "v2_schema": "uprising.radar.stage4_ablation.v2",
+        "v3_schema": "uprising.radar.stage4_ablation.v3",
         "suite": args.suite,
         "seed": DEFAULT_SEED,
         "is_sim_only": True,
@@ -1125,6 +1387,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         },
         "model_weights_sha256": compute_model_weight_hashes(),
         "sdf_diffs": compute_sdf_diffs(results),
+        "armor_isolation_whitelist_checks": armor_iso_checks,
         "variants": results,
     }
     out_json = args.out_dir / "ablation_report.json"

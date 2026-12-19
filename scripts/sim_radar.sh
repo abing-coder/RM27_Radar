@@ -15,6 +15,8 @@ SHOW_CAMERA=false
 RUN_ID=""
 EVAL_JSONL=""
 MOTION_MODE="discrete"
+TIMING_TRACE_JSONL=""
+IDENTITY_OVERLAY_YAML=""
 GT_RATE=""
 EVAL_TOPIC="/rm_radar_sim/eval_frame"
 SCENE="rules_2027_8car"
@@ -73,6 +75,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --eval-jsonl)
       EVAL_JSONL="${2:-}"
+      shift 2
+      ;;
+    --timing-trace-jsonl)
+      TIMING_TRACE_JSONL="${2:-}"
+      shift 2
+      ;;
+    --identity-overlay-yaml)
+      IDENTITY_OVERLAY_YAML="${2:-}"
       shift 2
       ;;
     --motion-mode)
@@ -154,6 +164,8 @@ Options:
   --freeze          Keep simulated robots stationary
   --run-id ID       Shared run_id between sim_patrol_and_eval and radar_vision_cpp
   --eval-jsonl PATH Save Stage B per-frame pairing records to JSONL
+  --timing-trace-jsonl PATH Optional opt-in timing trace JSONL for sim_patrol_and_eval
+  --identity-overlay-yaml PATH Optional YAML fragment merged into runtime sim.yaml identity section
   --motion-mode M   Stage B GT pairing mode: discrete (default) or continuous
   --gt-rate HZ      GetEntityState readback rate in Hz (default: 40 patrol / 10 freeze)
   --scene NAME          Robot scene name: rules_2027_8car (default), candidate_c2, or legacy
@@ -256,6 +268,29 @@ if new_text != text:
     with open(path, "w", encoding="utf-8") as f:
         f.write(new_text)
 PY
+
+if [[ -n "$IDENTITY_OVERLAY_YAML" ]]; then
+  if [[ ! -f "$IDENTITY_OVERLAY_YAML" ]]; then
+    echo "Error: --identity-overlay-yaml not found: $IDENTITY_OVERLAY_YAML" >&2
+    exit 1
+  fi
+  python3 - "$RUN_SIM_YAML" "$IDENTITY_OVERLAY_YAML" <<'PY'
+import sys, yaml
+dst_path, ov_path = sys.argv[1], sys.argv[2]
+with open(dst_path, "r", encoding="utf-8") as fh:
+    cfg = yaml.safe_load(fh) or {}
+with open(ov_path, "r", encoding="utf-8") as fh:
+    ov = yaml.safe_load(fh) or {}
+alg = cfg.setdefault("algorithm", {})
+id_cfg = alg.setdefault("identity", {})
+if isinstance(ov.get("identity"), dict):
+    id_cfg.update(ov["identity"])
+elif isinstance(ov, dict):
+    id_cfg.update(ov)
+with open(dst_path, "w", encoding="utf-8") as fh:
+    yaml.safe_dump(cfg, fh, sort_keys=False, allow_unicode=True)
+PY
+fi
 
 if [[ "$CAMERA_PROFILE" != "legacy_4p3m" && -z "$WORLD_FILE_OVERRIDE" ]]; then
   if [[ ! -f "$RUN_DIR/worlds/arrays_sim_blue.npy" || ! -f "$RUN_DIR/worlds/arrays_sim_red.npy" ]]; then
@@ -428,6 +463,9 @@ if [[ "$NO_VISION" == false && "$CALIBRATE" == false ]]; then
   PATROL_ARGS+=(--eval-topic "$EVAL_TOPIC")
   if [[ -n "$EVAL_JSONL" ]]; then
     PATROL_ARGS+=(--eval-jsonl "$EVAL_JSONL")
+  fi
+  if [[ -n "$TIMING_TRACE_JSONL" ]]; then
+    PATROL_ARGS+=(--timing-trace-jsonl "$TIMING_TRACE_JSONL")
   fi
 fi
 python3 "$REPO_ROOT/sim/scripts/sim_patrol_and_eval.py" "${PATROL_ARGS[@]}" &

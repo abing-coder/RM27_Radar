@@ -173,6 +173,12 @@ class SimPatrolAndEvalNode(Node):
         self.last_step_time = time.monotonic()
         self.sim_elapsed = 0.0
         self._patrol_clock_ns: Optional[int] = None
+        self._timing_trace_path = str(getattr(args, "timing_trace_jsonl", "") or "").strip()
+        self._timing_trace_fh = None
+        self._last_trace_clock_ns: Optional[int] = None
+        if self._timing_trace_path:
+            Path(self._timing_trace_path).parent.mkdir(parents=True, exist_ok=True)
+            self._timing_trace_fh = open(self._timing_trace_path, "a", encoding="utf-8")
 
         if Clock is not None:
             clock_qos = 10
@@ -269,6 +275,15 @@ class SimPatrolAndEvalNode(Node):
                             exception=True,
                         )
 
+    def _emit_trace(self, rec: Dict[str, Any]) -> None:
+        if self._timing_trace_fh is None:
+            return
+        try:
+            import json as _json
+            self._timing_trace_fh.write(_json.dumps(rec, separators=(",", ":")) + "\n")
+        except Exception:  # noqa: BLE001
+            pass
+
     # ---- 仿真 /clock ----
     def _on_clock(self, msg) -> None:
         stamp = getattr(msg, "clock", None)
@@ -292,6 +307,20 @@ class SimPatrolAndEvalNode(Node):
         cancelled_w = []
         with self.lock:
             upd = self.clock_tracker.update(stamp_ns, now)
+            if self._timing_trace_fh is not None and (
+                upd.rollback
+                or self._last_trace_clock_ns is None
+                or stamp_ns < self._last_trace_clock_ns
+                or (stamp_ns - self._last_trace_clock_ns) >= 40_000_000
+            ):
+                self._emit_trace({
+                    "kind": "clock",
+                    "epoch": upd.sim_epoch,
+                    "stamp_ns": stamp_ns,
+                    "mono_s": round(now, 6),
+                    "rollback": bool(upd.rollback),
+                })
+                self._last_trace_clock_ns = stamp_ns
             if self.stage_b is not None:
                 self.stage_b.on_clock_msg(stamp_ns, now)
             if upd.rollback:
@@ -370,6 +399,18 @@ class SimPatrolAndEvalNode(Node):
                         state.pose.orientation = pose_rpy_to_quat(roll, pitch, yaw)
                         req.state = state
                         to_dispatch.append((model_name, generation, req))
+                        if self._timing_trace_fh is not None:
+                            self._emit_trace({
+                                "kind": "cmd_issue",
+                                "model": model_name,
+                                "gen": generation,
+                                "epoch": req_epoch,
+                                "sim_elapsed": round(elapsed, 6),
+                                "clock_ns": self.clock_tracker.last_stamp_ns,
+                                "arc_s": round(elapsed * float(spec.speed_mps), 6),
+                                "xyz": [round(x, 4), round(y, 4), round(z, 4)],
+                                "mono_s": round(now, 6),
+                            })
                 else:
                     for model_name, (_target, waypoints, speed) in PATROL_ROUTES.items():
                         generation = self.write_tracker.issue(model_name, now)
@@ -386,6 +427,18 @@ class SimPatrolAndEvalNode(Node):
                         state.pose.orientation = yaw_to_quat(yaw)
                         req.state = state
                         to_dispatch.append((model_name, generation, req))
+                        if self._timing_trace_fh is not None:
+                            self._emit_trace({
+                                "kind": "cmd_issue",
+                                "model": model_name,
+                                "gen": generation,
+                                "epoch": req_epoch,
+                                "sim_elapsed": round(elapsed, 6),
+                                "clock_ns": self.clock_tracker.last_stamp_ns,
+                                "arc_s": round(elapsed * float(spec.speed_mps), 6),
+                                "xyz": [round(x, 4), round(y, 4), round(z, 4)],
+                                "mono_s": round(now, 6),
+                            })
 
         self._cancel_expired(expired)
         if client is not None and to_dispatch:
@@ -416,6 +469,16 @@ class SimPatrolAndEvalNode(Node):
                 model_name, generation, success=ok,
                 error=None if ok else f"set_failed:{model_name}", now=now,
             )
+            if self._timing_trace_fh is not None:
+                self._emit_trace({
+                    "kind": "cmd_done",
+                    "model": model_name,
+                    "gen": generation,
+                    "epoch": req_epoch,
+                    "ok": ok,
+                    "clock_ns": self.clock_tracker.last_stamp_ns,
+                    "mono_s": round(now, 6),
+                })
 
     # ---- 真值读回（冻结、巡逻都执行） ----
     def _on_gt_poll(self) -> None:
@@ -553,6 +616,17 @@ class SimPatrolAndEvalNode(Node):
                     rtt_s=rtt_s,
                     **gt_rpy_kw,
                 )
+            if self._timing_trace_fh is not None:
+                self._emit_trace({
+                    "kind": "gt_read",
+                    "model": model_name,
+                    "gen": generation,
+                    "epoch": req_epoch,
+                    "gt_stamp_ns": stamp_ns,
+                    "rx_mono_s": round(now, 6),
+                    "rtt_ms": round(rtt_s * 1000.0, 3) if rtt_s is not None else None,
+                    "xyz": [round(x_m, 4), round(y_m, 4), round(z_m, 4)],
+                })
 
     # ---- 遥测结算（每条合格消息仅一次） ----
     def _on_telemetry(self, msg: String) -> None:
@@ -570,6 +644,20 @@ class SimPatrolAndEvalNode(Node):
                     eval_rx_sim_stamp_ns=self.clock_tracker.last_stamp_ns,
                     eval_rx_sim_epoch=self.clock_tracker.sim_epoch,
                 )
+            if self._timing_trace_fh is not None:
+                img_ns = None
+                try:
+                    import json as _json
+                    img_ns = _json.loads(msg.data).get("image_stamp_ns")
+                except Exception:  # noqa: BLE001
+                    pass
+                self._emit_trace({
+                    "kind": "eval_rx",
+                    "epoch": self.clock_tracker.sim_epoch,
+                    "clock_ns": self.clock_tracker.last_stamp_ns,
+                    "mono_s": round(now, 6),
+                    "image_stamp_ns": img_ns,
+                })
 
     # ---- 定时展示（只读，不结算） ----
     def _on_report(self) -> None:
@@ -596,6 +684,13 @@ class SimPatrolAndEvalNode(Node):
         with self.lock:
             if self.stage_b is not None:
                 self.stage_b.close(now=now)
+            if self._timing_trace_fh is not None:
+                try:
+                    self._timing_trace_fh.flush()
+                    self._timing_trace_fh.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._timing_trace_fh = None
         super().destroy_node()
 
 
@@ -615,6 +710,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--telemetry-topic", default="/rm_radar_algorithm/telemetry", help="遥测话题")
     p.add_argument("--eval-topic", default="", help="阶段 B 对齐评估话题（默认空=关闭，兼容阶段 A）")
     p.add_argument("--eval-jsonl", default="", help="阶段 B 逐帧配对 JSONL 输出路径（默认空=关闭）")
+    p.add_argument("--timing-trace-jsonl", default="", help="可选隔离时序追踪 JSONL 输出路径（默认空=关闭）")
     p.add_argument("--motion-mode", default="discrete", choices=("discrete", "continuous"), help="阶段 B 真值配对模式")
     p.add_argument("--motion-source", default="", help="阶段 B 运动驱动来源标注（可选）")
     p.add_argument("--max-align-dt-ms", type=float, default=80.0, help="阶段 B 真值括号最大邻近时间差 ms")

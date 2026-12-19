@@ -1,5 +1,11 @@
 # 阶段四独立复核修正报告（P0–P3，仅限仿真）
 
+> **⚠️ 阶段五（S5.0）勘误补充（详见后续 `docs/STAGE_5_REPORT.md`）**：经 Codex `2fc9870` 复审，本报告（`3a575b6`）需修正以下 4 项细节：
+> 1. **`R3/B3` 配置速度**：`sim_scenes.py` 中实际为 **`1.2 m/s`**（原第 2.3 节误写为 `1.8 m/s`）。蓝巡 `rep2` `R3`/`B3` 与 `rep3` `B3` 相邻读回差分速度实为 `12.00 / 12.71 / 13.43 m/s`；在缺 `timing_trace.jsonl` 的历史运行中应标记为“未定”，不得仅凭沿路线判定连续。
+> 2. **结算频率口径**：六次巡逻按 `eval.jsonl` 图像时间戳计算的真实结算频率为 **`3.014–3.924 Hz`**（原表 `~14 Hz` 仅是 C++ 单帧耗时折算 FPS）；且 `V6_blue_patrol_rep2` 首尾结算图像跨度仅 **`59.880 s`**（未达 `60.0 s` 严格跨度）。
+> 3. **评价器分子分母口径**：旧 `stage4_visibility_eval.py` 将 120 ms 近邻 GT 的 `car_hits` 除以严格配对 `G`，导致六次巡逻单车 `car_recall_all_gt` 超过 `1.0`（如红巡 `rep3` `R1` `162/137 = 118.25%`）；旧 `visible_armor_recall` 亦为 `armor_nonempty / visible_armor_gt` 而非区域一对一匹配；且 `align_run_logs` 误读字段导致 `gt_sources_eval` 全为 `none`。以上已在 S5.0 `v3` 口径中修复。
+> 4. **单因素装甲消融边界**：`SF_A1→A2` 同时改动外壳尺寸、安装位置与灯条尺寸/偏移/贴图，`SF_A2→A3` 同时改动支架与外壳/灯条材质，应视作组合变化；S5.0 已补充白名单+材质哈希校验的纯隔离套件 `armor_isolation`。
+
 > **边界声明**：本报告所有检测召回率、装甲识别率、身份准确率、定位误差、2027 规则回放及运行性能数据均来自 **Gazebo 11 无头仿真 + CPU OpenVINO**，**仅限仿真**，不代表真实赛场或实车硬件性能。官方 RMUC 2027 点阵字模仍为模拟近似（`is_official_glyph = False`，`pattern_version = "sim_approx_dotmatrix_v1"`）。实拍点阵、真实赛场光照/运动模糊、比赛实机标定与 Intel NUC GPU/NPU 实测均标记为 **缺数据 / 待实拍校验**。
 
 - **仓库与分支**：`~/RM27_Radar_Vision`（单工作树），`sim/gazebo`（`main` 保持在 `8953a5b46786774c34544a43996f093c947249ae` 未改动）

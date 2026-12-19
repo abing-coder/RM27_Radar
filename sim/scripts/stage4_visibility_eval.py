@@ -144,7 +144,7 @@ def align_run_logs(
     diags = _load_jsonl(diag_path)
     evals = _load_jsonl(eval_path)
     drops = _load_jsonl(drops_path) if (drops_path is not None and drops_path.is_file()) else []
-    gt_series = lpt.load_gt_series(gt_path)
+    part_gt = lpt.load_gt_series_partitioned(gt_path)
 
     diag_by_key: Dict[Tuple[str, int, int], Dict[str, Any]] = {}
     dup_diag = 0
@@ -169,6 +169,7 @@ def align_run_logs(
     eval_only = sorted(eval_keys - diag_keys)
 
     stamp_mismatches: List[Dict[str, Any]] = []
+    stamp_mismatch_eval_rows: List[Dict[str, Any]] = []
     aligned_rows: List[Tuple[Tuple[str, int, int], Dict[str, Any], Dict[str, Any]]] = []
     dt_diag_ms: List[float] = []
     dt_eval_ms: List[float] = []
@@ -180,19 +181,21 @@ def align_run_logs(
         es = int(er.get("image_stamp_ns", ds))
         if ds != es:
             stamp_mismatches.append({"key": list(k), "diag_stamp_ns": ds, "eval_stamp_ns": es})
+            stamp_mismatch_eval_rows.append(er)
         else:
             aligned_rows.append((k, dr, er))
         for rob in (er.get("robots") or {}).values():
             if rob.get("dt_prev_ms") is not None:
                 dt_eval_ms.append(float(rob["dt_prev_ms"]))
 
-    # Estimate nearest-120ms diag lookup delta vs eval bracket delta
+    # Estimate nearest-120ms diag lookup delta inside each matching (run_id, sim_epoch) partition
+    import bisect
     for k, dr, _ in aligned_rows:
+        rid, ep, _ = k
         st_ns = int(dr.get("image_stamp_ns", 0))
-        for tgt, (stamps, _) in gt_series.items():
-            if not stamps:
+        for (prid, pep, _tgt), (stamps, _) in part_gt["partitions"].items():
+            if prid != rid or pep != ep or not stamps:
                 continue
-            import bisect
             pos = bisect.bisect_left(stamps, st_ns)
             best_dt = min(
                 (abs(stamps[c] - st_ns) for c in (pos - 1, pos) if 0 <= c < len(stamps)),
@@ -204,6 +207,14 @@ def align_run_logs(
     def _p95(vals: List[float]) -> Optional[float]:
         return round(float(np.percentile(np.asarray(vals, dtype=np.float64), 95)), 3) if vals else None
 
+    all_eval_rows_for_sources = [er for _, _, er in aligned_rows] + [eval_by_key[k] for k in eval_only] + stamp_mismatch_eval_rows
+    gt_sources_counter = Counter(
+        str(rob.get("gt_selected_method") or rob.get("gt_source") or rob.get("gt_match_method") or "none")
+        for er in all_eval_rows_for_sources
+        for rob in (er.get("robots") or {}).values()
+        if rob.get("gt_status") == "ok"
+    )
+
     ledger = {
         "diag_frames": len(diags),
         "eval_frames": len(evals),
@@ -214,24 +225,25 @@ def align_run_logs(
         "eval_only_keys": [list(x) for x in eval_only[:20]],
         "duplicate_diag_keys": dup_diag,
         "duplicate_eval_keys": dup_eval,
+        "gt_duplicate_rows": part_gt["duplicate_rows"],
+        "gt_timestamp_conflicts": part_gt["timestamp_conflicts"],
         "stamp_mismatches": len(stamp_mismatches),
         "stamp_mismatch_examples": stamp_mismatches[:10],
         "drops_count": len(drops),
         "drop_reasons": dict(Counter(str(d.get("reason") or "unknown") for d in drops)),
-        "gt_sources_eval": dict(
-            Counter(
-                str(rob.get("gt_source") or rob.get("gt_match_method") or "none")
-                for _, _, er in aligned_rows
-                for rob in (er.get("robots") or {}).values()
-                if rob.get("gt_status") == "ok"
-            )
-        ),
+        "gt_sources_eval": dict(gt_sources_counter),
         "diag_nearest_120ms_dt_p50_ms": round(float(np.median(dt_diag_ms)), 3) if dt_diag_ms else None,
         "diag_nearest_120ms_dt_p95_ms": _p95(dt_diag_ms),
         "eval_bracket_dt_p50_ms": round(float(np.median(dt_eval_ms)), 3) if dt_eval_ms else None,
         "eval_bracket_dt_p95_ms": _p95(dt_eval_ms),
     }
-    return {"ledger": ledger, "aligned_rows": aligned_rows, "eval_only_rows": [eval_by_key[k] for k in eval_only]}
+    return {
+        "ledger": ledger,
+        "aligned_rows": aligned_rows,
+        "eval_only_rows": [eval_by_key[k] for k in eval_only],
+        "stamp_mismatch_eval_rows": stamp_mismatch_eval_rows,
+        "part_gt": part_gt,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -653,18 +665,154 @@ def match_car_boxes_one_to_one(
     return {"gt_to_det": gt_to_det, "det_to_gt": det_to_gt, "unmatched_dets": unmatched}
 
 
+def _armor_plate_bbox_from_corners(corners_uv: Sequence[Sequence[float]]) -> Optional[Tuple[float, float, float, float]]:
+    if not corners_uv:
+        return None
+    us = [float(p[0]) for p in corners_uv]
+    vs = [float(p[1]) for p in corners_uv]
+    u1, u2 = min(us), max(us)
+    v1, v2 = min(vs), max(vs)
+    if u2 <= u1 or v2 <= v1:
+        return None
+    return (u1, v1, u2, v2)
+
+
+def _point_in_box(u: float, v: float, box: Sequence[float], pad_px: float = 2.0) -> bool:
+    return (float(box[0]) - pad_px) <= u <= (float(box[2]) + pad_px) and (float(box[1]) - pad_px) <= v <= (float(box[3]) + pad_px)
+
+
+def _visible_plate_bboxes(vi: Dict[str, Any]) -> List[Tuple[str, Tuple[float, float, float, float]]]:
+    vis_plates: List[Tuple[str, Tuple[float, float, float, float]]] = []
+    for aname, ai in sorted((vi.get("armors") or {}).items()):
+        if ai.get("facing") and float(ai.get("visible_ratio", 0.0)) > 0.0 and float(ai.get("width_px", 0.0)) > 0.0:
+            bb = _armor_plate_bbox_from_corners(ai.get("corners_uv") or [])
+            if bb is not None:
+                vis_plates.append((aname, bb))
+    return vis_plates
+
+
+def match_armor_boxes_one_to_one(
+    det_armors: Sequence[Dict[str, Any]],
+    vis_map: Dict[str, Dict[str, Any]],
+    true_tgt: str,
+    *,
+    iou_thresholds: Sequence[float] = (0.05, 0.15, 0.30),
+    primary_iou: float = 0.15,
+) -> Dict[str, Any]:
+    """Match detected armor boxes on a track 1-to-1 against visible facing GT armor plates of true_tgt."""
+    vi = vis_map.get(true_tgt) or {}
+    vis_plates = _visible_plate_bboxes(vi)
+
+    # Neighbor armor plates for cross-car contamination counting
+    neighbor_plates: List[Tuple[str, Tuple[float, float, float, float]]] = []
+    for otgt, ovi in sorted(vis_map.items()):
+        if otgt == true_tgt:
+            continue
+        for ai in (ovi.get("armors") or {}).values():
+            if ai.get("facing") and float(ai.get("visible_ratio", 0.0)) > 0.0:
+                bb = _armor_plate_bbox_from_corners(ai.get("corners_uv") or [])
+                if bb is not None:
+                    neighbor_plates.append((otgt, bb))
+
+    det_boxes = [tuple(float(x) for x in am["box"]) for am in det_armors if am.get("box") and len(am["box"]) == 4]
+
+    def _run_thr(thr: float) -> Tuple[int, set[int]]:
+        if not det_boxes or not vis_plates:
+            return 0, set()
+        nd, np_ = len(det_boxes), len(vis_plates)
+        cost = np.full((nd, np_ + nd), 10.0, dtype=np.float64)
+        for di, db in enumerate(det_boxes):
+            dcx, dcy = 0.5 * (db[0] + db[2]), 0.5 * (db[1] + db[3])
+            for pi, (_, pb) in enumerate(vis_plates):
+                iou = _bbox_iou(db, pb)
+                pcx, pcy = 0.5 * (pb[0] + pb[2]), 0.5 * (pb[1] + pb[3])
+                center_ok = _point_in_box(dcx, dcy, pb, pad_px=2.0) and _point_in_box(pcx, pcy, db, pad_px=2.0)
+                if iou >= thr or (thr <= 0.15 and center_ok):
+                    cost[di, pi] = 1.0 - iou
+        assigned = _hungarian_min_cost(cost)
+        matched_di: set[int] = set()
+        hits = 0
+        for r, c in assigned:
+            if c < np_ and cost[r, c] < 5.0:
+                hits += 1
+                matched_di.add(r)
+        return hits, matched_di
+
+    by_thr: Dict[str, int] = {}
+    primary_hits = 0
+    primary_matched_di: set[int] = set()
+    for thr in iou_thresholds:
+        h, mdi = _run_thr(float(thr))
+        by_thr[f"{thr:.2f}"] = h
+        if abs(float(thr) - float(primary_iou)) < 1e-6:
+            primary_hits = h
+            primary_matched_di = mdi
+
+    neighbor_hits = 0
+    off_plate_fps = 0
+    for di, db in enumerate(det_boxes):
+        if di in primary_matched_di:
+            continue
+        hit_nb = False
+        for _, nb in neighbor_plates:
+            if _bbox_iou(db, nb) >= 0.05:
+                hit_nb = True
+                break
+        if hit_nb:
+            neighbor_hits += 1
+        else:
+            off_plate_fps += 1
+
+    return {
+        "visible_plate_count": len(vis_plates),
+        "det_armor_count": len(det_boxes),
+        "matched_plates_primary": primary_hits,
+        "matched_plates_by_iou": by_thr,
+        "neighbor_armor_in_roi": neighbor_hits,
+        "off_plate_fps": off_plate_fps,
+        "multi_box_same_car": max(0, len(det_boxes) - 1) if (len(det_boxes) > 1 and primary_hits > 0 and neighbor_hits == 0) else 0,
+    }
+
+
 # ---------------------------------------------------------------------------
-# 4. Stratified v2 slice accumulator (P1.3)
+# 4. Stratified v3 slice accumulator (S5.0 denominator-subset invariant)
 # ---------------------------------------------------------------------------
+def _checked_ratio(num: int, den: int, label: str = "") -> Dict[str, Any]:
+    if not (0 <= num <= den):
+        raise ValueError(f"Denominator-subset invariant violated for {label}: num={num} > den={den}")
+    return {"num": num, "den": den, "rate": _safe_ratio(num, den)}
+
+
 class _SliceAgg:
     def __init__(self) -> None:
         self.N = 0
         self.G = 0
+        self.diag_present_slots = 0
+        self.G_with_diag = 0
+        self.missing_diag = 0
         self.visible_body_gt = 0
+        self.visible_body_strict_gt = 0
         self.visible_armor_gt = 0
+        self.visible_armor_strict_gt = 0
         self.car_hits = 0
+        self.car_hits_all_diag = 0
+        self.car_hits_strict_gt = 0
+        self.car_hits_visible_body = 0
         self.armor_queried = 0
         self.armor_nonempty = 0
+        self.visible_armor_car_hits = 0
+        self.visible_armor_plates_visible = 0
+        self.queried_visible_armor_plates = 0
+        self.visible_armor_plates_matched = 0
+        self.visible_armor_plates_matched_by_iou: Dict[str, int] = {"0.05": 0, "0.15": 0, "0.30": 0}
+        self.neighbor_armor_in_roi = 0
+        self.off_plate_fps = 0
+        self.multi_box_same_car = 0
+        self.unqueried_visible_armor = 0
+        self.off_frame = 0
+        self.occluded = 0
+        self.unknown_vis = 0
+        self.low_px_lt16 = 0
         self.id_judgeable = 0
         self.id_correct = 0
         self.M = 0
@@ -677,11 +825,31 @@ class _SliceAgg:
         return {
             "N": self.N,
             "G": self.G,
+            "diag_present_slots": self.diag_present_slots,
+            "G_with_diag": self.G_with_diag,
+            "missing_diag": self.missing_diag,
             "visible_body_gt": self.visible_body_gt,
+            "visible_body_strict_gt": self.visible_body_strict_gt,
             "visible_armor_gt": self.visible_armor_gt,
-            "car_hits": self.car_hits,
+            "visible_armor_strict_gt": self.visible_armor_strict_gt,
+            "car_hits": self.car_hits_strict_gt,
+            "car_hits_all_diag": self.car_hits_all_diag,
+            "car_hits_visible_body": self.car_hits_visible_body,
             "armor_queried": self.armor_queried,
             "armor_nonempty": self.armor_nonempty,
+            "visible_armor_car_hits": self.visible_armor_car_hits,
+            "visible_armor_plates_visible": self.visible_armor_plates_visible,
+            "queried_visible_armor_plates": self.queried_visible_armor_plates,
+            "visible_armor_plates_matched": self.visible_armor_plates_matched,
+            "visible_armor_plates_matched_by_iou": dict(self.visible_armor_plates_matched_by_iou),
+            "neighbor_armor_in_roi": self.neighbor_armor_in_roi,
+            "off_plate_fps": self.off_plate_fps,
+            "multi_box_same_car": self.multi_box_same_car,
+            "unqueried_visible_armor": self.unqueried_visible_armor,
+            "off_frame": self.off_frame,
+            "occluded": self.occluded,
+            "unknown_vis": self.unknown_vis,
+            "low_px_lt16": self.low_px_lt16,
             "id_judgeable": self.id_judgeable,
             "id_correct": self.id_correct,
             "M": self.M,
@@ -689,15 +857,20 @@ class _SliceAgg:
             "err_lt80": self.err_lt80,
             "err_80_160": self.err_80_160,
             "err_ge160": self.err_ge160,
-            "car_recall_visible": {"num": self.car_hits, "den": self.visible_body_gt, "rate": _safe_ratio(self.car_hits, self.visible_body_gt)},
-            "car_recall_all_gt": {"num": self.car_hits, "den": self.G, "rate": _safe_ratio(self.car_hits, self.G)},
-            "query_nonempty_rate": {"num": self.armor_nonempty, "den": self.armor_queried, "rate": _safe_ratio(self.armor_nonempty, self.armor_queried)},
-            "visible_armor_recall": {"num": self.armor_nonempty, "den": self.visible_armor_gt, "rate": _safe_ratio(self.armor_nonempty, self.visible_armor_gt)},
-            "id_acc": {"num": self.id_correct, "den": self.id_judgeable, "rate": _safe_ratio(self.id_correct, self.id_judgeable)},
-            "coverage": {"num": self.P, "den": self.G, "rate": _safe_ratio(self.P, self.G)},
-            "pair_rate": {"num": self.P, "den": self.M, "rate": _safe_ratio(self.P, self.M)},
-            "lt80_over_G": {"num": self.err_lt80, "den": self.G, "rate": _safe_ratio(self.err_lt80, self.G)},
-            "lt80_over_N": {"num": self.err_lt80, "den": self.N, "rate": _safe_ratio(self.err_lt80, self.N)},
+            "car_recall_visible": _checked_ratio(self.car_hits_visible_body, self.visible_body_gt, "car_recall_visible"),
+            "car_recall_all_gt": _checked_ratio(self.car_hits_strict_gt, self.G, "car_recall_all_gt"),
+            "car_recall_strict_gt_diag": _checked_ratio(self.car_hits_strict_gt, self.G_with_diag, "car_recall_strict_gt_diag"),
+            "query_nonempty_rate": _checked_ratio(self.armor_nonempty, self.armor_queried, "query_nonempty_rate"),
+            "visible_armor_car_hit_rate": _checked_ratio(self.visible_armor_car_hits, self.visible_armor_gt, "visible_armor_car_hit_rate"),
+            "visible_armor_plate_hit_rate": _checked_ratio(self.visible_armor_plates_matched, self.visible_armor_plates_visible, "visible_armor_plate_hit_rate"),
+            "queried_visible_armor_plate_hit_rate": _checked_ratio(self.visible_armor_plates_matched, self.queried_visible_armor_plates, "queried_visible_armor_plate_hit_rate"),
+            # Legacy v2 key retained as alias of strict 1-to-1 car-frame visible armor hit rate (NEVER nonempty/visible!)
+            "visible_armor_recall": _checked_ratio(self.visible_armor_car_hits, self.visible_armor_gt, "visible_armor_recall"),
+            "id_acc": _checked_ratio(self.id_correct, self.id_judgeable, "id_acc"),
+            "coverage": _checked_ratio(self.P, self.G, "coverage"),
+            "pair_rate": _checked_ratio(self.P, self.M, "pair_rate"),
+            "lt80_over_G": _checked_ratio(self.err_lt80, self.G, "lt80_over_G"),
+            "lt80_over_N": _checked_ratio(self.err_lt80, self.N, "lt80_over_N"),
         }
 
 
@@ -841,6 +1014,7 @@ def evaluate_run_v2(
     field_scene: Optional[Any] = None,
     g2_bundle: Optional[Any] = None,
     require_isolated_cal: bool = False,
+    has_complete_field_geometry: Optional[bool] = None,
 ) -> Dict[str, Any]:
     diag_path = run_dir / "diag" / "diag_frames.jsonl"
     eval_path = run_dir / "eval.jsonl"
@@ -863,13 +1037,13 @@ def evaluate_run_v2(
         cam,
         pedestal_boxes=ped_boxes,
         field_scene=field_scene,
-        has_complete_field_geometry=(field_scene is not None),
+        has_complete_field_geometry=(field_scene is not None if has_complete_field_geometry is None else bool(has_complete_field_geometry)),
         armor_width_m=0.195 if is_large_armor else 0.14,
         armor_height_m=0.155 if is_large_armor else 0.125,
     )
 
     aligned = align_run_logs(diag_path, eval_path, gt_path, drops_path)
-    gt_series = lpt.load_gt_series(gt_path)
+    part_gt = aligned["part_gt"]
 
     # Slices
     overall = _SliceAgg()
@@ -906,54 +1080,107 @@ def evaluate_run_v2(
             by_vis[v_b],
         ]
 
-    # Also tally eval-only frames cleanly for E2E N/G/M/P without faking diag
+    # Retain ALL eval rows in E2E ledger: aligned, eval_only, and stamp-mismatched (dr=None for latter two)
     eval_rows_for_e2e = [(k, dr, er) for k, dr, er in aligned["aligned_rows"]]
-    eval_only_rows = [(("eval_only", int(er.get("sim_epoch", 1)), int(er.get("proc_seq", -1))), None, er) for er in aligned["eval_only_rows"]]
+    eval_only_rows = [
+        ((str(er.get("run_id") or ""), int(er.get("sim_epoch", 1)), int(er.get("proc_seq", -1))), None, er)
+        for er in aligned["eval_only_rows"]
+    ]
+    mismatch_rows = [
+        ((str(er.get("run_id") or ""), int(er.get("sim_epoch", 1)), int(er.get("proc_seq", -1))), None, er)
+        for er in aligned["stamp_mismatch_eval_rows"]
+    ]
 
-    for (_, ep, pseq), dr, er in sorted(eval_rows_for_e2e + eval_only_rows, key=lambda x: (x[0][1], x[0][2])):
+    for (rid, ep, pseq), dr, er in sorted(eval_rows_for_e2e + eval_only_rows + mismatch_rows, key=lambda x: (x[0][0], x[0][1], x[0][2])):
         st_ns = int(er.get("image_stamp_ns", 0))
         robots_eval = er.get("robots") or {}
-        # Use 120ms GT lookup strictly for visibility geometry (independent of vision/tracker)
-        frame_gt = lpt.lookup_frame_gt(gt_series, st_ns, max_dt_ns=120_000_000)
+        # Partitioned 120ms GT lookup strictly for visibility geometry (independent of vision/tracker)
+        frame_gt = lpt.lookup_frame_gt_partitioned(part_gt, st_ns, run_id=rid, sim_epoch=ep, max_dt_ns=120_000_000)
         vis_map = vis_scene.evaluate_frame_visibility(frame_gt, geom_by_role) if frame_gt else {}
 
         car_match = {"gt_to_det": {}, "det_to_gt": {}}
         track_match = {"gt_to_det": {}, "det_to_gt": {}}
         tracks_by_idx: List[Dict[str, Any]] = []
+        track_idx_by_gt: Dict[str, int] = {}
         if dr is not None:
             raw_cars = [c["box"] for c in (dr.get("raw_car_detections") or []) if c.get("box")]
             car_match = match_car_boxes_one_to_one(raw_cars, vis_map)
             tracks_by_idx = [t for t in (dr.get("tracks") or []) if t.get("observed", True) is not False and t.get("car_box")]
             track_match = match_car_boxes_one_to_one([t["car_box"] for t in tracks_by_idx], vis_map)
+            for gt_t, (ti_m, _iou_m) in track_match["gt_to_det"].items():
+                track_idx_by_gt[gt_t] = ti_m
 
         for tgt, rev in robots_eval.items():
             vi = vis_map.get(tgt)
             d_b = _dist_bucket(vi["depth_m"]) if vi else "unknown"
-            w_b = _width_bucket(vi["max_visible_armor_width_px"] if (vi and vi["max_visible_armor_width_px"] > 0) else (vi["max_armor_width_px"] if vi else 0.0))
+            w_px = vi["max_visible_armor_width_px"] if (vi and vi["max_visible_armor_width_px"] > 0) else (vi["max_armor_width_px"] if vi else 0.0)
+            w_b = _width_bucket(w_px)
             v_b = _vis_bucket(vi["visibility_class"]) if vi else "unknown"
             sls = _add_slices(tgt, d_b, w_b, v_b)
             for s in sls:
                 s.N += 1
 
+            has_diag = dr is not None
             gt_ok = rev.get("gt_status") == "ok"
+            if has_diag:
+                for s in sls:
+                    s.diag_present_slots += 1
+            else:
+                for s in sls:
+                    s.missing_diag += 1
+
             if gt_ok:
                 for s in sls:
                     s.G += 1
+                    if has_diag:
+                        s.G_with_diag += 1
                 ek = (ep, tgt)
                 if ek not in first_eval_ns:
                     first_eval_ns[ek] = st_ns
                 last_eval_ns[ek] = st_ns
 
-            if vi and vi["body_is_visible"]:
-                for s in sls:
-                    s.visible_body_gt += 1
-            if vi and vi["armor_is_visible"]:
-                for s in sls:
-                    s.visible_armor_gt += 1
+            # Visibility diagnostics (only on slots with diag so numerator & denominator stay nested!)
+            if vi:
+                vcls = vi["visibility_class"]
+                if vcls == "out_of_fov":
+                    for s in sls:
+                        s.off_frame += 1
+                elif vcls.startswith("occluded"):
+                    for s in sls:
+                        s.occluded += 1
+                elif vcls == "unknown":
+                    for s in sls:
+                        s.unknown_vis += 1
+                if 0.0 < w_px < 16.0:
+                    for s in sls:
+                        s.low_px_lt16 += 1
 
-            if tgt in car_match["gt_to_det"]:
-                for s in sls:
-                    s.car_hits += 1
+            if has_diag:
+                body_vis = bool(vi and vi["body_is_visible"])
+                armor_vis = bool(vi and vi["armor_is_visible"])
+                if body_vis:
+                    for s in sls:
+                        s.visible_body_gt += 1
+                        if gt_ok:
+                            s.visible_body_strict_gt += 1
+                if armor_vis:
+                    n_vis_plates = len(_visible_plate_bboxes(vi)) if vi else 0
+                    for s in sls:
+                        s.visible_armor_gt += 1
+                        s.visible_armor_plates_visible += n_vis_plates
+                        if gt_ok:
+                            s.visible_armor_strict_gt += 1
+                    if tgt not in track_idx_by_gt or not tracks_by_idx[track_idx_by_gt[tgt]].get("armor_queried"):
+                        for s in sls:
+                            s.unqueried_visible_armor += 1
+
+                if tgt in car_match["gt_to_det"]:
+                    for s in sls:
+                        s.car_hits_all_diag += 1
+                        if gt_ok:
+                            s.car_hits_strict_gt += 1
+                        if body_vis:
+                            s.car_hits_visible_body += 1
 
             is_measured = rev.get("state") == "measured"
             if is_measured:
@@ -980,7 +1207,7 @@ def evaluate_run_v2(
                             max_gap_s[tgt] = max(max_gap_s[tgt], (st_ns - first_eval_ns.get(ek, st_ns)) / 1e9)
                         last_good_ns[ek] = st_ns
 
-        # Track-level armor queries, identity accuracy & candidate pixels
+        # Track-level armor queries, 1-to-1 visible armor plate matching, identity accuracy & candidate pixels
         if dr is not None:
             for ti, tr in enumerate(tracks_by_idx):
                 if ti not in track_match["det_to_gt"]:
@@ -996,10 +1223,21 @@ def evaluate_run_v2(
 
                 arms = tr.get("armors") or []
                 if tr.get("armor_queried"):
+                    am_match = match_armor_boxes_one_to_one(arms, vis_map, true_tgt)
                     for s in sls:
                         s.armor_queried += 1
                         if arms:
                             s.armor_nonempty += 1
+                        s.neighbor_armor_in_roi += am_match["neighbor_armor_in_roi"]
+                        s.off_plate_fps += am_match["off_plate_fps"]
+                        s.multi_box_same_car += am_match["multi_box_same_car"]
+                        if vi["armor_is_visible"]:
+                            s.queried_visible_armor_plates += am_match["visible_plate_count"]
+                            s.visible_armor_plates_matched += am_match["matched_plates_primary"]
+                            for tk, tv in am_match["matched_plates_by_iou"].items():
+                                s.visible_armor_plates_matched_by_iou[tk] = s.visible_armor_plates_matched_by_iou.get(tk, 0) + tv
+                            if am_match["matched_plates_primary"] > 0:
+                                s.visible_armor_car_hits += 1
                     for am in arms:
                         raw_confusion[f"{true_tgt}->{am.get('raw_class_name', '')}"] += 1
 
@@ -1059,8 +1297,20 @@ def evaluate_run_v2(
         if mask_img is not None:
             proj_eval = evaluate_projectors_fair(g_samples, side_u, camera_profile, cal_path, field_audit, g2_bundle, mask_img)
 
+    slices_out = {
+        "overall": overall.to_dict(),
+        "enemy": enemy.to_dict(),
+        "ally": ally.to_dict(),
+        "by_role": {k: v.to_dict() for k, v in sorted(by_role.items())},
+        "by_target": {k: v.to_dict() for k, v in sorted(by_target.items())},
+        "by_color": {k: v.to_dict() for k, v in sorted(by_color.items())},
+        "by_distance": {k: v.to_dict() for k, v in sorted(by_dist.items())},
+        "by_armor_width": {k: v.to_dict() for k, v in sorted(by_width.items())},
+        "by_visibility": {k: v.to_dict() for k, v in sorted(by_vis.items())},
+    }
     return {
-        "schema": "uprising.radar.stage4_ablation.v2",
+        "schema": "uprising.radar.stage4_ablation.v3",
+        "schema_compat": "v2_superset",
         "is_sim_only": True,
         "side": side_u,
         "robot_profile": robot_profile,
@@ -1069,17 +1319,22 @@ def evaluate_run_v2(
         "alignment": aligned["ledger"],
         "overall_err": _summarize_err_list(e2e_errs),
         "enemy_err": _summarize_err_list(enemy_errs),
-        "slices": {
-            "overall": overall.to_dict(),
-            "enemy": enemy.to_dict(),
-            "ally": ally.to_dict(),
-            "by_role": {k: v.to_dict() for k, v in sorted(by_role.items())},
-            "by_target": {k: v.to_dict() for k, v in sorted(by_target.items())},
-            "by_color": {k: v.to_dict() for k, v in sorted(by_color.items())},
-            "by_distance": {k: v.to_dict() for k, v in sorted(by_dist.items())},
-            "by_armor_width": {k: v.to_dict() for k, v in sorted(by_width.items())},
-            "by_visibility": {k: v.to_dict() for k, v in sorted(by_vis.items())},
+        "strict_visual_eval": {
+            "gt_source": "eval.jsonl strict gt_status=='ok' (exact/discrete_stationary_hold)",
+            "overall": slices_out["overall"],
+            "enemy": slices_out["enemy"],
+            "ally": slices_out["ally"],
+            "by_target": slices_out["by_target"],
         },
+        "geometry_nearest_120ms": {
+            "gt_source": "partitioned eval.gt.jsonl nearest within 120ms (geometry visibility only)",
+            "diag_nearest_120ms_dt_p50_ms": aligned["ledger"]["diag_nearest_120ms_dt_p50_ms"],
+            "diag_nearest_120ms_dt_p95_ms": aligned["ledger"]["diag_nearest_120ms_dt_p95_ms"],
+            "gt_duplicate_rows": aligned["ledger"]["gt_duplicate_rows"],
+            "gt_timestamp_conflicts": aligned["ledger"]["gt_timestamp_conflicts"],
+            "projectors_fair": proj_eval,
+        },
+        "slices": slices_out,
         "max_no_report_gap_s_per_target": {k: round(v, 3) for k, v in sorted(max_gap_s.items())},
         "raw_confusion_top": raw_confusion.most_common(15),
         "final_confusion_top": final_confusion.most_common(15),

@@ -218,15 +218,42 @@ def build_robot_model_sdf(
         for wn, wx, wy, wz in wheels
     )
 
-    if robot_profile in ("basic", "angle15_large"):
-        # Legacy large armor housing (195x155mm), varying ONLY tilt: -0.44 rad (~25.21 deg) vs S120 -15.0 deg
+    if robot_profile in (
+        "basic",
+        "angle15_large",
+        "sf_housing_small",
+        "sf_mount_recess",
+        "sf_lightbar_small",
+        "sf_glyph_dotmatrix",
+    ):
+        # Controlled pure single-factor armor isolation profiles on legacy basic chassis:
+        #   basic              : tilt=-0.44,  plate=(0.014,0.195,0.155), mount=(0.315,0.275,0.175), bar=(0.025,0.095)@0.082, RM/ArmorNum{N}@(0.150,0.138)
+        #   angle15_large      : ONLY tilt -> -15.0 deg
+        #   sf_housing_small   : ONLY plate (w,h) -> (0.140, 0.125)
+        #   sf_mount_recess    : ONLY mount -> (0.285, 0.245, 0.165)
+        #   sf_lightbar_small  : ONLY lightbar -> (0.011, 0.055) @ 0.0655
+        #   sf_glyph_dotmatrix : ONLY sticker -> RM27/DotMatrixNum{N} @ (0.104, 0.104)
+        recessed = robot_profile in ("sf_mount_recess", "sf_lightbar_small", "sf_glyph_dotmatrix")
+        ax_f, ay_l, az_c = (0.285, 0.245, 0.165) if recessed else (0.315, 0.275, 0.175)
         armors = [
-            ("front", 0.315, 0.0, 0.175, 0.0),
-            ("back", -0.315, 0.0, 0.175, math.pi),
-            ("left", 0.0, 0.275, 0.175, math.pi / 2.0),
-            ("right", 0.0, -0.275, 0.175, -math.pi / 2.0),
+            ("front", ax_f, 0.0, az_c, 0.0),
+            ("back", -ax_f, 0.0, az_c, math.pi),
+            ("left", 0.0, ay_l, az_c, math.pi / 2.0),
+            ("right", 0.0, -ay_l, az_c, -math.pi / 2.0),
         ]
         p = -0.44 if robot_profile == "basic" else -math.radians(15.0)
+        small_housing = robot_profile in ("sf_housing_small", "sf_mount_recess", "sf_lightbar_small", "sf_glyph_dotmatrix")
+        pw, ph = (0.140, 0.125) if small_housing else (0.195, 0.155)
+        small_bar = robot_profile in ("sf_lightbar_small", "sf_glyph_dotmatrix")
+        bw, bh, boff = (0.011, 0.055, 0.0655) if small_bar else (0.025, 0.095, 0.082)
+        use_dm = robot_profile == "sf_glyph_dotmatrix"
+        s_scale = "1 0.104 0.104" if use_dm else "1 0.150 0.138"
+        s_mat = f"RM27/DotMatrixNum{number}" if use_dm else sticker_mat
+        s_uris = (
+            "<uri>model://rm27_armor_assets/materials/scripts</uri><uri>model://rm27_armor_assets/materials/textures</uri>"
+            if use_dm
+            else "<uri>model://rm_field/materials/scripts</uri><uri>model://rm_field/materials/textures</uri>"
+        )
         armor_xml_parts = []
         for side_name, ax, ay, az, ayaw in armors:
             ca, sa = math.cos(ayaw), math.sin(ayaw)
@@ -239,27 +266,27 @@ def build_robot_model_sdf(
 
             bx, by, bz = world_off(0.0, 0.0, 0.0)
             sx, sy, sz = world_off(0.009, 0.0, 0.0)
-            l1x, l1y, l1z = world_off(0.011, -0.082, 0.0)
-            l2x, l2y, l2z = world_off(0.011, 0.082, 0.0)
+            l1x, l1y, l1z = world_off(0.011, -boff, 0.0)
+            l2x, l2y, l2z = world_off(0.011, boff, 0.0)
             armor_xml_parts.append(
                 f"""      <visual name="armor_{side_name}_plate">
         <pose>{bx:.4f} {by:.4f} {bz:.4f} 0 {p:.4f} {ayaw:.4f}</pose>
-        <geometry><box><size>0.014 0.195 0.155</size></box></geometry>
+        <geometry><box><size>0.014 {pw:.3f} {ph:.3f}</size></box></geometry>
         <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/ArmorBody</name></script></material>
       </visual>
       <visual name="armor_{side_name}_sticker">
         <pose>{sx:.4f} {sy:.4f} {sz:.4f} 0 {p:.4f} {ayaw:.4f}</pose>
-        <geometry><mesh><uri>model://rm_field/meshes/armor_face.dae</uri><scale>1 0.150 0.138</scale></mesh></geometry>
-        <material><script><uri>model://rm_field/materials/scripts</uri><uri>model://rm_field/materials/textures</uri><name>{sticker_mat}</name></script></material>
+        <geometry><mesh><uri>model://rm_field/meshes/armor_face.dae</uri><scale>{s_scale}</scale></mesh></geometry>
+        <material><script>{s_uris}<name>{s_mat}</name></script></material>
       </visual>
       <visual name="armor_{side_name}_light_l">
         <pose>{l1x:.4f} {l1y:.4f} {l1z:.4f} 0 {p:.4f} {ayaw:.4f}</pose>
-        <geometry><box><size>0.014 0.025 0.095</size></box></geometry>
+        <geometry><box><size>0.014 {bw:.3f} {bh:.3f}</size></box></geometry>
         <material><script><uri>model://rm_field/materials/scripts</uri><name>{light_mat}</name></script></material>
       </visual>
       <visual name="armor_{side_name}_light_r">
         <pose>{l2x:.4f} {l2y:.4f} {l2z:.4f} 0 {p:.4f} {ayaw:.4f}</pose>
-        <geometry><box><size>0.014 0.025 0.095</size></box></geometry>
+        <geometry><box><size>0.014 {bw:.3f} {bh:.3f}</size></box></geometry>
         <material><script><uri>model://rm_field/materials/scripts</uri><name>{light_mat}</name></script></material>
       </visual>"""
             )
@@ -447,7 +474,7 @@ def write_robot_models(
         emissive_scale=(float(armor_emissive) if armor_emissive is not None else sam.ArmorModuleConfig.emissive_scale)
     )
     man = None
-    if robot_profile in ("dotmatrix", "cad", "cad_mat"):
+    if robot_profile in ("sf_glyph_dotmatrix", "dotmatrix", "cad", "cad_mat"):
         sam.write_gazebo_armor_asset_model(target_models_dir, config=armor_cfg)
     if robot_profile in ("cad", "cad_mat"):
         man = rp.require_converted_manifest(asset_cache_dir)

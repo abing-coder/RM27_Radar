@@ -201,6 +201,95 @@ def project_gt_robot_bbox(
     }
 
 
+def load_gt_series_partitioned(gt_jsonl: Path) -> Dict[str, Any]:
+    """Load GT series partitioned strictly by (run_id, sim_epoch, target).
+
+    Detects exact duplicate rows and timestamp conflicts (same partition + stamp_ns
+    with differing XYZ). Conflicting timestamps are tracked and excluded on lookup
+    instead of silently picking one sample.
+    """
+    raw: Dict[Tuple[str, int, str], Dict[int, Dict[str, Any]]] = {}
+    conflicts: set[Tuple[str, int, str, int]] = set()
+    duplicate_rows = 0
+    total_rows = 0
+    with gt_jsonl.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            j = json.loads(line)
+            tgt = str(j.get("target") or "").strip().upper()
+            sn = j.get("stamp_ns")
+            if not tgt or sn is None:
+                continue
+            total_rows += 1
+            run_id = str(j.get("run_id") or "")
+            epoch = int(j.get("sim_epoch", 1))
+            stamp = int(sn)
+            pk = (run_id, epoch, tgt)
+            bucket = raw.setdefault(pk, {})
+            if stamp in bucket:
+                prev = bucket[stamp]
+                same_xyz = (
+                    abs(float(prev.get("x_cm", 0.0)) - float(j.get("x_cm", 0.0))) < 1e-6
+                    and abs(float(prev.get("y_cm", 0.0)) - float(j.get("y_cm", 0.0))) < 1e-6
+                    and abs(float(prev.get("z_cm", 0.0)) - float(j.get("z_cm", 0.0))) < 1e-6
+                )
+                if same_xyz:
+                    duplicate_rows += 1
+                else:
+                    conflicts.add((run_id, epoch, tgt, stamp))
+            else:
+                bucket[stamp] = j
+
+    partitions: Dict[Tuple[str, int, str], Tuple[List[int], List[Dict[str, Any]]]] = {}
+    for pk, by_stamp in raw.items():
+        stamps = sorted(by_stamp.keys())
+        partitions[pk] = (stamps, [by_stamp[s] for s in stamps])
+    return {
+        "partitions": partitions,
+        "conflicts": conflicts,
+        "duplicate_rows": duplicate_rows,
+        "timestamp_conflicts": len(conflicts),
+        "total_rows": total_rows,
+    }
+
+
+def lookup_frame_gt_partitioned(
+    part_series: Dict[str, Any],
+    stamp_ns: int,
+    *,
+    run_id: Optional[str] = None,
+    sim_epoch: Optional[int] = None,
+    max_dt_ns: int = 120_000_000,
+) -> Dict[str, Dict[str, Any]]:
+    """Lookup nearest GT pose per target inside the matching (run_id, sim_epoch) partition."""
+    partitions: Dict[Tuple[str, int, str], Tuple[List[int], List[Dict[str, Any]]]] = part_series["partitions"]
+    conflicts: set[Tuple[str, int, str, int]] = part_series["conflicts"]
+    matched: Dict[str, Dict[str, Any]] = {}
+    for (rid, ep, tgt), (stamps, rows) in partitions.items():
+        if run_id is not None and rid != str(run_id):
+            continue
+        if sim_epoch is not None and ep != int(sim_epoch):
+            continue
+        if not stamps:
+            continue
+        pos = bisect.bisect_left(stamps, stamp_ns)
+        best_idx = -1
+        best_dt = max_dt_ns + 1
+        for cand in (pos - 1, pos):
+            if 0 <= cand < len(stamps):
+                dt = abs(stamps[cand] - stamp_ns)
+                if dt < best_dt:
+                    best_dt = dt
+                    best_idx = cand
+        if best_idx >= 0 and best_dt <= max_dt_ns:
+            cand_stamp = stamps[best_idx]
+            if (rid, ep, tgt, cand_stamp) in conflicts:
+                continue
+            matched[tgt] = rows[best_idx]
+    return matched
+
+
 def load_gt_series(gt_jsonl: Path) -> Dict[str, Tuple[List[int], List[Dict[str, Any]]]]:
     """Load GT series keyed by target sorted by stamp_ns."""
     raw: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {}
