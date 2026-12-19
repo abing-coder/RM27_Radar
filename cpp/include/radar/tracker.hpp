@@ -79,8 +79,12 @@ struct IdentityTrackState {
   double confidence = 0.0;
   int last_evidence_frame = -1;
   std::set<std::string> fresh_labels;
+  std::map<std::string, int> label_evidence_frames;
+  std::map<std::string, int> label_last_frame;
 
   std::map<std::string, double> probabilities() const;
+  std::map<std::string, double> effective_probabilities(double prior = 0.0) const;
+  double effective_probability(const std::string& label, double prior = 0.0) const;
   double total_evidence() const;
 };
 
@@ -95,6 +99,11 @@ struct IdentityOptions {
   double max_motion_gate_age_s = 3.0;
   bool reset_filter_on_track_switch = false;        // I4
   double filter_reset_gap_s = 1.0;
+  // Stage 5 S5.1 opt-in enhancements (all off/0/default -> preserves I0 bit-for-bit)
+  bool filter_unconfirmable_before_assign = false;  // C1
+  double evidence_strength_prior = 0.0;             // C2
+  int min_label_evidence_frames = 0;                // C2 (0 = disabled)
+  double unmatched_cost = 1.4;
 };
 
 struct IdentityAssignDebug {
@@ -176,6 +185,11 @@ class IdentityManager {
   IdentityTrackState& state_for(int track_id);
   bool evidence_stale_or_insufficient(const IdentityTrackState& st,
                                       std::string* reason_out = nullptr) const;
+  bool confirmable_for_label(const IdentityTrackState& st,
+                             const std::string& class_name,
+                             double* out_prob = nullptr,
+                             double* out_margin = nullptr,
+                             std::string* out_reason = nullptr) const;
   double assignment_cost(const VehicleTrack& track,
                          const std::string& class_name,
                          const std::optional<Point2d>& world_position,

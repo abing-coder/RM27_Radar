@@ -54,6 +54,11 @@ struct RadarConfig {
     double max_motion_gate_age_s = 3.0;
     bool reset_filter_on_track_switch = false;        // I4
     double filter_reset_gap_s = 1.0;
+    // Stage 5 S5.1 opt-in enhancements (all off/0/default -> preserves I0 behavior)
+    bool filter_unconfirmable_before_assign = false;  // C1
+    double evidence_strength_prior = 0.0;             // C2
+    int min_label_evidence_frames = 0;                // C2 (0 = disabled)
+    double unmatched_cost = 1.4;
   } identity;
 
   double lost_predict_seconds = 0.8;

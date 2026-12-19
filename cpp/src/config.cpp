@@ -78,6 +78,11 @@ RadarConfig load_radar_config(const std::string& path) {
       cfg.identity.reset_filter_on_track_switch =
           read_or(id, "reset_filter_on_track_switch", false);
       cfg.identity.filter_reset_gap_s = read_or(id, "filter_reset_gap_s", 1.0);
+      cfg.identity.filter_unconfirmable_before_assign =
+          read_or(id, "filter_unconfirmable_before_assign", false);
+      cfg.identity.evidence_strength_prior = read_or(id, "evidence_strength_prior", 0.0);
+      cfg.identity.min_label_evidence_frames = read_or(id, "min_label_evidence_frames", 0);
+      cfg.identity.unmatched_cost = read_or(id, "unmatched_cost", 1.4);
     }
     if (auto lt = alg["lost_target"]) {
       cfg.lost_predict_seconds = read_or(lt, "predict_seconds", 0.8);

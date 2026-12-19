@@ -201,13 +201,23 @@ std::vector<VehicleTrack*> VehicleTracker::update(const std::vector<CarDetection
 }
 
 std::map<std::string, double> IdentityTrackState::probabilities() const {
-  double total = 0.0;
-  for (const auto& [k, v] : scores) total += std::max(v, 0.0);
+  return effective_probabilities(0.0);
+}
+
+std::map<std::string, double> IdentityTrackState::effective_probabilities(double prior) const {
+  double total = total_evidence() + std::max(0.0, prior);
   std::map<std::string, double> probs;
   for (const auto& [k, v] : scores) {
     probs[k] = (total > 0.0) ? (std::max(v, 0.0) / total) : 0.0;
   }
   return probs;
+}
+
+double IdentityTrackState::effective_probability(const std::string& label, double prior) const {
+  double total = total_evidence() + std::max(0.0, prior);
+  auto it = scores.find(label);
+  double val = (it != scores.end()) ? std::max(it->second, 0.0) : 0.0;
+  return (total > 0.0) ? (val / total) : 0.0;
 }
 
 double IdentityTrackState::total_evidence() const {
@@ -273,6 +283,60 @@ void IdentityManager::add_evidence(const ArmorEvidence& evidence, int frame_idx)
   } else {
     st.last_evidence_frame = current_frame_idx_;
   }
+  const int ef = (frame_idx >= 0) ? frame_idx : current_frame_idx_;
+  auto lit = st.label_last_frame.find(evidence.label);
+  if (lit == st.label_last_frame.end() || lit->second != ef) {
+    st.label_evidence_frames[evidence.label] += 1;
+    st.label_last_frame[evidence.label] = ef;
+  }
+}
+
+bool IdentityManager::confirmable_for_label(const IdentityTrackState& st,
+                                            const std::string& class_name,
+                                            double* out_prob,
+                                            double* out_margin,
+                                            std::string* out_reason) const {
+  const double prior = std::max(0.0, options_.evidence_strength_prior);
+  auto probs = (prior > 0.0) ? st.effective_probabilities(prior) : st.probabilities();
+  double prob = 0.0;
+  if (auto pit = probs.find(class_name); pit != probs.end()) {
+    prob = pit->second;
+  }
+  double runner_up = 0.0;
+  if (prior > 0.0) {
+    // Runner-up is highest competing class posterior (excluding prior mass).
+    for (const auto& [k, v] : probs) {
+      if (k != class_name && v > runner_up) runner_up = v;
+    }
+  } else {
+    std::vector<double> ordered;
+    ordered.reserve(probs.size());
+    for (const auto& [k, v] : probs) ordered.push_back(v);
+    std::sort(ordered.begin(), ordered.end(), std::greater<double>());
+    runner_up = (ordered.size() > 1) ? ordered[1] : 0.0;
+  }
+  double margin = prob - runner_up;
+  if (out_prob) *out_prob = prob;
+  if (out_margin) *out_margin = margin;
+  if (prob < min_confidence_) {
+    if (out_reason) *out_reason = "low_confidence";
+    return false;
+  }
+  if (margin < min_margin_) {
+    if (out_reason) *out_reason = "low_margin";
+    return false;
+  }
+  if (options_.min_label_evidence_frames > 0) {
+    int seen_frames = 0;
+    if (auto fit = st.label_evidence_frames.find(class_name); fit != st.label_evidence_frames.end()) {
+      seen_frames = fit->second;
+    }
+    if (seen_frames < options_.min_label_evidence_frames) {
+      if (out_reason) *out_reason = "insufficient_label_frames";
+      return false;
+    }
+  }
+  return true;
 }
 
 bool IdentityManager::evidence_stale_or_insufficient(const IdentityTrackState& st,
@@ -327,8 +391,16 @@ double IdentityManager::assignment_cost(const VehicleTrack& track,
     }
   }
 
-  auto probs = st.probabilities();
-  double prob = std::max(probs[class_name], 1e-6);
+  if (options_.filter_unconfirmable_before_assign && st.confirmed_label != class_name) {
+    std::string creason;
+    if (!confirmable_for_label(st, class_name, nullptr, nullptr, &creason)) {
+      if (gate_reason) *gate_reason = creason;
+      return 1e6;
+    }
+  }
+
+  const double prior = std::max(0.0, options_.evidence_strength_prior);
+  double prob = std::max(st.effective_probability(class_name, prior), 1e-6);
   double cost = -std::log(prob);
   if (st.confirmed_label == class_name) cost -= 0.8;
   if (slot.track_id.has_value() && *slot.track_id == track.track_id) cost -= 0.6;
@@ -363,7 +435,7 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
 
   const int n = static_cast<int>(eligible.size());
   const int m = static_cast<int>(class_names_.size());
-  std::vector<std::vector<double>> costs(n, std::vector<double>(m + n, 1.4));
+  std::vector<std::vector<double>> costs(n, std::vector<double>(m + n, options_.unmatched_cost));
   std::map<int, std::string> best_gate_reason;
 
   for (int i = 0; i < n; ++i) {
@@ -439,14 +511,10 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
   for (const auto& [tid, cname] : proposed) {
     auto& st = state_for(tid);
     const std::string confirmed_before = st.confirmed_label;
-    auto probs = st.probabilities();
-    std::vector<double> ordered;
-    ordered.reserve(probs.size());
-    for (const auto& [k, v] : probs) ordered.push_back(v);
-    std::sort(ordered.begin(), ordered.end(), std::greater<double>());
-    double prob = probs[cname];
-    double runner_up = (ordered.size() > 1) ? ordered[1] : 0.0;
-    bool valid_ev = (prob >= min_confidence_) && ((prob - runner_up) >= min_margin_);
+    double prob = 0.0;
+    double margin = 0.0;
+    std::string invalid_reason;
+    bool valid_ev = confirmable_for_label(st, cname, &prob, &margin, &invalid_reason);
     const bool has_fresh = st.fresh_labels.count(cname) > 0;
 
     std::string dbg_reject;
@@ -469,7 +537,7 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
         dbg_reject = "pending_confirm";
       }
     } else if (!valid_ev) {
-      dbg_reject = (prob < min_confidence_) ? "low_confidence" : "low_margin";
+      dbg_reject = invalid_reason;
     } else {
       dbg_reject = "no_fresh_evidence";
     }
@@ -506,7 +574,7 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
       dbg.candidate_label = st.candidate_label;
       dbg.candidate_count = st.candidate_count;
       dbg.best_prob = prob;
-      dbg.margin = prob - runner_up;
+      dbg.margin = margin;
       dbg.reject_reason = dbg_reject;
     }
   }

@@ -58,6 +58,10 @@ RadarVisionPipeline::RadarVisionPipeline(const RadarConfig& cfg)
   id_opts.max_motion_gate_age_s = cfg.identity.max_motion_gate_age_s;
   id_opts.reset_filter_on_track_switch = cfg.identity.reset_filter_on_track_switch;
   id_opts.filter_reset_gap_s = cfg.identity.filter_reset_gap_s;
+  id_opts.filter_unconfirmable_before_assign = cfg.identity.filter_unconfirmable_before_assign;
+  id_opts.evidence_strength_prior = cfg.identity.evidence_strength_prior;
+  id_opts.min_label_evidence_frames = cfg.identity.min_label_evidence_frames;
+  id_opts.unmatched_cost = cfg.identity.unmatched_cost;
   identity_ = std::make_unique<IdentityManager>(
       names,
       cfg.identity.decay,

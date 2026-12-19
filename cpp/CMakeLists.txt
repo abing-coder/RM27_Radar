@@ -356,3 +356,58 @@ endif()
 add_test(NAME role_01_telemetry_blocks_reserved_and_illegal_roles COMMAND test_role_contract_cpp role_01_telemetry_blocks_reserved_and_illegal_roles)
 add_test(NAME role_02_digit_verifier_rejects_reserved_2_and_nonfinite COMMAND test_role_contract_cpp role_02_digit_verifier_rejects_reserved_2_and_nonfinite)
 add_test(NAME role_03_pipeline_never_binds_r5_slot_and_preserves_raw_diag COMMAND test_role_contract_cpp role_03_pipeline_never_binds_r5_slot_and_preserves_raw_diag)
+
+add_executable(test_stage5_identity_competition_cpp
+  tests/test_stage5_identity_competition_cpp.cpp
+  src/config.cpp
+  src/kalman.cpp
+  src/tracker.cpp
+  src/vehicle_color.cpp
+)
+target_include_directories(test_stage5_identity_competition_cpp PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${OpenCV_INCLUDE_DIRS}
+)
+target_link_libraries(test_stage5_identity_competition_cpp PRIVATE
+  ${OpenCV_LIBS}
+  Eigen3::Eigen
+  yaml-cpp
+  pthread
+)
+if(TARGET nlohmann_json::nlohmann_json)
+  target_link_libraries(test_stage5_identity_competition_cpp PRIVATE nlohmann_json::nlohmann_json)
+endif()
+target_compile_options(test_stage5_identity_competition_cpp PRIVATE
+  -Wall -Wextra -Wno-unused-parameter
+)
+add_test(NAME s51_01_red_freeze_repro_and_fix COMMAND test_stage5_identity_competition_cpp s51_01_red_freeze_repro_and_fix)
+add_test(NAME s51_02_swapped_track_order COMMAND test_stage5_identity_competition_cpp s51_02_swapped_track_order)
+add_test(NAME s51_03_same_class_different_strength COMMAND test_stage5_identity_competition_cpp s51_03_same_class_different_strength)
+add_test(NAME s51_04_two_simultaneously_weak COMMAND test_stage5_identity_competition_cpp s51_04_two_simultaneously_weak)
+add_test(NAME s51_05_single_weak_target COMMAND test_stage5_identity_competition_cpp s51_05_single_weak_target)
+add_test(NAME s51_06_multi_box_same_frame_counts_once COMMAND test_stage5_identity_competition_cpp s51_06_multi_box_same_frame_counts_once)
+add_test(NAME s51_07_confirmed_disappear_and_reappear COMMAND test_stage5_identity_competition_cpp s51_07_confirmed_disappear_and_reappear)
+
+if(TARGET nlohmann_json::nlohmann_json)
+  add_executable(replay_identity_offline_cpp
+    tests/replay_identity_offline_cpp.cpp
+    src/config.cpp
+    src/kalman.cpp
+    src/tracker.cpp
+    src/vehicle_color.cpp
+  )
+  target_include_directories(replay_identity_offline_cpp PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${OpenCV_INCLUDE_DIRS}
+  )
+  target_link_libraries(replay_identity_offline_cpp PRIVATE
+    ${OpenCV_LIBS}
+    Eigen3::Eigen
+    yaml-cpp
+    nlohmann_json::nlohmann_json
+    pthread
+  )
+  target_compile_options(replay_identity_offline_cpp PRIVATE
+    -Wall -Wextra -Wno-unused-parameter
+  )
+endif()
