@@ -160,10 +160,13 @@ def sample_closed_route_6dof(
         segs.append((p0, p1, dist))
         total_len += dist
 
+    eps = 1e-12
     s = (elapsed * speed) % total_len
+    if s >= total_len - eps:
+        s = 0.0
     for p0, p1, dist in segs:
-        if s <= dist:
-            t = s / dist
+        if s < dist - eps:
+            t = max(0.0, s / dist)
             x = p0[0] + t * (p1[0] - p0[0])
             y = p0[1] + t * (p1[1] - p0[1])
             z = p0[2] + t * (p1[2] - p0[2])
@@ -181,8 +184,11 @@ def sample_closed_route_6dof(
             nz = (1.0 - t) * m0[2][2] + t * m1[2][2]
             roll, pitch, yaw = surface_aligned_rpy(heading, (nx, ny, nz))
             return (x, y, z, roll, pitch, yaw)
+        s -= dist
     p = waypoints[0]
     heading = math.atan2(waypoints[1][1] - p[1], waypoints[1][0] - p[0])
+    if abs(p[3]) < 1e-9 and abs(p[4]) < 1e-9 and abs(waypoints[1][3]) < 1e-9 and abs(waypoints[1][4]) < 1e-9:
+        return (p[0], p[1], p[2], 0.0, 0.0, heading)
     m0 = rpy_to_matrix(p[3], p[4], p[5])
     roll, pitch, yaw = surface_aligned_rpy(heading, (m0[0][2], m0[1][2], m0[2][2]))
     return (p[0], p[1], p[2], roll, pitch, yaw)
