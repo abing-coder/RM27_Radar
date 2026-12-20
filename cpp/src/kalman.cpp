@@ -1,11 +1,25 @@
 #include "radar/kalman.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <stdexcept>
 
 namespace radar {
 
 namespace {
+
+std::string lower_trim(const std::string& raw) {
+  size_t a = 0, b = raw.size();
+  while (a < b && std::isspace(static_cast<unsigned char>(raw[a]))) ++a;
+  while (b > a && std::isspace(static_cast<unsigned char>(raw[b - 1]))) --b;
+  std::string out;
+  out.reserve(b - a);
+  for (size_t i = a; i < b; ++i) {
+    out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(raw[i]))));
+  }
+  return out;
+}
 
 Eigen::Vector4d box_to_meas(const Box& b) {
   return Eigen::Vector4d(
@@ -27,6 +41,23 @@ Box meas_to_box(const Eigen::Vector4d& v) {
 }
 
 }  // namespace
+
+PositionFilterType parse_position_filter_type(const std::string& raw) {
+  const std::string s = lower_trim(raw);
+  if (s.empty() || s == "kalman") return PositionFilterType::KALMAN;
+  if (s == "none" || s == "raw" || s == "off") return PositionFilterType::NONE;
+  if (s == "sliding_window" || s == "window") return PositionFilterType::SLIDING_WINDOW;
+  throw std::invalid_argument("unknown position_filter.type: " + raw);
+}
+
+const char* position_filter_type_str(PositionFilterType type) {
+  switch (type) {
+    case PositionFilterType::KALMAN: return "kalman";
+    case PositionFilterType::NONE: return "none";
+    case PositionFilterType::SLIDING_WINDOW: return "sliding_window";
+  }
+  return "kalman";
+}
 
 BoxKalman::BoxKalman(const Box& box, double timestamp) {
   H_.block<4, 4>(0, 0) = Eigen::Matrix4d::Identity();
@@ -88,14 +119,62 @@ WorldKalman::WorldKalman() {
   R_ = Eigen::Matrix2d::Identity() * 36.0;
 }
 
+void WorldKalman::configure(PositionFilterType type, int window_size) {
+  filter_type_ = type;
+  window_size_ = std::max(1, window_size);
+  reset_keep_config();
+}
+
+void WorldKalman::reset_keep_config() {
+  x_.setZero();
+  P_ = Eigen::Matrix4d::Identity() * 100.0;
+  window_samples_.clear();
+  last_raw_ = {0.0, 0.0};
+  last_raw_time_ = 0.0;
+  has_last_raw_ = false;
+  last_vel_ = {0.0, 0.0};
+  out_pos_ = {0.0, 0.0};
+  last_timestamp_ = 0.0;
+  has_timestamp_ = false;
+  initialized_ = false;
+}
+
 void WorldKalman::reset(const Point2d& point, double timestamp) {
   x_.setZero();
   x_(0) = point.x;
   x_(1) = point.y;
   P_ = Eigen::Matrix4d::Identity() * 100.0;
+  window_samples_.clear();
+  window_samples_.emplace_back(timestamp, point);
+  last_raw_ = point;
+  last_raw_time_ = timestamp;
+  has_last_raw_ = true;
+  last_vel_ = {0.0, 0.0};
+  out_pos_ = point;
   last_timestamp_ = timestamp;
   has_timestamp_ = true;
   initialized_ = true;
+}
+
+Point2d WorldKalman::position() const {
+  if (filter_type_ == PositionFilterType::KALMAN) {
+    return {x_(0), x_(1)};
+  }
+  return out_pos_;
+}
+
+void WorldKalman::update_velocity_snapshot(const Point2d& raw_pt, double timestamp) {
+  if (has_last_raw_ && timestamp > last_raw_time_ + 1e-4) {
+    const double dt = timestamp - last_raw_time_;
+    if (dt <= 2.0) {
+      last_vel_ = {(raw_pt.x - last_raw_.x) / dt, (raw_pt.y - last_raw_.y) / dt};
+    } else {
+      last_vel_ = {0.0, 0.0};
+    }
+  }
+  last_raw_ = raw_pt;
+  last_raw_time_ = timestamp;
+  has_last_raw_ = true;
 }
 
 void WorldKalman::correct(const Eigen::Vector2d& z) {
@@ -110,7 +189,23 @@ void WorldKalman::correct(const Eigen::Vector2d& z) {
 
 std::optional<Point2d> WorldKalman::predict(double timestamp) {
   if (!initialized_ || !has_timestamp_) return std::nullopt;
-  double dt = std::clamp(timestamp - last_timestamp_, 1.0 / 120.0, 0.5);
+  if (timestamp < last_timestamp_) {
+    return position();  // ignore backwards timestamp without corrupting state
+  }
+  const double raw_dt = timestamp - last_timestamp_;
+  if (raw_dt <= 1e-9) {
+    return position();  // duplicate timestamp: do not advance state
+  }
+
+  if (filter_type_ != PositionFilterType::KALMAN) {
+    const double dt = std::min(raw_dt, 0.5);
+    out_pos_.x += last_vel_.x * dt;
+    out_pos_.y += last_vel_.y * dt;
+    last_timestamp_ = timestamp;
+    return out_pos_;
+  }
+
+  double dt = std::clamp(raw_dt, 1.0 / 120.0, 0.5);
   Eigen::Matrix4d F = Eigen::Matrix4d::Identity();
   F(0, 2) = dt;
   F(1, 3) = dt;
@@ -128,6 +223,8 @@ std::optional<Point2d> WorldKalman::predict(double timestamp) {
   x_ = F * x_;
   P_ = F * P_ * F.transpose() + Q;
   last_timestamp_ = timestamp;
+  last_vel_ = {x_(2), x_(3)};
+  out_pos_ = {x_(0), x_(1)};
   return position();
 }
 
@@ -136,7 +233,47 @@ Point2d WorldKalman::update(const Point2d& point, double timestamp, double reset
     reset(point, timestamp);
     return position();
   }
-  if (!has_timestamp_ || last_timestamp_ != timestamp) {
+  if (has_timestamp_ && timestamp < last_timestamp_) {
+    return position();  // never update backwards in time
+  }
+
+  if (filter_type_ == PositionFilterType::NONE) {
+    const double dist = std::hypot(point.x - out_pos_.x, point.y - out_pos_.y);
+    if (dist > reset_distance) {
+      reset(point, timestamp);
+    } else {
+      update_velocity_snapshot(point, timestamp);
+      out_pos_ = point;
+      last_timestamp_ = timestamp;
+    }
+    return out_pos_;
+  }
+
+  if (filter_type_ == PositionFilterType::SLIDING_WINDOW) {
+    const double dist = std::hypot(point.x - out_pos_.x, point.y - out_pos_.y);
+    if (dist > reset_distance) {
+      reset(point, timestamp);
+      return out_pos_;
+    }
+    update_velocity_snapshot(point, timestamp);
+    window_samples_.emplace_back(timestamp, point);
+    while (static_cast<int>(window_samples_.size()) > window_size_) {
+      window_samples_.pop_front();
+    }
+    double sx = 0.0, sy = 0.0;
+    for (const auto& [ts, pt] : window_samples_) {
+      (void)ts;
+      sx += pt.x;
+      sy += pt.y;
+    }
+    const double n = static_cast<double>(window_samples_.size());
+    out_pos_ = {sx / n, sy / n};
+    last_timestamp_ = timestamp;
+    return out_pos_;
+  }
+
+  // KALMAN
+  if (!has_timestamp_ || timestamp > last_timestamp_) {
     predict(timestamp);
   }
   double dist = std::hypot(point.x - x_(0), point.y - x_(1));
@@ -144,6 +281,11 @@ Point2d WorldKalman::update(const Point2d& point, double timestamp, double reset
     reset(point, timestamp);
   } else {
     correct(Eigen::Vector2d(point.x, point.y));
+    last_raw_ = point;
+    last_raw_time_ = timestamp;
+    has_last_raw_ = true;
+    last_vel_ = {x_(2), x_(3)};
+    out_pos_ = {x_(0), x_(1)};
   }
   return position();
 }

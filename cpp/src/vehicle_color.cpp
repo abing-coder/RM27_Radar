@@ -422,6 +422,9 @@ std::tuple<std::string, bool, bool> VehicleColorMemory::resolve(const std::strin
   track->last_seen_frame = current_frame;
   track->updated_frame = current_frame;
 
+  if (track->committed_color != '\0') {
+    sticky_committed_color_ = track->committed_color;
+  }
   std::string out_label = (resolved != '\0') ? (std::string(1, resolved) + number) : model_label;
   return {out_label, used_hold, track->committed_color != '\0'};
 }

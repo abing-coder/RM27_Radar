@@ -48,6 +48,7 @@ set(RADAR_SOURCES
   src/vehicle_color.cpp
   src/kalman.cpp
   src/tracker.cpp
+  src/blind_zone.cpp
   src/projector.cpp
   src/pipeline.cpp
   src/frame_source.cpp
@@ -156,6 +157,7 @@ if(TARGET nlohmann_json::nlohmann_json)
     src/projector.cpp
     src/kalman.cpp
     src/tracker.cpp
+  src/blind_zone.cpp
   )
   target_include_directories(monocular_replay_cpp PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -206,4 +208,107 @@ if(TARGET nlohmann_json::nlohmann_json)
     $<$<CONFIG:Release>:-O3>
   )
   add_test(NAME m2_anchor_selection COMMAND test_m2_anchor_selection_cpp)
+
+  add_executable(test_m3_filter_and_blindzone_cpp
+    tests/test_m3_filter_and_blindzone_cpp.cpp
+    src/kalman.cpp
+    src/tracker.cpp
+    src/blind_zone.cpp
+  )
+  target_include_directories(test_m3_filter_and_blindzone_cpp PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${OpenCV_INCLUDE_DIRS}
+  )
+  target_link_libraries(test_m3_filter_and_blindzone_cpp PRIVATE
+    ${OpenCV_LIBS}
+    Eigen3::Eigen
+    pthread
+  )
+  target_compile_options(test_m3_filter_and_blindzone_cpp PRIVATE
+    -Wall -Wextra -Wno-unused-parameter
+    $<$<CONFIG:Release>:-O3>
+  )
+  add_test(NAME m3_filter_and_blindzone COMMAND test_m3_filter_and_blindzone_cpp)
+
+  add_executable(test_e1b_identity_cpp
+    tests/test_e1b_identity_cpp.cpp
+    src/config.cpp
+    src/projection_anchor.cpp
+    src/kalman.cpp
+    src/tracker.cpp
+    src/blind_zone.cpp
+    src/vehicle_color.cpp
+  )
+  target_include_directories(test_e1b_identity_cpp PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${OpenCV_INCLUDE_DIRS}
+  )
+  target_link_libraries(test_e1b_identity_cpp PRIVATE
+    ${OpenCV_LIBS}
+    Eigen3::Eigen
+    yaml-cpp
+    nlohmann_json::nlohmann_json
+    pthread
+  )
+  target_compile_definitions(test_e1b_identity_cpp PRIVATE
+    RADAR_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/.."
+  )
+  target_compile_options(test_e1b_identity_cpp PRIVATE
+    -Wall -Wextra -Wno-unused-parameter
+  )
+  foreach(_t
+    e1b_01_single_evidence_plus_20_empty
+    e1b_02_multiple_armors_same_frame
+    e1b_03_same_color_crossing
+    e1b_04_opposite_color_crossing_color_gate
+    e1b_05_short_occlusion_hold
+    e1b_06_long_loss_and_stale_evidence
+    e1b_07_scheduled_refresh_skip
+    e1b_08_car_box_empty_armors
+    e1b_09_duplicate_zero_dt_frame
+    e1b_10_track_recreation_and_motion_gate
+    e1b_11_identity_switch_and_filter_reset
+    e1b_12_camera_drop_and_recovery
+    e1b_13_sim_clock_reset
+    e1b_14_identity_eval_metrics_contract
+  )
+    add_test(NAME ${_t} COMMAND test_e1b_identity_cpp ${_t})
+  endforeach()
+
+  add_executable(test_stage5_identity_competition_cpp
+    tests/test_stage5_identity_competition_cpp.cpp
+    src/config.cpp
+    src/projection_anchor.cpp
+    src/kalman.cpp
+    src/tracker.cpp
+    src/blind_zone.cpp
+    src/vehicle_color.cpp
+  )
+  target_include_directories(test_stage5_identity_competition_cpp PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${OpenCV_INCLUDE_DIRS}
+  )
+  target_link_libraries(test_stage5_identity_competition_cpp PRIVATE
+    ${OpenCV_LIBS}
+    Eigen3::Eigen
+    yaml-cpp
+    nlohmann_json::nlohmann_json
+    pthread
+  )
+  target_compile_options(test_stage5_identity_competition_cpp PRIVATE
+    -Wall -Wextra -Wno-unused-parameter
+  )
+  foreach(_t
+    depth_crossing
+    plate_team_crossing
+    s51_01_red_freeze_repro_and_fix
+    s51_02_swapped_track_order
+    s51_03_same_class_different_strength
+    s51_04_two_simultaneously_weak
+    s51_05_single_weak_target
+    s51_06_multi_box_same_frame_counts_once
+    s51_07_confirmed_disappear_and_reappear
+  )
+    add_test(NAME ${_t} COMMAND test_stage5_identity_competition_cpp ${_t})
+  endforeach()
 endif()

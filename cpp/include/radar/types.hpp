@@ -36,6 +36,19 @@ inline bool is_valid_2027_robot_name(const std::string& name) {
          (role == '1' || role == '3' || role == '4' || role == '7');
 }
 
+inline bool is_official_roster_role(const std::string& name) {
+  return is_valid_2027_robot_name(name);
+}
+
+inline std::vector<std::string> filter_official_roster_names(const std::vector<std::string>& raw) {
+  std::vector<std::string> out;
+  out.reserve(raw.size());
+  for (const auto& s : raw) {
+    if (is_official_roster_role(s)) out.push_back(s);
+  }
+  return out;
+}
+
 inline ArmorLabelMapResult map_armor_class_name(const std::string& label) {
   std::string clean;
   for (unsigned char ch : label) {
@@ -79,6 +92,9 @@ struct Point2d {
 struct CarDetection {
   Box box;
   float confidence = 0.0f;
+  int plate_request = -1;
+  char plate_team = 0;
+  std::optional<Point2d> sim_position_cm = std::nullopt;
 };
 
 struct ArmorDetection {
@@ -148,6 +164,9 @@ struct TargetOutput {
   std::string name;
   TargetState state = TargetState::MISSING;
   std::optional<Point2d> position_cm;
+  std::optional<Point2d> raw_position_cm;
+  std::optional<Point2d> filtered_position_cm;
+  std::optional<Point2d> predicted_position_cm;
   std::optional<Point2d> display_xy;
   double confidence = 0.0;
   std::optional<double> observed_at;
@@ -155,6 +174,8 @@ struct TargetOutput {
   std::optional<int> track_id;
   std::optional<Box> car_box;
   std::optional<Box> armor_box;
+  std::string blind_stop_reason;
+  std::string blind_route_name;
 
   bool valid() const {
     return position_cm.has_value() && state != TargetState::MISSING;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "radar/blind_zone.hpp"
 #include "radar/types.hpp"
 
 #include <map>
@@ -45,7 +46,31 @@ struct RadarConfig {
     double min_margin = 0.15;
     int confirm_hits = 3;
     int switch_hits = 5;
+    // Stage 3/5 opt-in enhancements (all off/0 -> preserves baseline behavior)
+    bool require_fresh_evidence_for_confirm = false;
+    double min_total_evidence = 0.0;
+    int max_evidence_age_frames = 0;
+    bool gate_color_conflict = false;
+    bool gate_motion_unreachable = false;
+    double max_rebind_speed_cm_s = 450.0;
+    double rebind_margin_cm = 180.0;
+    double max_motion_gate_age_s = 3.0;
+    bool reset_filter_on_track_switch = false;
+    double filter_reset_gap_s = 1.0;
+    bool filter_unconfirmable_before_assign = false;
+    double evidence_strength_prior = 0.0;
+    int min_label_evidence_frames = 0;
+    double unmatched_cost = 1.4;
+    // M3 PnX-inspired finite-history smoothing (all 0 -> preserves baseline bit-for-bit)
+    int history_window_frames = 0;
+    double switch_margin = 0.0;
+    double stale_label_timeout_s = 0.0;
   } identity;
+
+  struct {
+    std::string type = "kalman";  // "kalman", "none", "sliding_window"
+    int window_size = 5;
+  } position_filter;
 
   double lost_predict_seconds = 0.8;
 
@@ -117,10 +142,15 @@ struct RadarConfig {
   // blind_zone
   struct {
     bool enabled = true;
+    std::string mode = "legacy";  // "legacy" (B0), "pnx_fixed" (B1), "route_2027" (B2)
     std::vector<int> roles = {1, 2, 7};
     double base_time = 3.0;
     double offset_time = 1.7;
+    double max_blind_seconds = 6.0;
+    double min_speed_cm_s = 20.0;
+    double min_heading_cos = 0.5;
     std::map<std::string, std::vector<Point2d>> points;
+    std::map<std::string, std::vector<BlindZoneRoute>> interior_routes;
   } blind_zone;
 
   // referee & camera_params & ui

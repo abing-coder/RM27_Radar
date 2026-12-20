@@ -27,6 +27,7 @@ class VehicleColorMemory {
                                               double detected_confidence = 0.0,
                                               int detected_bars = 2,
                                               const std::string& detected_kind = "");
+  char committed_color() const { return sticky_committed_color_; }
 
  private:
   struct TrackEntry {
@@ -61,6 +62,7 @@ class VehicleColorMemory {
   double model_only_min_confidence_;
   double model_only_max_conflicting_light_confidence_;
   bool require_model_agreement_;
+  char sticky_committed_color_ = '\0';
   std::vector<TrackEntry> tracks_;
 };
 
