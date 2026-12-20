@@ -38,7 +38,7 @@ from sim_eval import (  # noqa: E402
     world_to_referee_cm,
 )
 import sim_scenes  # noqa: E402
-from sim_scenes import get_scene, rpy_to_quat, sample_closed_route_6dof, scene_expected_models  # noqa: E402
+from sim_scenes import get_scene, rpy_to_quat, sample_robot_pose, scene_expected_models  # noqa: E402
 
 import rclpy  # noqa: E402
 from gazebo_msgs.msg import EntityState  # noqa: E402
@@ -386,9 +386,7 @@ class SimPatrolAndEvalNode(Node):
                         generation = self.write_tracker.issue(model_name, now)
                         if generation is None:
                             continue
-                        x, y, z, roll, pitch, yaw = sample_closed_route_6dof(
-                            spec.waypoints, spec.speed_mps, elapsed
-                        )
+                        x, y, z, roll, pitch, yaw = sample_robot_pose(spec, elapsed)
                         req = SetEntityState.Request()
                         state = EntityState()
                         state.name = model_name

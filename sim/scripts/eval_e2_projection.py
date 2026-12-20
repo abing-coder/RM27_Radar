@@ -1369,7 +1369,7 @@ def benchmark_e2_all(
         route_pts: List[Dict[str, Any]] = []
         for model_name, rspec in scene8.items():
             for sample_s in np.linspace(0.0, 12.0, 20):
-                wx, wy, wz, _, _, _ = sim_scenes.sample_closed_route_6dof(rspec.waypoints, rspec.speed_mps, float(sample_s))
+                wx, wy, wz, _, _, _ = sim_scenes.sample_robot_pose(rspec, float(sample_s))
                 uv = cam.project_world(wx, wy, wz)
                 if uv is None:
                     continue

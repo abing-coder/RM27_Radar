@@ -761,7 +761,7 @@ def compute_min_inter_robot_separation(
     for k in range(steps):
         t = k * dt
         poses = {
-            m: sim_scenes.sample_closed_route_6dof(specs[m].waypoints, specs[m].speed_mps, t)
+            m: sim_scenes.sample_robot_pose(specs[m], t)
             for m in models
         }
         for i in range(len(models)):
@@ -951,10 +951,12 @@ def audit_all(
             heading_prev = math.atan2(a[1] - a_prev[1], a[0] - a_prev[0])
 
             # 1. Corner turning sweep at vertex a (incoming heading -> outgoing heading)
-            for cstep in range(5):
+            for cstep in range(1 if rspec.leg_seconds else 5):
                 alpha = cstep / 4.0
                 yaw_sweep = _interp_angle(heading_prev, heading_seg, alpha)
-                if abs(a[3]) < 1e-9 and abs(a[4]) < 1e-9:
+                if rspec.leg_seconds:
+                    rc, pc, yc = a[3:]
+                elif abs(a[3]) < 1e-9 and abs(a[4]) < 1e-9:
                     rc, pc, yc = 0.0, 0.0, yaw_sweep
                 else:
                     m_a = sim_scenes.rpy_to_matrix(a[3], a[4], a[5])
@@ -987,7 +989,11 @@ def audit_all(
                 pz = a[2] + t * (b[2] - a[2])
                 arc_here = cum_arc + t * seg_len
                 t_sec = arc_here / max(speed, 1e-3)
-                if abs(a[3]) < 1e-9 and abs(a[4]) < 1e-9 and abs(b[3]) < 1e-9 and abs(b[4]) < 1e-9:
+                if rspec.leg_seconds:
+                    start = sum(rspec.leg_seconds[:seg_idx]) + sum(rspec.hold_seconds[:seg_idx+1])
+                    t_sec = start + rspec.leg_seconds[seg_idx] * math.acos(1 - 2 * t) / math.pi
+                    px, py, pz, pr, pp, pyaw = sim_scenes.match_leg_pose(rspec, seg_idx, t)
+                elif abs(a[3]) < 1e-9 and abs(a[4]) < 1e-9 and abs(b[3]) < 1e-9 and abs(b[4]) < 1e-9:
                     pr, pp, pyaw = 0.0, 0.0, heading_seg
                 else:
                     m0 = sim_scenes.rpy_to_matrix(a[3], a[4], a[5])

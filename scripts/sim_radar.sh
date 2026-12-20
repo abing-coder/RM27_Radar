@@ -20,6 +20,8 @@ IDENTITY_OVERLAY_YAML=""
 GT_RATE=""
 EVAL_TOPIC="/rm_radar_sim/eval_frame"
 SCENE="rules_2027_8car"
+SCENE_EXPLICIT=false
+COMPARE_MAP=auto
 SCENE_FILE=""
 WORLD_FILE_OVERRIDE=""
 CAMERA_PROFILE="legacy_4p3m"
@@ -100,7 +102,16 @@ while [[ $# -gt 0 ]]; do
       ;;
     --scene)
       SCENE="${2:-legacy}"
+      SCENE_EXPLICIT=true
       shift 2
+      ;;
+    --compare-map)
+      COMPARE_MAP=true
+      shift
+      ;;
+    --no-compare-map)
+      COMPARE_MAP=false
+      shift
       ;;
     --scene-file)
       SCENE_FILE="${2:-}"
@@ -199,7 +210,10 @@ Options:
   --identity-overlay-yaml PATH Optional YAML fragment merged into runtime sim.yaml identity section
   --motion-mode M   Stage B GT pairing mode: discrete (default) or continuous
   --gt-rate HZ      GetEntityState readback rate in Hz (default: 40 patrol / 10 freeze)
-  --scene NAME          Robot scene name: rules_2027_8car (default), candidate_c2, or legacy
+  --scene NAME          Robot scene name: rules_2027_8car (default), match_2027, candidate_c2, or legacy
+                        --shared-neural patrol defaults to match_2027 unless explicitly overridden
+  --compare-map         Show time-aligned GT and vision, or save sim_compare.png with --save-dir
+  --no-compare-map      Disable the automatic comparison for --shared-neural
   --scene-file PATH     Optional shared scene JSON overriding --scene
   --world-file PATH     Optional .world path overriding default side world
   --camera-profile P    Camera & pedestal profile: legacy_4p3m (default), rm27_s98, rm27_s98_hd, rm27_s98_hd_offset
@@ -238,6 +252,9 @@ if [[ "$SIM_DOTMATRIX" == true && ( "$ROBOT_PROFILE" != shared_2026 || -n "$WORL
 fi
 
 if [[ "$SIM_NEURAL" == true ]]; then
+  if [[ "$SCENE_EXPLICIT" == false && "$FREEZE" == false && -z "$SCENE_FILE" ]]; then
+    SCENE="match_2027"
+  fi
   if [[ "$SIM_DOTMATRIX" == true || "$ROBOT_PROFILE" != shared_2026 || -n "$WORLD_FILE_OVERRIDE" ]]; then
     echo "Error: --shared-neural requires the shared CAD world and cannot use --shared-demo" >&2
     exit 1
@@ -258,6 +275,15 @@ if [[ -z "$RUN_DIR" ]]; then
   AUTO_RUN_DIR=true
 else
   mkdir -p "$RUN_DIR"
+fi
+
+# Keep the observer independent of vision. Reuse requested logs when possible.
+if [[ "$COMPARE_MAP" == auto ]]; then COMPARE_MAP="$SIM_NEURAL"; fi
+if [[ "$NO_VISION" == true || "$CALIBRATE" == true || ( "$HEADLESS" == true && -z "$SAVE_DIR" ) ]]; then
+  COMPARE_MAP=false
+fi
+if [[ "$COMPARE_MAP" == true && -z "$EVAL_JSONL" ]]; then
+  EVAL_JSONL="$(mktemp "$RUN_DIR/compare-XXXXXXXX.jsonl")"
 fi
 
 if [[ -n "$ROS_DOMAIN_ID_OVERRIDE" ]]; then
@@ -480,7 +506,8 @@ for _ in $(seq 1 40); do
     tail -n 30 "$GZSERVER_LOG" >&2 || true
     exit 1
   fi
-  if ros2 topic list 2>/dev/null | grep -qx "/radar/camera/image_raw"; then
+  # Inspect this domain directly even if an old CLI daemon has lost its ROS context.
+  if ros2 topic list --no-daemon --spin-time 0.5 2>/dev/null | grep -qx "/radar/camera/image_raw"; then
     TOPIC_READY=true
     break
   fi
@@ -542,6 +569,11 @@ if [[ "$NO_VISION" == false && "$CALIBRATE" == false ]]; then
 fi
 python3 "$REPO_ROOT/sim/scripts/sim_patrol_and_eval.py" "${PATROL_ARGS[@]}" &
 PIDS+=($!)
+if [[ "$COMPARE_MAP" == true && "$HEADLESS" == false ]]; then
+  echo "[sim_radar] sim_compare shows image-time Gazebo positions and measured positions"
+  python3 "$REPO_ROOT/sim/scripts/sim_compare_map.py" "$EVAL_JSONL" &
+  PIDS+=($!)
+fi
 
 if [[ "$CALIBRATE" == true ]]; then
   echo "[sim_radar] Launching interactive calibration on sim camera..."
@@ -579,4 +611,9 @@ else
   fi
   echo "[sim_radar] Starting radar_vision_cpp ${VISION_ARGS[*]}"
   "$BIN" "${VISION_ARGS[@]}"
+  if [[ "$COMPARE_MAP" == true && -n "$SAVE_DIR" ]]; then
+    # Allow a pending GT bracket to settle before taking the observer snapshot.
+    sleep 0.7
+    python3 "$REPO_ROOT/sim/scripts/sim_compare_map.py" "$EVAL_JSONL" --save "$SAVE_DIR/sim_compare.png"
+  fi
 fi

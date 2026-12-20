@@ -4,6 +4,55 @@
 
 ---
 
+## 实时查看实际位置和识别位置
+
+本机已准备好共用车体与仿真专用网络。在仓库根目录运行以下命令，显示相机、战术地图和独立对照窗口 `sim_compare`。去掉 `--no-gazebo-gui` 可以同时观察三维世界。换用红方请加 `--side R` 代替 `--side B`。
+
+```bash
+source /opt/ros/humble/setup.bash
+bash scripts/sim_radar.sh --shared-neural --side B --no-gazebo-gui
+```
+
+![Gazebo 读回与视觉估计对照](../docs/images/match_2027_compare.png)
+
+| 符号 | 含义 |
+|---|---|
+| 青色空心圈 | Gazebo 读回且与图像时间对齐的实际位置 |
+| 橙色实心点 | 当前帧视觉实测位置 |
+| 白色线段 | 同一编号两点之间的平面误差，错号也按所报编号计算 |
+| 紫色叉号 | 遮挡保持或盲区预测，不计入均值 |
+
+右侧显示每辆车的误差或未配对原因。只有取得同帧真值的实测才计分。没有真值时不拿巡逻指令替代。累计均值按本轮所有有效车次加权，仿真时钟回退换代后清零。对照窗读取评估器结算后的 JSONL，存在等待配对的延迟。请以图中标注的图像时间和帧号为准。超过 1.5 秒没收到新结算帧会显示暂停提示。对照数据不传入检测器、跟踪器或比赛通信。
+
+* 按 `q` 或 Esc 关闭对照窗，终端按 Ctrl+C 退出整套仿真。用 `--no-compare-map` 禁用对照，其他模式可用 `--compare-map` 单独打开。系统 Python 需安装 OpenCV、Pillow、NumPy，中文字体使用 Ubuntu 的 `fonts-noto-cjk`。
+* 使用 `--save-dir` 正常结束后保存最后已结算帧 `sim_compare.png`。无头且未指定保存目录时不打开对照。未指定 `--eval-jsonl` 时，对照日志位于运行目录，默认临时目录退出后自动清理。
+* `--shared-neural` 巡逻默认使用 `match_2027`。冻结保留旧的八车检验位，指定 `--scene match_2027 --freeze` 可查看新起点。原路线可用 `--scene rules_2027_8car` 复现。
+
+```bash
+out=$(mktemp -d /tmp/rm27-map.XXXXXXXX)
+bash scripts/sim_radar.sh --shared-neural --side R --headless --frames 80 \
+  --run-dir "$out/run" --eval-jsonl "$out/eval.jsonl" --save-dir "$out"
+# 也可从已有评估日志单独导出最后一张对照图
+python3 sim/scripts/sim_compare_map.py "$out/eval.jsonl" --save "$out/replay.png"
+```
+
+### 比赛中局路线
+
+根据本地《RMUC 2027 比赛规则手册》V1.0.0 图 4-4 和场地 CAD 安排通道。1 号英雄靠近、探出、换位和回撤，7 号哨兵沿己方通道往返。3、4 号步兵在中央高地交替越线、横移、驻留和退让。车身朝向和行进方向独立，按余弦曲线加减速。双方错开时间，步兵每 32 秒循环，蓝方英雄和哨兵分别为 36 秒和 34.5 秒。时刻与路线由脚本设定，没有使用实赛轨迹。没有模拟从基地开局、跨层爬坡、碰撞反应或自主决策。
+
+路线、各点抵达和离开时间在 `sim/scripts/sim_scenes.py` 的 `_build_match_scene()`。运行时的 `worlds/scene.json` 保存每段行驶时间 `leg_seconds` 和出发前驻留时间 `hold_seconds`。按 0.02 m 步长检查红蓝两侧 81 个场地碰撞网格，八车均通过，最小中心距 1.686 m，最小扫掠净空 0.512 m。
+
+### 新路线实测（仅 Gazebo）
+
+使用同一套仿真专用双网络和侧移高清相机。下面每一侧单独运行一次，两侧同时在隔离域内运行。N 为总车次，G 为真值有效车次，P 为同编号真值和实测成功配对的车次。均值和 P95 只统计 P。配对率不能当作可见目标召回率。
+
+| 视角 | 图像跨度 | 帧数 | 全部 N / G / P | 全部均值 | 敌方均值 | 敌方 P95 | 敌方误差 <80 cm / G |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 蓝方 | 96.47 s | 295 | 2360 / 2074 / 1970 | 39.81 cm | 53.71 cm | 116.06 cm | 791/1008 |
+| 红方 | 96.45 s | 302 | 2416 / 2158 / 2066 | 39.53 cm | 51.46 cm | 112.04 cm | 883/1083 |
+
+汇总的 4036 个有效配对平均误差为 39.66 cm，其中敌方 1926 个配对均值 52.53 cm，己方 2110 个配对均值 27.93 cm。敌方仍有 25 次误差至少 160 cm。上图摘自蓝方第 106 帧，只展示该帧和当时的累计统计。日志保存在本机 `~/.cache/rm27-radar-assets/match_v1/final/match{B,R}/eval.jsonl`。路线和停留时间与历史结果不同，不宜据此归因于算法变化。
+
 ## 八车共用一款 2026 组合车体
 
 在仓库根目录运行。先按下文准备外部缓存并用 ROS 2 模式编译 C++。本机已准备好模型时，可直接运行以下命令。
@@ -35,7 +84,7 @@ bash scripts/sim_radar.sh --robot-profile shared_2026 --camera-profile rm27_s98_
 
 **三种模式的结果要分开看。**
 
-* `--shared-neural` 使用仿真专用的两个 OpenVINO 网络，跟踪前核对装甲阵营。默认在 `~/.cache/rm27-radar-assets/neural_v1/models` 读取本机权重，支持 `--neural-dir DIR`。缺少权重或校验失败会停止启动。权重和 CAD 均未入库。新机器先按下文重建车体，再按[训练与验证记录](../docs/STAGE_6_REPORT.md)生成权重。冻结测试两侧各连续 8 帧同时定位 8 车，90 秒巡逻下敌方误差小于 80 cm 的比例分别为 70.18% 和 72.33%（分母为有效真值车次）。仅适用于该仿真配置。
+* `--shared-neural` 使用仿真专用的两个 OpenVINO 网络，跟踪前核对装甲阵营。默认在 `~/.cache/rm27-radar-assets/neural_v1/models` 读取本机权重，支持 `--neural-dir DIR`。缺少权重或校验失败会停止启动。权重和 CAD 均未入库。新机器先按下文重建车体，再按[训练与验证记录](../docs/STAGE_6_REPORT.md)生成权重。冻结测试两侧各连续 8 帧同时定位 8 车，旧路线 `rules_2027_8car` 的 90 秒巡逻下敌方误差小于 80 cm 的比例分别为 70.18% 和 72.33%（分母为有效真值车次）。仅适用于该仿真配置。
 * 单独传 `--robot-profile shared_2026` 只更换车体，保留原检测器。
 * 带 `--shared-demo` 时，程序仍初始化已有模型，但跳过两级神经网络推理。相机左上角显示 `SIM ONLY`。该模式适合检查装甲显示、遮挡、投影与地图，不能用于评估比赛模型的召回率。不能与 `--shared-neural` 同时开启。
 
@@ -206,7 +255,7 @@ python3 sim/scripts/audit_field_terrain.py --scene candidate_c2 --world /tmp/can
 
 > **提示**：在完整 Gazebo GUI 中如果想在 Gazebo 内部再看一眼相机原始画面，可在顶部菜单打开 `Window -> Topic Visualization`（快捷键 `Ctrl+T`），展开 `Image` 选择 `/radar/camera/image_raw`。而 C++ 识别叠加框第一视角窗口为 `img`，2D 战术地图窗口为 `map_main`。
 
-如需重新生成仿真机器人、World 文件与解析标定矩阵（`sim_radar.sh` 默认 `--scene rules_2027_8car`；`generate_sim_assets.py` 支持 `--robot-profile basic|angle15|dotmatrix|cad|cad_mat`、`--camera-profile legacy_4p3m|rm27_s98`、`--lighting-profile legacy|realistic` 以及隔离 `--output-dir` / `--models-out-dir`）：
+如需重新生成仿真机器人、World 文件与解析标定矩阵（除 `--shared-neural` 巡逻外，`sim_radar.sh` 默认 `--scene rules_2027_8car`；`generate_sim_assets.py` 支持 `--robot-profile basic|angle15|dotmatrix|cad|cad_mat`、`--camera-profile legacy_4p3m|rm27_s98`、`--lighting-profile legacy|realistic` 以及隔离 `--output-dir` / `--models-out-dir`）：
 
 ```bash
 python3 sim/scripts/generate_sim_assets.py

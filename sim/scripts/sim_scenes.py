@@ -75,6 +75,17 @@ class RobotRouteSpec:
     speed_mps: float
     support_zone: str  # "cad_0" or "cad_8"
     notes: str = ""
+    leg_seconds: Tuple[float, ...] = ()
+    hold_seconds: Tuple[float, ...] = ()
+
+    def __post_init__(self):
+        if not (self.leg_seconds or self.hold_seconds):
+            return
+        if (len(self.waypoints) != len(self.leg_seconds) or len(self.leg_seconds) != len(self.hold_seconds)
+                or any(not math.isfinite(t) or t <= 0 for t in self.leg_seconds)
+                or any(not math.isfinite(t) or t < 0 for t in self.hold_seconds)
+                or self.support_zone not in ("cad_0", "cad_8")):
+            raise ValueError("Timed patrol requires one positive leg and nonnegative hold per crowned waypoint")
 
 
 def rpy_to_matrix(roll: float, pitch: float, yaw: float) -> List[List[float]]:
@@ -307,6 +318,107 @@ def _build_rules_2027_8car_scene() -> Dict[str, RobotRouteSpec]:
     return out
 
 
+def _crowned_pose(x: float, y: float, yaw: float, zone: str) -> Pose6D:
+    # Rotate the surface normal into the chosen yaw frame, then solve for
+    # roll and pitch. Projecting the heading again would shift yaw at stops.
+    _, ny, nz = surface_normal_for_crown(y)
+    roll = -math.asin(ny * math.cos(yaw))
+    pitch = math.atan2(ny * math.sin(yaw), nz)
+    return x, y, surface_z_for_zone(y, zone), roll, pitch, math.remainder(yaw, 2 * math.pi)
+
+
+def _build_match_scene() -> Dict[str, RobotRouteSpec]:
+    """Scripted mid-game. Each row is (arrival s, departure s, x, y, heading deg).
+
+    Opposing infantry share a lane but alternate incursions. The mirrored team
+    uses a half-turn in world coordinates. Neither controller reads vision.
+    """
+    plays = {
+        "1": ("cad_0", "Hero: approach, peek, relocate and pull back", [
+            (0, 1.3, -9.6, -2.45, 8), (4.9, 6.8, -5.35, -2.18, 15),
+            (8.1, 9.4, -5.26, -3.12, 4), (11.4, 12.1, -6.5, -2.05, 13),
+            (14.7, 16.0, -8.65, -1.85, -5), (19.2, 20.6, -5.45, -2.36, 6),
+            (22.1, 24.8, -5.72, -3.03, 18), (27.3, 29, -7.58, -2.06, 2),
+        ]),
+        "3": ("cad_8", "Infantry: first push across mid, strafe, then yield", [
+            (0, .4, -2.45, 2.76, 0), (2.6, 3.3, -.28, 2.89, -18),
+            (4.9, 6.1, .72, 3.04, -6), (7.5, 8.3, .64, 4.01, -32),
+            (10.0, 10.5, -.75, 3.44, -8), (12.6, 14.8, -2.41, 2.8, 5),
+            (16.1, 17.2, -2.09, 3.49, -16), (18.7, 22.7, -2.46, 2.76, 4),
+            (24.4, 25.6, -2.05, 3.53, -22), (27.6, 28.8, -.86, 3.88, -9),
+        ]),
+        "4": ("cad_8", "Infantry: screen, counter-push and disengage", [
+            (0, .9, -2.38, -2.04, 12), (2.6, 3.6, -1.89, -2.89, 24),
+            (5.1, 8.1, -2.50, -2.11, -5), (9.7, 10.4, -2.12, -3.05, 18),
+            (12.5, 13.0, -.64, -3.8, 27), (14.8, 16.6, .45, -3.10, 0),
+            (18.0, 19.4, .1, -4.03, 18), (21.1, 22.4, .65, -3.04, 7),
+            (24.8, 25.6, -1.22, -2.88, 20), (27.6, 29.6, -2.20, -3.14, 5),
+        ]),
+        "7": ("cad_0", "Sentry: cover home lane, intercept and recover", [
+            (0, .3, -8.83, 1.85, -12), (2.5, 3.0, -6.73, 2.28, 1),
+            (4.9, 5.6, -5.34, 1.88, -25), (7.3, 8.8, -5.8, 2.38, 4),
+            (12, 13, -9.05, 1.76, -15), (14.6, 16.5, -9.83, 2.24, 2),
+            (19, 20.3, -7.62, 1.92, -22), (22.8, 23.6, -5.5, 2.18, -4),
+            (25.4, 26, -6.61, 1.82, -17), (28.1, 30.1, -8.42, 2.34, 5),
+        ]),
+    }
+    specs = {}
+    for side, sign in (("red", 1), ("blue", -1)):
+        for number, (zone, notes, rows) in plays.items():
+            code = side[0] + number
+            model = "rm_robot_" + code
+            wps, holds, legs = [], [], []
+            for i, (arrival, departure, x, y, degrees) in enumerate(rows):
+                yaw = math.radians(degrees) + (math.pi if sign < 0 else 0)
+                wps.append(_crowned_pose(sign * x, sign * y, yaw, zone))
+                holds.append(departure - arrival)
+                legs.append((rows[i+1][0] if i+1 < len(rows) else 32.) - departure)
+            # Stagger the teams. Keep the two high-ground pushes coordinated
+            # across cycles, while home lanes operate on independent clocks.
+            if side == "blue":
+                if number == "1":
+                    for i in (1, 3, 4, 6):
+                        holds[i] += 1.
+                elif number == "7":
+                    holds[0] += 1.
+                    holds[4] += 1.5
+                elif number == "3":
+                    holds[0] += .8
+                    holds[6] -= .8
+                elif number == "4":
+                    holds[0] -= .5
+                    holds[2] += .5
+            peak = max(math.pi / 2 * math.dist(p[:2], wps[(i+1) % len(wps)][:2]) / legs[i]
+                       for i, p in enumerate(wps))
+            specs[model] = RobotRouteSpec(code, model, side, number, code.upper(), wps[0],
+                                          wps, peak, zone, notes, tuple(legs), tuple(holds))
+    return specs
+
+
+def match_leg_pose(spec: RobotRouteSpec, index: int, fraction: float) -> Pose6D:
+    """Spatial interpolation along a crowned lane, facing independently of travel."""
+    a, b = spec.waypoints[index], spec.waypoints[(index + 1) % len(spec.waypoints)]
+    x = a[0] + fraction * (b[0] - a[0])
+    y = a[1] + fraction * (b[1] - a[1])
+    yaw = a[5] + fraction * math.remainder(b[5] - a[5], 2 * math.pi)
+    return _crowned_pose(x, y, yaw, spec.support_zone)
+
+
+def sample_robot_pose(spec: RobotRouteSpec, elapsed: float) -> Pose6D:
+    if not spec.leg_seconds:
+        return sample_closed_route_6dof(spec.waypoints, spec.speed_mps, elapsed)
+    phase = elapsed % (sum(spec.leg_seconds) + sum(spec.hold_seconds))
+    for i, (hold, duration) in enumerate(zip(spec.hold_seconds, spec.leg_seconds)):
+        if phase < hold:
+            return spec.waypoints[i]
+        phase -= hold
+        if phase < duration:
+            # Cosine easing stops at each cover point without snapping direction.
+            return match_leg_pose(spec, i, .5 - .5 * math.cos(math.pi * phase / duration))
+        phase -= duration
+    return spec.spawn_pose
+
+
 _CANONICAL_TARGET_RANK: Dict[str, Tuple[int, int, str]] = {
     "R1": (0, 1, "R1"),
     "R2": (0, 2, "R2"),
@@ -341,6 +453,7 @@ def scene_target_order(specs: Dict[str, RobotRouteSpec]) -> Tuple[str, ...]:
 
 BUILTIN_SCENES: Dict[str, Dict[str, RobotRouteSpec]] = {
     "legacy": _build_legacy_scene(),
+    "match_2027": _build_match_scene(),
     "candidate_c2": _build_candidate_c2_scene(),
     "rules_2027_8car": _build_rules_2027_8car_scene(),
 }
@@ -369,6 +482,8 @@ def scene_to_dict(scene_name: str, specs: Dict[str, RobotRouteSpec]) -> Dict[str
                 "spawn_pose": list(s.spawn_pose),
                 "waypoints": [list(wp) for wp in s.waypoints],
                 "notes": s.notes,
+                **({"hold_seconds": list(s.hold_seconds), "leg_seconds": list(s.leg_seconds)}
+                   if s.leg_seconds else {}),
             }
             for model_name, s in specs.items()
         },
@@ -397,5 +512,7 @@ def load_scene_json(path: Path) -> Dict[str, RobotRouteSpec]:
             speed_mps=float(r["speed_mps"]),
             support_zone=str(r.get("support_zone", "custom")),
             notes=str(r.get("notes", "")),
+            leg_seconds=tuple(map(float, r.get("leg_seconds", ()))),
+            hold_seconds=tuple(map(float, r.get("hold_seconds", ()))),
         )
     return out
