@@ -391,3 +391,10 @@ python3 sim/scripts/generate_sim_assets.py
 - 两端共享 `tracker.{hpp,cpp}`（`I1..I4`、`C1..C3` 及默认关闭的 `history_window_frames`/`switch_margin`/`stale_label_timeout_s`）、`kalman.{hpp,cpp}`（`kalman`/`none`/`sliding_window`，图像时间戳 `dt`）与 `blind_zone.{hpp,cpp}`（`legacy` B0 / `pnx_fixed` B1 / `route_2027` B2）。
 - 盲区预测不会刷新实测时间或身份票；`raw_position_cm`/`filtered_position_cm`/`predicted_position_cm` 分离输出。
 - 核验命令：`python3 tools/eval_m3_ablation.py --out <json>`、pytest `tests/test_m3_identity_filter_blindzone.py` 与双模式 CTest（含 `m3_filter_and_blindzone`）。
+
+---
+
+## 10. M4 只读预检、诊断日志与启动策略同步
+
+- 仿真端同步 `python/launch_policy.py` 与 `python/preflight_check.py`（检查仿真配置可传 `--allow-sim-modes`），`python/launcher.py` 启动前自动执行预检。
+- `radar_vision_cpp` 支持可选 `--diag-jsonl PATH`（默认关闭，独立于 `--sim-diag-dir`），无同步真值时 `gt_error_cm` 固定为 `null`。

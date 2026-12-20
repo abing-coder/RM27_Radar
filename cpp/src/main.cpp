@@ -151,6 +151,7 @@ int main(int argc, char** argv) {
   std::string sim_run_id;
   std::string sim_dotmatrix_dir;
   std::string sim_diag_dir;
+  std::string diag_jsonl_path;
   bool sim_diag_save_crops = false;
 
   for (int i = 1; i < argc; ++i) {
@@ -171,12 +172,15 @@ int main(int argc, char** argv) {
       sim_dotmatrix_dir = argv[++i];
     } else if (arg == "--sim-diag-dir" && i + 1 < argc) {
       sim_diag_dir = argv[++i];
+    } else if (arg == "--diag-jsonl" && i + 1 < argc) {
+      diag_jsonl_path = argv[++i];
     } else if (arg == "--sim-diag-save-crops") {
       sim_diag_save_crops = true;
     } else if (arg == "--help" || arg == "-h") {
       std::cout << "Usage: " << argv[0]
                 << " [--config config.yaml] [--headless] [--frames N] [--save-dir DIR]"
                 << " [--sim-eval-topic TOPIC] [--sim-run-id ID] [--sim-diag-dir DIR]"
+                << " [--diag-jsonl PATH]"
                 << " [--sim-diag-save-crops] [--sim-dotmatrix-dir DIR]\n";
       return 0;
     }
@@ -228,6 +232,15 @@ int main(int argc, char** argv) {
     int steady_count = 0;
     int frame_idx = 0;
     bool windows_initialized = false;
+    std::ofstream monocular_diag_ofs;
+    if (!diag_jsonl_path.empty()) {
+      fs::path dp(diag_jsonl_path);
+      if (!dp.parent_path().empty()) fs::create_directories(dp.parent_path());
+      monocular_diag_ofs.open(diag_jsonl_path, std::ios::out | std::ios::trunc);
+      if (!monocular_diag_ofs.is_open()) {
+        throw std::runtime_error("Cannot open --diag-jsonl path: " + diag_jsonl_path);
+      }
+    }
 
     while (!g_stop.load()) {
       if (!source.next_frame(frame, &meta)) break;
@@ -275,6 +288,49 @@ int main(int argc, char** argv) {
                        : 0.0;
 
       telemetry.publish(last_res, fps, last_res.diagnostics.total_ms);
+      if (monocular_diag_ofs.is_open()) {
+        auto pt_j = [](const std::optional<radar::Point2d>& p) -> nlohmann::json {
+          if (!p.has_value()) return nullptr;
+          return nlohmann::json::array({p->x, p->y});
+        };
+        nlohmann::json targets_j = nlohmann::json::object();
+        for (const auto& [tname, tout] : last_res.targets) {
+          targets_j[tname] = {
+              {"state", radar::target_state_str(tout.state)},
+              {"valid", tout.valid()},
+              {"track_id", tout.track_id.has_value() ? nlohmann::json(*tout.track_id) : nlohmann::json(nullptr)},
+              {"confidence", tout.confidence},
+              {"raw_position_cm", pt_j(tout.raw_position_cm)},
+              {"filtered_position_cm", pt_j(tout.filtered_position_cm)},
+              {"predicted_position_cm", pt_j(tout.predicted_position_cm)},
+              {"position_cm", pt_j(tout.position_cm)},
+              {"blind_stop_reason", tout.blind_stop_reason},
+              {"blind_route_name", tout.blind_route_name},
+              {"gt_error_cm", nullptr},
+          };
+        }
+        nlohmann::json row = {
+            {"frame_idx", frame_idx},
+            {"seq", meta.proc_seq},
+            {"source", source.mode_description()},
+            {"capture_time_ns", meta.has_image_stamp ? meta.image_stamp_ns : static_cast<int64_t>(now_mono * 1e9)},
+            {"clock_domain", (cfg.camera_mode == "ros2") ? "sim_ros_clock" : "steady_mono"},
+            {"point_source", cfg.point_source},
+            {"position_filter", cfg.position_filter.type},
+            {"blind_zone_mode", cfg.blind_zone.mode},
+            {"car_ms", last_res.diagnostics.car_ms},
+            {"armor_ms", last_res.diagnostics.armor_ms},
+            {"post_ms", last_res.diagnostics.post_ms},
+            {"total_ms", last_res.diagnostics.total_ms},
+            {"fps", fps},
+            {"cars", last_res.diagnostics.vehicle_detections},
+            {"active_tracks", last_res.diagnostics.active_tracks},
+            {"visible_tracks", last_res.diagnostics.visible_tracks},
+            {"armors", last_res.diagnostics.armor_detections},
+            {"targets", std::move(targets_j)},
+        };
+        monocular_diag_ofs << row.dump() << "\n";
+      }
       if (!cfg.sim_eval_topic.empty()) {
         radar::SimEvalFrameInfo eval_info;
         eval_info.meta = meta;

@@ -1,0 +1,288 @@
+"""Read-only preflight check for RMUC 2027 monocular radar configurations (M4).
+
+Does NOT open cameras, serial ports, ROS publishers, or Gazebo services, and does NOT modify files.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import sys
+from typing import Any, Mapping, Optional
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "python") not in sys.path:
+    sys.path.insert(0, str(ROOT / "python"))
+
+from blind_zone_predictor import normalize_blind_zone_mode
+from calibration_solver import calibration_meta_path_for
+from projection_anchor import normalize_point_source
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _resolve_path(base_dir: Path, raw: str) -> Path:
+    p = Path(raw)
+    return p if p.is_absolute() else (base_dir / p)
+
+
+def _check_model_dir(base_dir: Path, raw: str, label: str, checks: list[dict[str, Any]]) -> None:
+    if not raw:
+        checks.append({"name": f"model_{label}", "level": "ERROR", "ok": False, "detail": "missing path"})
+        return
+    p = _resolve_path(base_dir, raw)
+    if p.is_dir():
+        xmls = list(p.glob("*.xml"))
+        bins = list(p.glob("*.bin"))
+        ok = bool(xmls and bins)
+        detail = f"found xml={len(xmls)} bin={len(bins)} in {p}" if ok else f"missing .xml/.bin in {p}"
+        checks.append({"name": f"model_{label}", "level": "OK" if ok else "ERROR", "ok": ok, "detail": detail})
+    elif p.is_file():
+        checks.append({"name": f"model_{label}", "level": "OK", "ok": True, "detail": f"file exists: {p}"})
+    else:
+        checks.append({"name": f"model_{label}", "level": "ERROR", "ok": False, "detail": f"not found: {p}"})
+
+
+def run_preflight_check(
+    config_path: str | Path,
+    *,
+    repo_root: Optional[Path] = None,
+    has_ros2: Optional[bool] = None,
+    allow_sim_modes: bool = False,
+) -> dict[str, Any]:
+    cfg_path = Path(config_path)
+    base_dir = Path(repo_root) if repo_root is not None else ROOT
+    checks: list[dict[str, Any]] = []
+
+    if not cfg_path.is_file():
+        return {
+            "ok": False,
+            "config_path": str(cfg_path),
+            "checks": [{"name": "config_exists", "level": "ERROR", "ok": False, "detail": f"missing {cfg_path}"}],
+            "summary": {"errors": 1, "warnings": 0},
+            "clock_domain": "unknown",
+            "publish_disabled": None,
+        }
+
+    try:
+        cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+    except Exception as exc:
+        return {
+            "ok": False,
+            "config_path": str(cfg_path),
+            "checks": [{"name": "config_yaml", "level": "ERROR", "ok": False, "detail": str(exc)}],
+            "summary": {"errors": 1, "warnings": 0},
+            "clock_domain": "unknown",
+            "publish_disabled": None,
+        }
+    if not isinstance(cfg, Mapping):
+        return {
+            "ok": False,
+            "config_path": str(cfg_path),
+            "checks": [{"name": "config_yaml", "level": "ERROR", "ok": False, "detail": "root must be a mapping"}],
+            "summary": {"errors": 1, "warnings": 0},
+            "clock_domain": "unknown",
+            "publish_disabled": None,
+        }
+
+    g = dict(cfg.get("global") or {})
+    rt = dict(cfg.get("runtime") or {})
+    proj = dict(cfg.get("projection") or {})
+    inf = dict(cfg.get("inference") or {})
+    paths = dict(cfg.get("paths") or {})
+    ref = dict(cfg.get("referee") or {})
+    cam_params = dict(cfg.get("camera_params") or {})
+    bz = dict(cfg.get("blind_zone") or {})
+    alg = dict(cfg.get("algorithm") or {})
+    pf = dict(cfg.get("position_filter") or alg.get("position_filter") or {})
+
+    profile = str(rt.get("profile") or "offline").strip().lower()
+    side = str(g.get("state") or "").strip().upper()
+    cam_mode = str(g.get("camera_mode") or "test").strip().lower()
+    season = str(g.get("map_season") or "").strip()
+    transport = str(ref.get("transport") or "radio_ros").strip().lower()
+    publish_disabled = transport == "disabled" or bool(rt.get("disable_publish", False))
+
+    clock_domain = (
+        "sim_ros_clock" if cam_mode == "ros2" else ("camera_capture" if cam_mode == "hik" else "offline_replay")
+    )
+
+    if side in ("R", "B"):
+        checks.append({"name": "side", "level": "OK", "ok": True, "detail": side})
+    else:
+        checks.append({"name": "side", "level": "ERROR", "ok": False, "detail": f"invalid global.state={side!r}"})
+
+    # Projection / filter / blind-zone mode validation
+    try:
+        ps = normalize_point_source(str(proj.get("point_source", "car_bottom")), allow_sim_modes=allow_sim_modes)
+        checks.append({"name": "point_source", "level": "OK", "ok": True, "detail": ps})
+    except ValueError as exc:
+        checks.append({"name": "point_source", "level": "ERROR", "ok": False, "detail": str(exc)})
+
+    ftype = str(pf.get("type", "kalman")).strip().lower()
+    if ftype in ("", "kalman", "none", "raw", "off", "sliding_window", "window"):
+        checks.append({"name": "position_filter", "level": "OK", "ok": True, "detail": ftype or "kalman"})
+    else:
+        checks.append({"name": "position_filter", "level": "ERROR", "ok": False, "detail": f"unknown type={ftype!r}"})
+
+    try:
+        bmode = normalize_blind_zone_mode(str(bz.get("mode", "legacy")))
+        checks.append({"name": "blind_zone_mode", "level": "OK", "ok": True, "detail": bmode})
+    except ValueError as exc:
+        checks.append({"name": "blind_zone_mode", "level": "ERROR", "ok": False, "detail": str(exc)})
+
+    # Map mask resolution
+    map_images = dict(paths.get("map_images") or {})
+    presets = dict(paths.get("map_presets") or {})
+    if season and season in presets and isinstance(presets[season], Mapping):
+        map_images.update(dict(presets[season]))
+    mask_raw = str(map_images.get("mask") or "")
+    mask_path = _resolve_path(base_dir, mask_raw) if mask_raw else None
+    mask_sha = ""
+    if mask_path and mask_path.is_file():
+        mask_sha = _sha256_file(mask_path)
+        checks.append({"name": "map_mask", "level": "OK", "ok": True, "detail": f"{mask_path} sha256={mask_sha[:12]}"})
+    else:
+        checks.append({"name": "map_mask", "level": "ERROR", "ok": False, "detail": f"missing mask: {mask_raw}"})
+
+    # Calibration check + sidecar metadata consistency
+    calib_cfg = dict(paths.get("calibration") or {})
+    side_key = "red" if side == "R" else "blue"
+    calib_raw = str(calib_cfg.get(side_key) or "")
+    calib_path = _resolve_path(base_dir, calib_raw) if calib_raw else None
+    if calib_path and calib_path.is_file():
+        calib_sha = _sha256_file(calib_path)
+        meta_path = calibration_meta_path_for(calib_path)
+        if meta_path.is_file():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                mside = str(meta.get("side") or "").upper()
+                if mside and side in ("R", "B") and mside != side:
+                    checks.append({
+                        "name": "calibration_metadata",
+                        "level": "ERROR",
+                        "ok": False,
+                        "detail": f"calibration_side_mismatch: meta={mside} cfg={side}",
+                    })
+                elif meta.get("map_mask_sha256") and mask_sha and meta["map_mask_sha256"] != mask_sha:
+                    checks.append({
+                        "name": "calibration_metadata",
+                        "level": "ERROR",
+                        "ok": False,
+                        "detail": "map_mask_sha256 mismatch between calibration metadata and active mask",
+                    })
+                else:
+                    checks.append({
+                        "name": "calibration_metadata",
+                        "level": "OK",
+                        "ok": True,
+                        "detail": f"metadata_known=true sha256={calib_sha[:12]}",
+                    })
+            except Exception as exc:
+                checks.append({
+                    "name": "calibration_metadata",
+                    "level": "ERROR",
+                    "ok": False,
+                    "detail": f"corrupt metadata json: {exc}",
+                })
+        else:
+            checks.append({
+                "name": "calibration_metadata",
+                "level": "WARN",
+                "ok": True,
+                "detail": f"legacy .npy without sidecar metadata (sha256={calib_sha[:12]}); metadata_known=false",
+            })
+    else:
+        checks.append({
+            "name": "calibration_file",
+            "level": "ERROR",
+            "ok": False,
+            "detail": f"missing calibration file: {calib_raw}",
+        })
+
+    # Models & OpenVINO devices
+    models_cfg = dict(paths.get("models") or {})
+    _check_model_dir(base_dir, str(models_cfg.get("car") or ""), "car", checks)
+    _check_model_dir(base_dir, str(models_cfg.get("armor_batch") or ""), "armor_batch", checks)
+    ov_dev = str(inf.get("openvino_device") or "CPU").upper()
+    checks.append({
+        "name": "openvino_device",
+        "level": "OK",
+        "ok": True,
+        "detail": f"default={ov_dev} car={str(inf.get('car_openvino_device') or ov_dev).upper()} armor={str(inf.get('armor_openvino_device') or ov_dev).upper()}",
+    })
+
+    # Camera / offline publish policy checks
+    if profile == "competition":
+        serial = str(cam_params.get("device_serial") or "").strip()
+        if cam_mode != "hik":
+            checks.append({"name": "camera_mode", "level": "ERROR", "ok": False, "detail": f"competition requires hik, got {cam_mode}"})
+        if not serial:
+            checks.append({"name": "camera_serial", "level": "ERROR", "ok": False, "detail": "competition requires non-empty camera_params.device_serial"})
+        else:
+            checks.append({"name": "camera_serial", "level": "OK", "ok": True, "detail": serial})
+        if bool(rt.get("allow_serial_fallback", False)):
+            checks.append({"name": "serial_fallback", "level": "ERROR", "ok": False, "detail": "competition forbids allow_serial_fallback=true"})
+        if has_ros2 is False:
+            checks.append({"name": "ros2_support", "level": "ERROR", "ok": False, "detail": "competition requires RADAR_ENABLE_ROS2=ON"})
+        if season != "2027":
+            checks.append({"name": "map_season", "level": "ERROR", "ok": False, "detail": f"competition requires map_season='2027', got {season!r}"})
+        if transport != "radio_ros":
+            checks.append({"name": "publish_policy", "level": "ERROR", "ok": False, "detail": f"competition expects radio_ros, got {transport!r}"})
+    elif profile == "demo":
+        if not publish_disabled:
+            checks.append({"name": "offline_publish_disabled", "level": "ERROR", "ok": False, "detail": "demo profile requires referee.transport='disabled'"})
+        else:
+            checks.append({"name": "offline_publish_disabled", "level": "OK", "ok": True, "detail": "disabled"})
+    else:
+        checks.append({
+            "name": "offline_publish_disabled",
+            "level": "OK" if publish_disabled else "WARN",
+            "ok": True,
+            "detail": "disabled" if publish_disabled else f"transport={transport} (verify non-production target)",
+        })
+
+    errors = sum(1 for c in checks if c["level"] == "ERROR")
+    warnings = sum(1 for c in checks if c["level"] == "WARN")
+    return {
+        "ok": errors == 0,
+        "config_path": str(cfg_path),
+        "profile": profile,
+        "side": side,
+        "camera_mode": cam_mode,
+        "clock_domain": clock_domain,
+        "publish_disabled": publish_disabled,
+        "checks": checks,
+        "summary": {"errors": errors, "warnings": warnings},
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--config", required=True, help="YAML config path to inspect (read-only)")
+    ap.add_argument("--json", action="store_true", help="Print JSON report")
+    ap.add_argument("--allow-sim-modes", action="store_true", help="Allow sim-only point_source values")
+    args = ap.parse_args(argv)
+
+    report = run_preflight_check(args.config, allow_sim_modes=args.allow_sim_modes)
+    if args.json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        status = "OK" if report["ok"] else "FAIL"
+        print(f"[Preflight {status}] config={report['config_path']} clock={report.get('clock_domain')} publish_disabled={report.get('publish_disabled')}")
+        for c in report["checks"]:
+            print(f"  [{c['level']}] {c['name']}: {c['detail']}")
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

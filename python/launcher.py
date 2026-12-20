@@ -60,6 +60,8 @@ from calibration_presets import (
     list_presets,
 )
 from config_editor import load_config, update_config_values
+from launch_policy import build_readiness_status, resolve_vision_launch_command
+from preflight_check import run_preflight_check
 from recording_storage import suggest_recording_storage
 from runtime_status import clear_runtime_status, read_runtime_status
 
@@ -855,13 +857,48 @@ class MatchLauncher(QMainWindow):
             return
 
         clear_runtime_status()
-        script_name = str(PROJECT_ROOT / "python" / ("calibration.py" if kind == "calibration" else "main.py"))
+        if kind == "calibration":
+            executable = sys.executable
+            args = ["-u", str(PROJECT_ROOT / "python" / "calibration.py")]
+            extra_env = {}
+            launch_label = "标定程序"
+        else:
+            try:
+                pf_report = run_preflight_check(
+                    PROJECT_ROOT / "config.yaml", repo_root=PROJECT_ROOT, allow_sim_modes=True
+                )
+                if not pf_report["ok"]:
+                    errors = "\n".join(
+                        f"- {c['name']}: {c['detail']}" for c in pf_report["checks"] if c["level"] == "ERROR"
+                    )
+                    QMessageBox.critical(self, "预检未通过", errors)
+                    self._append_log(f"预检失败:\n{errors}")
+                    return
+                for c in pf_report["checks"]:
+                    if c["level"] == "WARN":
+                        self._append_log(f"[预检提示] {c['name']}: {c['detail']}")
+                cfg_data = load_config(PROJECT_ROOT / "config.yaml")
+                spec = resolve_vision_launch_command(
+                    PROJECT_ROOT,
+                    cfg_data,
+                    python_exe=sys.executable,
+                )
+            except Exception as exc:
+                QMessageBox.critical(self, "无法启动视觉主程序", str(exc))
+                return
+            executable = spec.executable
+            args = spec.args
+            extra_env = spec.env
+            launch_label = "C++ 比赛主程序" if spec.is_official_publisher else "Python 参考主程序"
+
         self.process = QProcess(self)
         self.process_kind = kind
         self.process.setWorkingDirectory(str(PROJECT_ROOT))
         self.process.setProcessChannelMode(QProcess.MergedChannels)
         environment = QProcessEnvironment.systemEnvironment()
         environment.insert("PYTHONUNBUFFERED", "1")
+        for env_key, env_val in extra_env.items():
+            environment.insert(str(env_key), str(env_val))
         if kind == "calibration":
             preset_name = str(self.calibration_preset.currentData() or "").strip()
             if preset_name:
@@ -871,10 +908,9 @@ class MatchLauncher(QMainWindow):
         self.process.started.connect(self._process_started)
         self.process.finished.connect(self._process_finished)
         self.process.errorOccurred.connect(self._process_error)
-        self.process.start(sys.executable, ["-u", script_name])
+        self.process.start(executable, args)
         self._set_action_state(True)
-        action = "标定" if kind == "calibration" else "比赛主程序"
-        self._append_log(f"正在启动{action}...")
+        self._append_log(f"正在启动{launch_label}: {executable} {' '.join(args)}")
         self._poll_status()
 
     def _process_started(self):
