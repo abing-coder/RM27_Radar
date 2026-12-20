@@ -444,3 +444,12 @@ python3 sim/scripts/generate_sim_assets.py
 
 - 同步 `calibration_solver.py`（`generation_id`/`npy_sha256`/`npz_sha256` 原子先写载荷后提交元数据并支持回滚）、`preflight_check.py`、`npy_loader.{hpp,cpp}` 与 `FieldProjector` 全量校验（保留仿真端 `shared_crown`/`shared_fused` 专用分支）。
 - 图像越界像素显式拒收 `image_out_of_bounds`；地面投影越界在查高地掩码前直接拒收 `out_of_bounds`。
+
+---
+
+## 16. R3 真实检测几何对照与编译态 C++ 跟踪消融
+
+- 新增仅限仿真的 `sim/scripts/eval_r3_real_det_geometry.py`（依赖 `open3d`），以 5 元组连接 `matchB`/`matchR` 真实 OpenVINO 检测框（4036 条）与独立 `GetEntityState` 真值：
+  - `anchors_on_G0`（`common_valid=4036`）：`A0` 均值 `33.83 cm` / P95 `90.66 cm` / `>=160=22`；`A1` `58.36` / `91.97` / `26`；`A2` `48.90` / `61.12` / `30`；`A3` `41.50` / `64.60` / `27`（`A2`/`A3` 含 262 次回退 `car_bottom`）。
+  - `geometry_on_A0`（`common_valid=3860`）：`G0` 均值 `33.38 cm` / P95 `96.77 cm` / `>=160=19`；`G1` `13.11` / `21.95` / `128`；`G2` `14.15` / `24.57` / `148`（另拒收 176 条 `steep_wall_or_obstacle`）。近端 `<15 m` 下 `A0+G2` 达 `5.52 cm`（`>=160=0`），远端 `>=15 m` 仍受台阶/墙面射线跳变影响（`>=160=148`）。
+- 同步纯共享 `tools/eval_r3_tracker_ablation.py`（直接驱动 `monocular_replay_cpp`）与 `tests/test_r3_ablation_and_sensitivity.py`。

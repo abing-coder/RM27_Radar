@@ -1,8 +1,9 @@
-"""Controlled offline comparison of M2 localization anchors (A0..A3) and geometry models (G0..G2).
+"""Controlled offline sensitivity diagnostic of synthetic anchors (A0..A3) and geometry models (G0..G2).
 
-Uses fixed synthetic detections/control points so only one factor changes per row:
-  - Anchors A0..A3: car_bottom(0.5,0.92), car_bottom(0.5,1.0), armor_bottom(0.5,1.5), joint_armor_car
-  - Geometry G0/G1/G2: dual-layer homography (G0), local slope plane (G1), 3D ray-surface intersection (G2)
+WARNING (R3): The synthetic car box uses foot_y - q*h and foot_y + (1-q)*h, so the anchor winner
+flips when q changes (0.85 -> A2, 0.92 -> A0, 1.00 -> A1). Do NOT use this synthetic script to
+select production anchors; use real-detection benchmarks (sim/scripts/eval_r3_real_det_geometry.py)
+and independent field vehicle-center GT instead.
 """
 from __future__ import annotations
 
@@ -161,7 +162,9 @@ def _apply_h(H, px):
     return out
 
 
-def run_comparison() -> dict[str, Any]:
+def run_comparison(*, box_foot_ratio_q: float = 0.92) -> dict[str, Any]:
+    if not (0.5 < box_foot_ratio_q <= 1.05):
+        raise ValueError(f"box_foot_ratio_q out of range: {box_foot_ratio_q}")
     pos, r_ow, t_ow, K = _make_camera("B")
     H_g = _fit_plane_homography(pos, r_ow, t_ow, K, 0.0)
     H_e = _fit_plane_homography(pos, r_ow, t_ow, K, 0.30)
@@ -183,8 +186,8 @@ def run_comparison() -> dict[str, Any]:
                 continue
             car_h = max(14.0, abs(foot[1] - top[1]) * 1.08)
             car_w = car_h * 1.15
-            car_box = (float(foot[0] - 0.5 * car_w), float(foot[1] - 0.92 * car_h),
-                       float(foot[0] + 0.5 * car_w), float(foot[1] + 0.08 * car_h))
+            car_box = (float(foot[0] - 0.5 * car_w), float(foot[1] - box_foot_ratio_q * car_h),
+                       float(foot[0] + 0.5 * car_w), float(foot[1] + (1.0 - box_foot_ratio_q) * car_h))
             ah = max(6.0, car_h * 0.22)
             aw = ah * 1.6
             armor_box = (float(armor_c[0] - 0.5 * aw), float(armor_c[1] - 0.5 * ah),
@@ -280,6 +283,8 @@ def run_comparison() -> dict[str, Any]:
     return {
         "schema": "rm27.m2_anchor_geometry_comparison.v1",
         "data_source": "synthetic_analytical_control_points",
+        "box_foot_ratio_q": float(box_foot_ratio_q),
+        "sensitivity_only_warning": "Synthetic box generation directly encodes q; NOT valid for anchor selection.",
         "note": "Real 2027 field calibration and independent live GT are absent; synthetic terrain isolates single factors only.",
         "sample_count": len(samples),
         "anchors_on_G0": anchor_out,
@@ -290,8 +295,9 @@ def run_comparison() -> dict[str, Any]:
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", required=True, help="Output JSON path")
+    ap.add_argument("--box-foot-ratio-q", type=float, default=0.92, help="Sensitivity sweep ratio q for synthetic box")
     args = ap.parse_args()
-    result = run_comparison()
+    result = run_comparison(box_foot_ratio_q=args.box_foot_ratio_q)
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
