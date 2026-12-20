@@ -49,6 +49,10 @@ R3 无偏几何对照与编译态 C++ 跟踪消融：
 - 新增纯共享 `tools/eval_r3_tracker_ablation.py`，直接驱动编译态 `monocular_replay_cpp` 做单因素消融（PnX 历史平滑、`reset_filter_on_track_switch`、`gate_color_conflict`、`require_fresh_evidence_for_confirm`、`kalman`/`none`/`sliding_window_5`、`B0/B1/B2` 盲区 fail-safe）。
 - `projection.runtime_undistort` 解析已与仿真端对齐；真实检测 CAD Open3D 几何基准脚本 `sim/scripts/eval_r3_real_det_geometry.py` 仅保留于仿真分支，因远端 `G1`/`G2` 跳变高于 `G0`，`configs/competition.yaml` 默认值维持 `car_bottom (0.5, 0.92)` + `G0` + `kalman` + `blind_zone.mode='legacy'`。
 
+R5 整机操作规程与复核交付报告：
+- 完整单目设备预检、标定、配套录像验证、实时地图、诊断导出、异常恢复与回退流程见 [MONOCULAR_OPERATOR_SOP.md](docs/MONOCULAR_OPERATOR_SOP.md)。
+- R0–R5 双分支配对提交、失败基线、Ultra 2025 三片段零差审计、R3 选型对照、R4 仿真验收与未验证项汇总见 [MONOCULAR_RECHECK_REPORT.md](docs/MONOCULAR_RECHECK_REPORT.md)。
+
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
 - `tools/dual_branch_sync_check.py`：只读核对 `main` 与 `sim/gazebo` 的纯共享文件 Git blob 一致性，支持 `--compare-replay` 逐帧比对两端回放输出。
