@@ -383,6 +383,7 @@ endif()
 target_compile_options(test_stage5_identity_competition_cpp PRIVATE
   -Wall -Wextra -Wno-unused-parameter
 )
+add_test(NAME plate_team_crossing COMMAND test_stage5_identity_competition_cpp plate_team_crossing)
 add_test(NAME s51_01_red_freeze_repro_and_fix COMMAND test_stage5_identity_competition_cpp s51_01_red_freeze_repro_and_fix)
 add_test(NAME s51_02_swapped_track_order COMMAND test_stage5_identity_competition_cpp s51_02_swapped_track_order)
 add_test(NAME s51_03_same_class_different_strength COMMAND test_stage5_identity_competition_cpp s51_03_same_class_different_strength)

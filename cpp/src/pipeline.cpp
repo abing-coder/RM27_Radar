@@ -215,6 +215,36 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
                                     0.50f, 14);
   }
   auto t_car = Clock::now();
+  // The shared CAD detector is trained on one outward-facing plate per car.
+  // Check team before geometric assignment and reuse the batch for identity.
+  const bool use_plate_team = !sim_reader_ && cfg_.vehicle_tracker.associate_plate_team;
+  std::vector<RoiTransform> batch_transforms;
+  std::vector<std::vector<ArmorDetection>> batch;
+  if (use_plate_team) {
+    std::vector<std::pair<int, Box>> requests;
+    for (size_t i = 0; i < car_dets.size(); ++i) {
+      requests.emplace_back(static_cast<int>(i), car_dets[i].box);
+    }
+    batch = armor_detector_.detect_rois_async(
+        frame, requests, static_cast<float>(cfg_.armor_roi.margin_ratio),
+        static_cast<float>(cfg_.armor_conf_threshold), 0.20f, 8, batch_transforms);
+    for (size_t i = 0; i < batch.size(); ++i) {
+      auto& car = car_dets[i];
+      car.plate_request = static_cast<int>(i);
+      auto& candidates = batch[i];
+      candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](const auto& a) {
+        const Box& b = car.box;
+        return std::abs(a.box.cx() - b.cx()) > 0.36f * b.width() ||
+               a.box.cy() < b.y1 + 0.55f * b.height() || a.box.cy() > b.y2 + 0.05f * b.height();
+      }), candidates.end());
+      if (candidates.empty()) continue;
+      candidates.resize(1);
+      const auto& plate = candidates.front();
+      if (plate.confidence >= cfg_.identity.min_confidence && is_official_roster_role(plate.class_name)) {
+        car.plate_team = plate.class_name.front();
+      }
+    }
+  }
   if (!sim_reader_) tracks = tracker_.update(car_dets, timestamp);
 
   std::vector<std::pair<int, Box>> armor_query_boxes;
@@ -242,7 +272,11 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
       box_bot_by_tid[tr->track_id] = projector_.project_image_point_detailed(
           static_cast<double>(mbox.cx()), static_cast<double>(mbox.y2), frame.cols, frame.rows);
     }
-    if (sim_reader_ || refresh_interval <= 1 ||
+    if (use_plate_team && tr->plate_request < 0) {
+      if (collect_trace) armor_skip_by_tid[tr->track_id] = "pool_truncated";
+      continue;
+    }
+    if (sim_reader_ || use_plate_team || refresh_interval <= 1 ||
         !identity_->has_confirmed_identity(tr->track_id) ||
         ((frame_index_ + tr->track_id) % refresh_interval == 0)) {
       armor_query_boxes.emplace_back(tr->track_id, mbox);
@@ -259,6 +293,14 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
     for (const auto& [tid, box] : armor_query_boxes) {
       transforms.push_back({tid, box});
       armor_dets.push_back({plates.at(tid)});
+    }
+  } else if (use_plate_team) {
+    for (const auto* tr : tracks) {
+      if (!tr->observed || tr->plate_request < 0) continue;
+      auto transform = batch_transforms.at(tr->plate_request);
+      transform.track_id = tr->track_id;
+      transforms.push_back(transform);
+      armor_dets.push_back(std::move(batch.at(tr->plate_request)));
     }
   } else {
     armor_dets = armor_detector_.detect_rois_async(
@@ -551,8 +593,8 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
     out.trace.verifier_non_publishable_counts = std::move(trace_verifier_non_pub);
     out.trace.bound_illegal_role_counts = std::move(trace_bound_illegal);
     out.trace.roi_pool_capacity = armor_detector_.pool_size();
-    out.trace.roi_queries_requested = armor_query_boxes.size();
-    out.trace.roi_queries_executed = transforms.size();
+    out.trace.roi_queries_requested = use_plate_team ? car_dets.size() : armor_query_boxes.size();
+    out.trace.roi_queries_executed = use_plate_team ? batch.size() : transforms.size();
     out.trace.raw_car_detections = car_dets;
     out.trace.tracks.reserve(tracks.size());
     for (VehicleTrack* tr : tracks) {

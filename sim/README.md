@@ -9,6 +9,14 @@
 在仓库根目录运行。先按下文准备外部缓存并用 ROS 2 模式编译 C++。本机已准备好模型时，可直接运行以下命令。
 
 ```bash
+# 推荐，使用本机训练的 OpenVINO 车体和装甲网络，蓝方八车巡逻
+bash scripts/sim_radar.sh --shared-neural --side B --no-gazebo-gui
+
+# 红方静态复核，保存相机和地图
+bash scripts/sim_radar.sh --shared-neural --side R --freeze --headless \
+  --frames 12 --save-dir /tmp/rm27-neural
+
+# 以下为光学读号演示
 # 蓝方静态检查，显示相机和战术地图
 bash scripts/sim_radar.sh --shared-demo --side B --freeze --no-gazebo-gui
 
@@ -25,7 +33,11 @@ bash scripts/sim_radar.sh --robot-profile shared_2026 --camera-profile rm27_s98_
   --lighting-profile realistic --side B --freeze --no-gazebo-gui
 ```
 
-**两种模式的结果要分开看。** 单独传 `--robot-profile shared_2026` 只更换车体。带 `--shared-demo` 时，程序仍初始化已有模型，但跳过两级神经网络推理。相机左上角显示 `SIM ONLY`。该模式适合检查装甲显示、遮挡、投影与地图，不能用于评估比赛模型的召回率。
+**三种模式的结果要分开看。**
+
+* `--shared-neural` 使用仿真专用的两个 OpenVINO 网络，跟踪前核对装甲阵营。默认在 `~/.cache/rm27-radar-assets/neural_v1/models` 读取本机权重，支持 `--neural-dir DIR`。缺少权重或校验失败会停止启动。权重和 CAD 均未入库。新机器先按下文重建车体，再按[训练与验证记录](../docs/STAGE_6_REPORT.md)生成权重。冻结测试两侧各连续 8 帧同时定位 8 车，90 秒巡逻下敌方误差小于 80 cm 的比例分别为 70.18% 和 72.33%（分母为有效真值车次）。仅适用于该仿真配置。
+* 单独传 `--robot-profile shared_2026` 只更换车体，保留原检测器。
+* 带 `--shared-demo` 时，程序仍初始化已有模型，但跳过两级神经网络推理。相机左上角显示 `SIM ONLY`。该模式适合检查装甲显示、遮挡、投影与地图，不能用于评估比赛模型的召回率。不能与 `--shared-neural` 同时开启。
 
 * 八辆车共用同一套底盘与云台网格，保留各车的红蓝灯条及 1、3、4、7 号点阵屏。装甲板宽高 140 × 125 mm，法向朝上 15°。点阵字模仍为 `sim_approx_dotmatrix_v1`，未获得官方精确字模。该组合体仅作视觉替身，不能据此判断真实装配可行性、重量或各兵种尺寸合规性。
 * `rm27_s98_hd_offset` 保持 3.78 m 高度与 1.24 rad 水平视场，三脚架向蓝方世界坐标 +Y、红方 −Y 各横移 0.85 m，减少中央机构对远端装甲的遮挡。相机为 3200 × 2000、标称 10 Hz。可用 `rm27_s98_hd` 复查平台中心。相机模型和双层标定只写入运行目录。每次运行请使用不同的 `--run-dir` 或使用自动临时目录。
@@ -54,7 +66,7 @@ cmake --build cpp/build -j6
 
 转换保留底盘 0.30 m 以下三角面，用简化连接座安装云台。网格与带哈希的清单位于缓存的 `shared_2026/`，不依赖旧四车型清单。指定其他缓存时，请在转换与启动时分别传入 `--cache-dir` 和 `--asset-cache-dir`。文件缺失或校验失败时会停止生成。
 
-### Gazebo 11 本机复测（仅仿真）
+### 原网络和光学读号器的 Gazebo 11 复测（仅仿真）
 
 同一款 46,061 三角面的车体、相同的八车初始位姿和侧移高清相机。下表只统计敌方。N 是全部敌方车次，G 是可用真值车次，P 是完成配对的实测车次。误差按相同编号在同一图像时间的裁判坐标计算。分母 G 包含未输出车次，未计入保持或盲区预测。覆盖数不等同于可见目标召回率。
 

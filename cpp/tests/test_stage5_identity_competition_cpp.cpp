@@ -274,6 +274,37 @@ void test_07_confirmed_disappear_and_reappear() {
   S51_CHECK(out.count("R1") == 1 && out["R1"]->track_id == 9);
 }
 
+void test_plate_team_crossing() {
+  // The two detections have exchanged x positions. They remain close enough
+  // for either geometric association. ROI indices are deliberately reordered.
+  VehicleTracker tracker(0.18, 0.08, 1, 3.0);
+  const Box left{0, 0, 80, 70};
+  const Box right{42, 0, 122, 70};
+  auto initial = tracker.update({{left, .95f, 0, 'R'}, {right, .95f, 1, 'B'}}, 0.0);
+  S51_CHECK(initial.size() == 2);
+  int red = initial.front()->track_id;
+  auto crossed = tracker.update({{left, .96f, 0, 'B'}, {right, .95f, 1, 'R'}}, 0.2);
+  S51_CHECK(crossed.size() == 2);
+  S51_CHECK(crossed[0]->track_id == red && crossed[0]->plate_request == 1);
+  S51_CHECK(crossed[0]->measurement_box().x1 == right.x1);
+  S51_CHECK(crossed[1]->plate_request == 0);
+  auto missed = tracker.update({}, 0.3);
+  for (auto* tr : missed) S51_CHECK(!tr->observed && tr->plate_request == -1);
+
+  // No team signal on a low confidence observation. Geometry may recover
+  // the track, and the old ROI index must not leak into this frame.
+  auto recovered = tracker.update({{right, .14f, 0, 0}}, 0.4);
+  S51_CHECK(recovered.size() == 2);
+  int observed = 0;
+  for (auto* tr : recovered) {
+    if (tr->observed) {
+      S51_CHECK(tr->plate_request == 0 && tr->plate_team != 0);
+      ++observed;
+    }
+  }
+  S51_CHECK(observed == 1);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -285,6 +316,7 @@ int main(int argc, char** argv) {
   if (name == "all" || name == "s51_05_single_weak_target") test_05_single_weak_target();
   if (name == "all" || name == "s51_06_multi_box_same_frame_counts_once") test_06_multi_box_same_frame_counts_once();
   if (name == "all" || name == "s51_07_confirmed_disappear_and_reappear") test_07_confirmed_disappear_and_reappear();
+  if (name == "all" || name == "plate_team_crossing") test_plate_team_crossing();
   std::cout << "OK (" << name << ")\n";
   return 0;
 }

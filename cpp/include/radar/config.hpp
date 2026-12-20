@@ -26,6 +26,7 @@ struct RadarConfig {
     double low_confidence = 0.10;
     int confirm_hits = 2;
     double remove_seconds = 3.0;
+    bool associate_plate_team = false;
     bool draw_tentative = false;
     bool draw_lost = false;
   } vehicle_tracker;

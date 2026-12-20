@@ -29,6 +29,8 @@ ASSET_CACHE_DIR="${RM27_ASSET_CACHE_DIR:-$HOME/.cache/rm27-radar-assets}"
 ARMOR_EMISSIVE=""
 SIM_DIAG_DIR=""
 SIM_DOTMATRIX=false
+SIM_NEURAL=false
+NEURAL_DIR=""
 SAVE_DIR=""
 MAX_FRAMES=""
 SIM_DIAG_SAVE_CROPS=false
@@ -136,6 +138,17 @@ while [[ $# -gt 0 ]]; do
       MAX_FRAMES="${2:?expected frame count}"
       shift 2
       ;;
+    --neural-dir)
+      NEURAL_DIR="${2:?expected model directory}"
+      shift 2
+      ;;
+    --shared-neural)
+      ROBOT_PROFILE="shared_2026"
+      CAMERA_PROFILE="rm27_s98_hd_offset"
+      LIGHTING_PROFILE="realistic"
+      SIM_NEURAL=true
+      shift
+      ;;
     --shared-demo)
       ROBOT_PROFILE="shared_2026"
       CAMERA_PROFILE="rm27_s98_hd_offset"
@@ -196,6 +209,8 @@ Options:
   --armor-emissive F    Optional armor dot-matrix emissive scale override
   --save-dir DIR        Save the final annotated camera and map images
   --frames N            Exit after N vision frames
+  --shared-neural       Shared 2026 CAD, S98 HD and two trained OpenVINO detectors (simulation only)
+  --neural-dir DIR      Local model directory for --shared-neural (default: ASSET_CACHE_DIR/neural_v1/models)
   --shared-demo         Shared 2026 CAD, S98 HD and synthetic optical plate tracking (no neural inference)
   --sim-diag-dir D      Optional directory for C++ per-frame forensic JSONL & JPGs
   --sim-diag-save-crops Save lossless PNG ROI & armor crops for every diag frame
@@ -219,6 +234,21 @@ if [[ -n "$MAX_FRAMES" && ! "$MAX_FRAMES" =~ ^[1-9][0-9]*$ ]]; then
 fi
 if [[ "$SIM_DOTMATRIX" == true && ( "$ROBOT_PROFILE" != shared_2026 || -n "$WORLD_FILE_OVERRIDE" ) ]]; then
   echo "Error: --shared-demo needs the generated shared_2026 world and glyphs" >&2
+  exit 1
+fi
+
+if [[ "$SIM_NEURAL" == true ]]; then
+  if [[ "$SIM_DOTMATRIX" == true || "$ROBOT_PROFILE" != shared_2026 || -n "$WORLD_FILE_OVERRIDE" ]]; then
+    echo "Error: --shared-neural requires the shared CAD world and cannot use --shared-demo" >&2
+    exit 1
+  fi
+  NEURAL_DIR="${NEURAL_DIR:-$ASSET_CACHE_DIR/neural_v1/models}"
+  if [[ ! -f "$NEURAL_DIR/manifest.json" ]]; then
+    echo "Missing model pair in $NEURAL_DIR. See sim/README.md for train_neural.py." >&2
+    exit 1
+  fi
+elif [[ -n "$NEURAL_DIR" ]]; then
+  echo "Error: --neural-dir requires --shared-neural" >&2
   exit 1
 fi
 
@@ -299,6 +329,11 @@ if new_text != text:
         f.write(new_text)
 PY
 
+if [[ "$SIM_NEURAL" == true ]]; then
+  python3 "$REPO_ROOT/sim/scripts/neural_config.py" "$RUN_SIM_YAML" "$NEURAL_DIR"
+  echo "[SIM ONLY] Using trained OpenVINO detectors from $NEURAL_DIR"
+fi
+
 if [[ -n "$IDENTITY_OVERLAY_YAML" ]]; then
   if [[ ! -f "$IDENTITY_OVERLAY_YAML" ]]; then
     echo "Error: --identity-overlay-yaml not found: $IDENTITY_OVERLAY_YAML" >&2
@@ -355,7 +390,7 @@ else
 fi
 # Keep DDS discovery local to the machine for the high-resolution demo.
 # Leave user-supplied transport settings untouched.
-if [[ "$SIM_DOTMATRIX" == true && -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" && -z "${FASTDDS_DEFAULT_PROFILES_FILE:-}" ]]; then
+if [[ ( "$SIM_DOTMATRIX" == true || "$SIM_NEURAL" == true ) && -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" && -z "${FASTDDS_DEFAULT_PROFILES_FILE:-}" ]]; then
   export FASTRTPS_DEFAULT_PROFILES_FILE="$REPO_ROOT/sim/fastdds_hd.xml"
 fi
 export GAZEBO_MODEL_DATABASE_URI=""
@@ -478,6 +513,7 @@ fi
 
 if [[ -z "$RUN_ID" ]]; then
   RUN_ID="sim-$(date +%s)-$$"
+  if [[ "$SIM_NEURAL" == true ]]; then RUN_ID="neural-$RUN_ID"; fi
   if [[ "$SIM_DOTMATRIX" == true ]]; then RUN_ID="dotmatrix-$RUN_ID"; fi
 fi
 if [[ -z "$GT_RATE" ]]; then

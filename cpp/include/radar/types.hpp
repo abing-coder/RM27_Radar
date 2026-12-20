@@ -29,6 +29,8 @@ struct Point2d {
 struct CarDetection {
   Box box;
   float confidence = 0.0f;
+  int plate_request = -1;  // Per-frame index into the pre-association ROI batch.
+  char plate_team = 0;     // Zero leaves geometric association unchanged.
 };
 
 struct ArmorDetection {

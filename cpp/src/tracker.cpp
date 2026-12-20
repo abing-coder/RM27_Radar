@@ -35,6 +35,9 @@ VehicleTracker::VehicleTracker(double high_confidence,
 }
 
 double VehicleTracker::pair_cost(const VehicleTrack& track, const CarDetection& det) {
+  if (track.plate_team && det.plate_team && track.plate_team != det.plate_team) {
+    return std::numeric_limits<double>::infinity();
+  }
   Box pred = track.box();
   double iou = box_iou(pred, det.box);
   double pcx = pred.cx(), pcy = pred.cy();
@@ -101,6 +104,8 @@ void VehicleTracker::apply_match(VehicleTrack& track,
                                  const CarDetection& det,
                                  double timestamp,
                                  double assoc_cost) {
+  track.plate_request = det.plate_request;
+  if (det.plate_team) track.plate_team = det.plate_team;
   track.last_detection_box = det.box;
   track.filter.update(det.box);
   track.last_seen_time = timestamp;
@@ -129,6 +134,8 @@ void VehicleTracker::create_track(const CarDetection& det, double timestamp) {
   t.last_update_time = timestamp;
   t.confidence = det.confidence;
   t.observed = true;
+  t.plate_request = det.plate_request;
+  t.plate_team = det.plate_team;
   t.last_detection_box = det.box;
   tracks_.emplace(tid, std::move(t));
 }
@@ -148,6 +155,7 @@ std::vector<VehicleTrack*> VehicleTracker::update(const std::vector<CarDetection
     tr.filter.predict(timestamp);
     tr.last_update_time = timestamp;
     tr.observed = false;
+    tr.plate_request = -1;
     tr.has_last_assoc_cost = false;
     tr.last_assoc_cost = -1.0;
     tr.world_measurement.reset();

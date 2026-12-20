@@ -51,6 +51,7 @@ RadarConfig load_radar_config(const std::string& path) {
       cfg.vehicle_tracker.low_confidence = read_or(vt, "low_confidence", 0.10);
       cfg.vehicle_tracker.confirm_hits = read_or(vt, "confirm_hits", 2);
       cfg.vehicle_tracker.remove_seconds = read_or(vt, "remove_seconds", 3.0);
+      cfg.vehicle_tracker.associate_plate_team = read_or(vt, "associate_plate_team", false);
       cfg.vehicle_tracker.draw_tentative = read_or(vt, "draw_tentative", false);
       cfg.vehicle_tracker.draw_lost = read_or(vt, "draw_lost", false);
     }
