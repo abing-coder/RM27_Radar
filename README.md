@@ -10,7 +10,7 @@
 
 [Gemini 单目定位任务书](docs/GEMINI_MONOCULAR_PLAN.md) 记录港科广公开版取舍、双分支验收和整机联调步骤。通用算法、配置、数据接口、测试与根 README 在 `main` 和 `sim/gazebo` 同轮维护。现场设备与裁判接入留在赛场端，仿真时钟、真值及场景参数留在仿真端。任务书中的候选方案尚待验证。
 
-**本分支为赛场端。** [比赛配置模板](configs/competition.yaml) 使用车框横向中心、纵向 0.92 处的双层单应性定位。当前 C++ 常规链路仍固定取横向中心，装甲取点与横向比例是否生效需按任务书验证。离线自检可在编译后运行 `cpp/build/radar_vision_cpp --config configs/demo.yaml --headless --frames 1`，该演示配置关闭比赛外发。
+**本分支为赛场端。** [比赛配置模板](configs/competition.yaml) 使用车框横向中心、纵向 0.92 处的双层单应性定位（M2 后已由 `projection_anchor` 统一解析生效）。离线自检可在编译后运行 `cpp/build/radar_vision_cpp --config configs/demo.yaml --headless --frames 1`，该演示配置关闭比赛外发。
 
 在仓库根目录运行 `python3 docs/review/monocular_probe.py` 可离线检查当前 C++ 投影器（需要 Python 3、NumPy、cv2、C++17、pkg-config、OpenCV 4 开发包及 `nlohmann/json.hpp`）。M1 后默认模式验证：标准 1500x2800 旧 `.npy` 在红蓝两侧中心均为 `(1400, 750)`；缺少 `<stem>.meta.json` 的半尺寸掩码明确报 `calibration_scale_mismatch`；显式携带 `portrait_roi` 跨度 `(750, 1400)` 元数据的半尺寸标定在红蓝两侧中心均输出 `(1400, 750)`（误差 `<= 0.01 cm`），预期退出码为 0。加 `--baseline-legacy` 可复跑原 M0 基线探针。该探针只验证坐标尺度，不衡量真实比赛精度。
 
@@ -23,6 +23,8 @@ M3 身份平滑、滤波与盲区恢复：两端共享 `IdentityOptions`（`I1..
 M4 只读预检、诊断日志与统一启动：`python3 python/preflight_check.py --config configs/demo.yaml [--json]` 在不打开相机、串口、ROS 发布器或 Gazebo 的前提下校验配置、标定元数据与掩码 SHA-256、模型文件、设备、时钟域与离线零外发策略；`python/launcher.py` 启动前自动执行预检。`radar_vision_cpp` 新增可选 `--diag-jsonl PATH`（默认关闭），输出逐帧耗时、`raw`/`filtered`/`predicted` 坐标与 `blind_stop_reason`，无同步真值时 `gt_error_cm` 固定为 `null`。实拍离线演示截图见 [monocular_operator_view.jpg](docs/images/monocular_operator_view.jpg)。
 
 M5 实拍无外发回归与默认保持：`tools/eval_m5_real_video.py` 固定视频哈希（`ultra2025_match.mp4` `sha256=ada5a15e31df`，150 帧、禁用外发、CPU）对照 `A0..A3` 耗时与跟踪稳定性（`cars=3.35`、`active_f=90/150`、`fps=13.6..15.7`；`armors=0`，因低曝光画面且缺同步车心真值，厘米误差标为“未验证”）。因尚缺 2027 实场标定与独立真值，`configs/competition.yaml` 默认定位保持 `car_bottom (0.5, 0.92)` + 双层单应性 `G0`。
+
+M6 双分支交付报告与全量校验：完整 M0–M6 配对提交记录、参数与回退表、定量结果、失败样例、双模式 CTest/pytest 记录与未验证项见 [MONOCULAR_DELIVERY_REPORT.md](docs/MONOCULAR_DELIVERY_REPORT.md)。
 
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
