@@ -7,12 +7,14 @@
   },
   "pure_shared_files": [
     "configs/shared_monocular_manifest.json",
+    "configs/offline_video_template.yaml",
     "tools/compare_replay_outputs.py",
     "tools/dual_branch_sync_check.py",
     "tools/eval_m2_anchors_and_geometry.py",
     "tools/eval_m3_ablation.py",
     "tools/eval_m5_real_video.py",
     "docs/MONOCULAR_DELIVERY_REPORT.md",
+    "docs/images/ultra2025_operator_view.jpg",
     "docs/GEMINI_MONOCULAR_RECHECK.md",
     "docs/review/monocular_video_audit.py",
     "docs/review/monocular_probe.py",
@@ -39,7 +41,8 @@
     "tests/test_m1_calibration_solver.py",
     "tests/test_m2_projection_consistency.py",
     "tests/test_m3_identity_filter_blindzone.py",
-    "tests/test_m4_preflight_and_faults.py"
+    "tests/test_m4_preflight_and_faults.py",
+    "tests/test_r0_video_and_comparator.py"
   ],
   "hybrid_files": [
     "cpp/CMakeLists.txt",

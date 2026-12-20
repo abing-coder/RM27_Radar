@@ -19,19 +19,36 @@ namespace radar {
 
 FrameSource::FrameSource(const RadarConfig& cfg) : cfg_(cfg) {
   if (cfg_.camera_mode == "test") {
-    if (!cfg_.test_video_path.empty() && fs::exists(cfg_.test_video_path)) {
-      if (cap_.open(cfg_.test_video_path)) {
-        if (cfg_.test_start_frame > 0) {
-          cap_.set(cv::CAP_PROP_POS_FRAMES, cfg_.test_start_frame);
-        }
-        double fps = cap_.get(cv::CAP_PROP_FPS);
-        if (fps <= 0.0 || fps > 240.0) fps = 30.0;
-        frame_interval_ms_ = 1000.0 / (fps * std::max(cfg_.test_playback_speed, 1e-3));
-        mode_desc_ = "test_video:" + cfg_.test_video_path;
-        return;
+    if (!cfg_.test_video_path.empty()) {
+      if (!fs::exists(cfg_.test_video_path)) {
+        throw std::runtime_error("Test video file not found: " + cfg_.test_video_path);
       }
-      std::cerr << "[FrameSource] Failed to open test video " << cfg_.test_video_path
-                << ", falling back to test_img\n";
+      if (!cap_.open(cfg_.test_video_path)) {
+        throw std::runtime_error("Failed to open test video: " + cfg_.test_video_path);
+      }
+      const double total_frames = cap_.get(cv::CAP_PROP_FRAME_COUNT);
+      if (cfg_.test_start_frame < 0 ||
+          (total_frames > 0.0 && static_cast<double>(cfg_.test_start_frame) >= total_frames)) {
+        cap_.release();
+        throw std::runtime_error(
+            "Test video start_frame out of range: " + std::to_string(cfg_.test_start_frame) +
+            " (total=" + std::to_string(static_cast<int64_t>(total_frames)) + ")");
+      }
+      if (cfg_.test_start_frame > 0) {
+        const bool seek_ok = cap_.set(cv::CAP_PROP_POS_FRAMES, cfg_.test_start_frame);
+        const double actual_pos = cap_.get(cv::CAP_PROP_POS_FRAMES);
+        if (!seek_ok || std::abs(actual_pos - static_cast<double>(cfg_.test_start_frame)) > 1.5) {
+          cap_.release();
+          throw std::runtime_error(
+              "Test video seek failed: requested=" + std::to_string(cfg_.test_start_frame) +
+              " actual=" + std::to_string(actual_pos));
+        }
+      }
+      double fps = cap_.get(cv::CAP_PROP_FPS);
+      if (fps <= 0.0 || fps > 240.0) fps = 30.0;
+      frame_interval_ms_ = 1000.0 / (fps * std::max(cfg_.test_playback_speed, 1e-3));
+      mode_desc_ = "test_video:" + cfg_.test_video_path;
+      return;
     }
     static_image_ = cv::imread(cfg_.test_img, cv::IMREAD_COLOR);
     if (static_image_.empty()) {

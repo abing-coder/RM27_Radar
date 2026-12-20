@@ -28,6 +28,12 @@ M5 实拍无外发回归与默认保持：`tools/eval_m5_real_video.py` 固定�
 
 M6 双分支交付报告与全量校验：完整 M0–M6 配对提交记录、参数与回退表、定量结果、失败样例、双模式 CTest/pytest 记录与未验证项见 [MONOCULAR_DELIVERY_REPORT.md](docs/MONOCULAR_DELIVERY_REPORT.md)。
 
+R0 离线视频正负对照与回放比较加固（按 [GEMINI_MONOCULAR_RECHECK.md](docs/GEMINI_MONOCULAR_RECHECK.md)）：
+- `FrameSource` 与 `radar_vision_cpp` 严禁在指定 `test.video_path` 不存在、损坏、跳转失败或提前 EOF（`frame_idx < --frames N`）时静默回退到 `test_img` 或返回 0（提前 EOF / 空诊断日志返回退出码 `3`）。
+- 新增双端纯共享无外发模板 `configs/offline_video_template.yaml`（`profile=demo`、`warmup_frames=0`、`transport=disabled`）；`tools/eval_m5_real_video.py` 支持 `--clips 0:150,1500:150,3000:150 --ultra2025 --cpp-bin <bin>`，运行前执行 `preflight_check` 并写入视频、解码帧 BGR、模型、`configs/armor.yaml`、掩码、标定及有效配置 SHA-256。
+- `tools/compare_replay_outputs.py` 强制校验非空文件、必填字段、单调帧号、元数据字段（`source_frame_idx`/`start_frame`/`video_sha256`/`capture_time_ns`/`point_source`）、像素 `anchor_px`、场地浮点（`<=0.01 cm`）及整厘米结果，并支持 `--require-positive` 拒绝全 `missing` 无阳性样本。
+- 同赛季 `ultra2025` 地图叠加实拍截图见 [ultra2025_operator_view.jpg](docs/images/ultra2025_operator_view.jpg)（历史 `monocular_operator_view.jpg` 保留作记录，其底图为 2027 地图）。该录像缺同步车心真值，严禁据其报告真实厘米误差。
+
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
 - `tools/dual_branch_sync_check.py`：只读核对 `main` 与 `sim/gazebo` 的纯共享文件 Git blob 一致性，支持 `--compare-replay` 逐帧比对两端回放输出。
