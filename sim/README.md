@@ -6,7 +6,7 @@
 
 ## 单目定位回归
 
-[Gemini 单目定位任务书](../docs/GEMINI_MONOCULAR_PLAN.md) 列出了同一帧对比车框取点、装甲外推与坡面修正的方法。默认启动仍为八车基础场景，专用神经网络模式需显式选择。回归前从仓库根目录运行 `python3 docs/review/monocular_probe.py`，无需 ROS 或 Gazebo。当前标准地图中心正确，半尺寸合成反例预期退出 1，原因及依赖见[根 README](../README.md)。仿真评估或用法变化时同步维护本文与根 README。
+[Gemini 单目定位任务书](../docs/GEMINI_MONOCULAR_PLAN.md) 列出了同一帧对比车框取点、装甲外推与坡面修正的方法。默认启动仍为八车基础场景，专用神经网络模式需显式选择。回归前从仓库根目录运行 `python3 docs/review/monocular_probe.py`，无需 ROS 或 Gazebo。M1 后默认模式验证标准 `1500x2800` 与带元数据的半尺寸标定中心均正确，缺失元数据报 `calibration_scale_mismatch`，预期退出 0（加 `--baseline-legacy` 可复跑原 M0 基线探针），原因及依赖见[根 README](../README.md)。仿真评估或用法变化时同步维护本文与根 README。
 
 M0 离线回放与双分支同步校验（无需 ROS/Gazebo）：
 ```bash
@@ -398,3 +398,20 @@ python3 sim/scripts/generate_sim_assets.py
 
 - 仿真端同步 `python/launch_policy.py` 与 `python/preflight_check.py`（检查仿真配置可传 `--allow-sim-modes`），`python/launcher.py` 启动前自动执行预检。
 - `radar_vision_cpp` 支持可选 `--diag-jsonl PATH`（默认关闭，独立于 `--sim-diag-dir`），无同步真值时 `gt_error_cm` 固定为 `null`。
+
+---
+
+## 11. M5 双端回放、评分旁路不变性与 Gazebo 验收
+
+- `tools/eval_m5_real_video.py` 与 `main` 共享，用于实拍视频固定片段零外发回归（缺同步车心真值时仅报吞吐与检测量，不伪造 cm 误差）。
+- 14 帧扩展离线回放与 `main` 逐帧一致（`tol=0.01 cm`）；12 帧开关 `--sim-eval-topic` 目标输出完全一致。
+- 4 组隔离无头 Gazebo 验收（`uprising.radar.sim_eval_record.v2`，短程冒烟未跑独立可见性标注 `V`）：
+
+| 场景 | 权重说明 | 阵营/帧数 | N / G / M / P / K(<80cm) | ≥160cm | 均值 / P50 / P95 (cm) | 0ms / 130ms 对手并集易伤时长 |
+|---|---|---:|---:|---:|---:|---:|
+| `blue_freeze_8car` | 通用旧模型 | B / 20 | 160 / 120 / 51 / 36 / 24 | 12 | 190.933 / 56.719 / 474.886 | 0.000 s / 0.000 s |
+| `red_freeze_8car` | 通用旧模型 | R / 20 | 160 / 116 / 34 / 26 / 13 | 13 | 251.055 / 251.055 / 473.950 | 0.000 s / 0.000 s |
+| `blue_shared_neural_patrol` | **仅限仿真 `neural_v1`** | B / 30 | 240 / 212 / 181 / 165 / 165 | 0 | 2.130 / 1.472 / 3.724 | 4.375 s / 0.208 s |
+| `red_shared_neural_patrol` | **仅限仿真 `neural_v1`** | R / 30 | 240 / 212 / 178 / 153 / 153 | 0 | 2.555 / 1.616 / 5.579 | 2.708 s / 3.125 s |
+
+- 旧模型冻结下的 ≥160 cm 全部来自 `B1`（12 次，均值 474.886 cm）与 `R1`（13 次，均值 473.950 cm）的 1/7 身份混淆；`neural_v1` 权重仅限仿真验证，不得部署至赛场。

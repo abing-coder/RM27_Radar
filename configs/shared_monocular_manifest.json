@@ -11,6 +11,7 @@
     "tools/dual_branch_sync_check.py",
     "tools/eval_m2_anchors_and_geometry.py",
     "tools/eval_m3_ablation.py",
+    "tools/eval_m5_real_video.py",
     "docs/review/monocular_probe.py",
     "cpp/include/radar/npy_loader.hpp",
     "cpp/src/npy_loader.cpp",
