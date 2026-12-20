@@ -44,6 +44,11 @@ R2 标定代次哈希绑定与边界严校验：
 - C++ `FieldProjector`（直接启动即生效）与 `python/preflight_check.py` 同步校验 `side`、`npy_sha256`、`map_mask_sha256`、`map_season`、`crop/scale`、`undistorted`（拒 `double_undistortion`）与 `image_width/height`；`competition` 模式拒收缺失 sidecar 的旧 `.npy`（离线/演示继续兼容标准 `1500x2800` 并标 `metadata_known=false`）。
 - 图像越界像素返回 `image_out_of_bounds`（不再裁到边缘标有效），地面投影越界在查高地掩码前直接拒收 `out_of_bounds`（杜绝误切高地矩阵）。
 
+R3 无偏几何对照与编译态 C++ 跟踪消融：
+- `tools/eval_m2_anchors_and_geometry.py` 增 `--box-foot-ratio-q` 并标注“仅作敏感性演示”（`tests/test_r3_ablation_and_sensitivity.py` 证实 `q=0.85/0.92/1.00` 会翻转 `A2/A0/A1` 胜者，禁止用于选型）。
+- 新增纯共享 `tools/eval_r3_tracker_ablation.py`，直接驱动编译态 `monocular_replay_cpp` 做单因素消融（PnX 历史平滑、`reset_filter_on_track_switch`、`gate_color_conflict`、`require_fresh_evidence_for_confirm`、`kalman`/`none`/`sliding_window_5`、`B0/B1/B2` 盲区 fail-safe）。
+- `projection.runtime_undistort` 解析已与仿真端对齐；真实检测 CAD Open3D 几何基准脚本 `sim/scripts/eval_r3_real_det_geometry.py` 仅保留于仿真分支，因远端 `G1`/`G2` 跳变高于 `G0`，`configs/competition.yaml` 默认值维持 `car_bottom (0.5, 0.92)` + `G0` + `kalman` + `blind_zone.mode='legacy'`。
+
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
 - `tools/dual_branch_sync_check.py`：只读核对 `main` 与 `sim/gazebo` 的纯共享文件 Git blob 一致性，支持 `--compare-replay` 逐帧比对两端回放输出。
