@@ -1,17 +1,22 @@
 #include "radar/projector.hpp"
-#include "radar/npy_loader.hpp"
 
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace radar {
 
+namespace {
+constexpr double kSpanBoundEps = 1e-6;
+}  // namespace
+
 FieldProjector::FieldProjector(const RadarConfig& cfg) : side_(cfg.side) {
   const std::string& calib = (side_ == 'R') ? cfg.calib_red : cfg.calib_blue;
   load_homography_pair_npy(calib, M_ground_, M_height_r_);
+  meta_ = load_calibration_metadata(calib);
 
   mask_image_ = cv::imread(cfg.map_mask, cv::IMREAD_COLOR);
   if (mask_image_.empty()) {
@@ -20,42 +25,154 @@ FieldProjector::FieldProjector(const RadarConfig& cfg) : side_(cfg.side) {
   mask_max_x_ = mask_image_.cols - 1;
   mask_max_y_ = mask_image_.rows - 1;
 
+  if (meta_.metadata_known) {
+    if (!meta_.side.empty() && meta_.side[0] != side_) {
+      throw std::runtime_error("calibration_side_mismatch: metadata side=" + meta_.side +
+                               " expected=" + std::string(1, side_));
+    }
+    origin_x_ = meta_.origin_x;
+    origin_y_ = meta_.origin_y;
+    span_x_ = meta_.span_x;
+    span_y_ = meta_.span_y;
+    if (!std::isfinite(span_x_) || !std::isfinite(span_y_) || span_x_ <= 0.0 || span_y_ <= 0.0) {
+      throw std::runtime_error("calibration_scale_mismatch: invalid span in metadata");
+    }
+  } else {
+    // Legacy .npy without sidecar is only accepted on the canonical 1500x2800 vertical map.
+    if (mask_image_.cols == static_cast<int>(kFieldWidthCm) &&
+        mask_image_.rows == static_cast<int>(kFieldLengthCm)) {
+      origin_x_ = 0.0;
+      origin_y_ = 0.0;
+      span_x_ = kFieldWidthCm;
+      span_y_ = kFieldLengthCm;
+    } else {
+      throw std::runtime_error(
+          "calibration_scale_mismatch: missing sidecar metadata for non-1500x2800 mask (" +
+          std::to_string(mask_image_.cols) + "x" + std::to_string(mask_image_.rows) + "): " + calib);
+    }
+  }
+
   map_backup_ = cv::imread(cfg.map_backup, cv::IMREAD_COLOR);
   if (map_backup_.empty()) {
     map_backup_ = cv::Mat::zeros(cfg.map_size[1], cfg.map_size[0], CV_8UC3);
   }
 }
 
-Point2d FieldProjector::project_image_point(double px, double py, int img_w, int img_h) const {
+bool FieldProjector::apply_homography_double(const cv::Mat& H, double px, double py,
+                                             double& out_x, double& out_y,
+                                             std::string& reject_reason) {
+  const double* h = H.ptr<double>();
+  const double w = h[6] * px + h[7] * py + h[8];
+  if (!std::isfinite(w) || std::abs(w) < kDegenerateWEps) {
+    reject_reason = "degenerate_homography_w";
+    return false;
+  }
+  const double x = (h[0] * px + h[1] * py + h[2]) / w;
+  const double y = (h[3] * px + h[4] * py + h[5]) / w;
+  if (!std::isfinite(x) || !std::isfinite(y)) {
+    reject_reason = "non_finite_projection";
+    return false;
+  }
+  out_x = x;
+  out_y = y;
+  return true;
+}
+
+bool FieldProjector::is_in_calibration_span(double x, double y) const {
+  return std::isfinite(x) && std::isfinite(y) &&
+         x >= origin_x_ - kSpanBoundEps && x <= origin_x_ + span_x_ + kSpanBoundEps &&
+         y >= origin_y_ - kSpanBoundEps && y <= origin_y_ + span_y_ + kSpanBoundEps;
+}
+
+ProjectionDetail FieldProjector::project_image_point_detailed(
+    double px, double py, int img_w, int img_h, std::optional<Point2d> plate_px) const {
+  (void)plate_px;
+  ProjectionDetail detail;
+  detail.metadata_known = meta_.metadata_known;
+  if (!std::isfinite(px) || !std::isfinite(py)) {
+    detail.valid = false;
+    detail.reject_reason = "non_finite_input";
+    return detail;
+  }
   double cx = std::clamp(px, 0.0, static_cast<double>(img_w));
   double cy = std::clamp(py, 0.0, static_cast<double>(img_h));
+  detail.input_px = Point2d{cx, cy};
 
-  std::vector<cv::Point2f> src = {cv::Point2f(static_cast<float>(cx), static_cast<float>(cy))};
-  std::vector<cv::Point2f> dst;
-  cv::perspectiveTransform(src, dst, M_ground_);
-  int xc = std::clamp(static_cast<int>(dst[0].x), 0, mask_max_x_);
-  int yc = std::clamp(static_cast<int>(dst[0].y), 0, mask_max_y_);
-
-  const cv::Vec3b color = mask_image_.at<cv::Vec3b>(yc, xc);
-  if (color[0] == 0 && color[1] == 0 && color[2] == 0) {
-    return Point2d{static_cast<double>(xc), static_cast<double>(yc)};
+  double gx = 0.0, gy = 0.0;
+  std::string err;
+  if (!apply_homography_double(M_ground_, cx, cy, gx, gy, err)) {
+    detail.layer = "ground";
+    detail.valid = false;
+    detail.reject_reason = err;
+    return detail;
   }
 
-  cv::perspectiveTransform(src, dst, M_height_r_);
-  xc = std::clamp(static_cast<int>(dst[0].x), 0, mask_max_x_);
-  yc = std::clamp(static_cast<int>(dst[0].y), 0, mask_max_y_);
-  return Point2d{static_cast<double>(xc), static_cast<double>(yc)};
+  const int mx = std::clamp(static_cast<int>(std::floor(gx)), 0, mask_max_x_);
+  const int my = std::clamp(static_cast<int>(std::floor(gy)), 0, mask_max_y_);
+  const cv::Vec3b color = mask_image_.at<cv::Vec3b>(my, mx);
+
+  double rx = gx, ry = gy;
+  if (color[0] == 0 && color[1] == 0 && color[2] == 0) {
+    detail.layer = "ground";
+  } else {
+    if (!apply_homography_double(M_height_r_, cx, cy, rx, ry, err)) {
+      detail.layer = "elevated";
+      detail.valid = false;
+      detail.reject_reason = err;
+      return detail;
+    }
+    detail.layer = "elevated";
+  }
+
+  detail.raw_map_xy = Point2d{rx, ry};
+  std::tie(detail.raw_display_xy, detail.raw_referee_xy) = convert_map_point(detail.raw_map_xy);
+
+  if (!is_in_calibration_span(rx, ry)) {
+    detail.valid = false;
+    detail.clamped = true;
+    detail.reject_reason = "out_of_bounds";
+    detail.clipped_map_xy = detail.raw_map_xy;
+    detail.display_xy = detail.raw_display_xy;
+    detail.referee_xy = detail.raw_referee_xy;
+    return detail;
+  }
+
+  detail.valid = true;
+  detail.clamped = false;
+  detail.clipped_map_xy = detail.raw_map_xy;
+  detail.display_xy = detail.raw_display_xy;
+  detail.referee_xy = detail.raw_referee_xy;
+  return detail;
+}
+
+Point2d FieldProjector::project_image_point(double px, double py, int img_w, int img_h) const {
+  return project_image_point_detailed(px, py, img_w, img_h).raw_map_xy;
 }
 
 std::pair<Point2d, Point2d> FieldProjector::convert_map_point(const Point2d& xy) const {
-  Point2d display;
+  const double u = (xy.x - origin_x_) / span_x_;
+  const double v = (xy.y - origin_y_) / span_y_;
+  Point2d referee;
   if (side_ == 'R') {
-    display = Point2d{2800.0 - xy.y, xy.x};
+    referee = Point2d{kFieldLengthCm * (1.0 - v), kFieldWidthCm * (1.0 - u)};
   } else {
-    display = Point2d{xy.y, 1500.0 - xy.x};
+    referee = Point2d{kFieldLengthCm * v, kFieldWidthCm * u};
   }
-  Point2d referee{display.x, 1500.0 - display.y};
+  Point2d display{referee.x, kFieldWidthCm - referee.y};
   return {display, referee};
+}
+
+std::pair<Point2d, Point2d> FieldProjector::convert_map_velocity(double vx, double vy) const {
+  const double du = vx / span_x_;
+  const double dv = vy / span_y_;
+  Point2d referee_v;
+  if (side_ == 'R') {
+    referee_v = Point2d{-kFieldLengthCm * dv, -kFieldWidthCm * du};
+  } else {
+    referee_v = Point2d{kFieldLengthCm * dv, kFieldWidthCm * du};
+  }
+  Point2d display_v{referee_v.x, -referee_v.y};
+  return {display_v, referee_v};
 }
 
 }  // namespace radar

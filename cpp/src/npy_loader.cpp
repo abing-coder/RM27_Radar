@@ -1,13 +1,109 @@
 #include "radar/npy_loader.hpp"
 
+#include <nlohmann/json.hpp>
+
+#include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <string>
-#include <vector>
+
+namespace fs = std::filesystem;
+using json = nlohmann::json;
 
 namespace radar {
+
+namespace {
+
+double read_finite_double(const json& obj, const char* key, double fallback) {
+  if (!obj.contains(key) || obj[key].is_null()) return fallback;
+  const double v = obj[key].get<double>();
+  if (!std::isfinite(v)) {
+    throw std::runtime_error(std::string("calibration_metadata_invalid: non-finite field ") + key);
+  }
+  return v;
+}
+
+}  // namespace
+
+std::string calibration_meta_path_for(const std::string& calib_path) {
+  if (calib_path.size() >= 4 && calib_path.substr(calib_path.size() - 4) == ".npy") {
+    return calib_path.substr(0, calib_path.size() - 4) + ".meta.json";
+  }
+  return calib_path + ".meta.json";
+}
+
+CalibrationMetadata load_calibration_metadata(const std::string& calib_path) {
+  CalibrationMetadata meta;
+  const std::string meta_path = calibration_meta_path_for(calib_path);
+  meta.source_path = meta_path;
+  if (!fs::exists(meta_path)) {
+    return meta;
+  }
+
+  std::ifstream ifs(meta_path);
+  if (!ifs.is_open()) {
+    throw std::runtime_error("calibration_metadata_invalid: cannot open " + meta_path);
+  }
+  json doc;
+  try {
+    ifs >> doc;
+  } catch (const std::exception& e) {
+    throw std::runtime_error("calibration_metadata_invalid: bad JSON in " + meta_path + ": " + e.what());
+  }
+  if (!doc.is_object()) {
+    throw std::runtime_error("calibration_metadata_invalid: root must be object in " + meta_path);
+  }
+
+  meta.schema_version = doc.value("schema_version", 1);
+  meta.side = doc.value("side", "");
+  if (!meta.side.empty() && meta.side != "R" && meta.side != "B") {
+    throw std::runtime_error("calibration_metadata_invalid: side must be R or B in " + meta_path);
+  }
+  meta.map_season = doc.value("map_season", "");
+  meta.map_mask_sha256 = doc.value("map_mask_sha256", "");
+  meta.image_width = doc.value("image_width", 0);
+  meta.image_height = doc.value("image_height", 0);
+  meta.crop_x = read_finite_double(doc, "crop_x", 0.0);
+  meta.crop_y = read_finite_double(doc, "crop_y", 0.0);
+  meta.scale_x = read_finite_double(doc, "scale_x", 1.0);
+  meta.scale_y = read_finite_double(doc, "scale_y", 1.0);
+  meta.intrinsics_source = doc.value("intrinsics_source", "");
+  meta.distortion_source = doc.value("distortion_source", "");
+  meta.undistorted = doc.value("undistorted", false);
+
+  // Support both flat origin_x/origin_y/span_x/span_y and nested roi/span objects.
+  if (doc.contains("portrait_roi") && doc["portrait_roi"].is_object()) {
+    const auto& roi = doc["portrait_roi"];
+    meta.origin_x = read_finite_double(roi, "origin_x", 0.0);
+    meta.origin_y = read_finite_double(roi, "origin_y", 0.0);
+    meta.span_x = read_finite_double(roi, "span_x", -1.0);
+    meta.span_y = read_finite_double(roi, "span_y", -1.0);
+  } else {
+    meta.origin_x = read_finite_double(doc, "origin_x", 0.0);
+    meta.origin_y = read_finite_double(doc, "origin_y", 0.0);
+    meta.span_x = read_finite_double(doc, "span_x", -1.0);
+    meta.span_y = read_finite_double(doc, "span_y", -1.0);
+  }
+  if (!(meta.span_x > 0.0) || !(meta.span_y > 0.0)) {
+    throw std::runtime_error("calibration_scale_mismatch: span_x and span_y must be positive in " + meta_path);
+  }
+  meta.unit = doc.value("unit", "cm");
+  meta.ground_height_cm = read_finite_double(doc, "ground_height_cm", 0.0);
+  meta.elevated_height_cm = read_finite_double(doc, "elevated_height_cm", 30.0);
+  if (doc.contains("calibration_points") && doc["calibration_points"].is_object()) {
+    const auto& cp = doc["calibration_points"];
+    meta.ground_points_count = cp.value("ground_count", 0);
+    meta.elevated_points_count = cp.value("elevated_count", 0);
+  } else {
+    meta.ground_points_count = doc.value("ground_points_count", 0);
+    meta.elevated_points_count = doc.value("elevated_points_count", 0);
+  }
+  meta.metadata_known = true;
+  return meta;
+}
 
 bool load_homography_pair_npy(const std::string& path, cv::Mat& M_ground, cv::Mat& M_height_r) {
   std::ifstream ifs(path, std::ios::binary);

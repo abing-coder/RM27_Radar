@@ -56,6 +56,12 @@ from calibration_presets import (
     list_presets,
     save_preset,
 )
+from calibration_solver import (
+    CalibrationValidationError,
+    build_calibration_metadata,
+    save_calibration_bundle_atomic,
+    solve_homography,
+)
 from launch_policy import resolve_vision_launch_command
 
 import yaml
@@ -441,6 +447,9 @@ class MyUI(QWidget):
         right_image = cv2.imread(right_image_path)
         if right_image is None:
             raise FileNotFoundError(f"无法读取标定地图: {right_image_path}")
+        self.map_mask_path = resolved_maps.get('mask', '')
+        self.map_season = season
+        self.map_image_shape = (int(right_image.shape[1]), int(right_image.shape[0]))  # (width, height)
 
         self.right_scale_x = right_image.shape[1] / 550.0
         self.right_scale_y = right_image.shape[0] / 900.0
@@ -875,6 +884,14 @@ class MyUI(QWidget):
         print(self.map_points)
         self.T = []
         matrices = []
+        fits = []
+        src_img_size = (
+            int(round(1350.0 * self.left_scale_x)),
+            int(round(1000.0 * self.left_scale_y)),
+        )
+        map_w, map_h = getattr(self, 'map_image_shape', (1500, 2800))
+        calib_cfg = config.get('calibration', {}) or {}
+        ransac_thresh = float(calib_cfg.get('ransac_reproj_thresh', 5.0))
         for i in range(0, 2):
             if self.image_counts[i] != self.points_per_layer or self.map_counts[i] != self.points_per_layer:
                 msg = (
@@ -884,39 +901,73 @@ class MyUI(QWidget):
                 self.append_text(msg)
                 print(msg)
                 return
-            image_point = np.array(self.image_points[i], dtype=np.float32)
-            map_point = np.array(self.map_points[i], dtype=np.float32)
-            if self.points_per_layer == 4:
-                matrix = cv2.getPerspectiveTransform(image_point, map_point)
-            else:
-                matrix, inliers = cv2.findHomography(image_point, map_point, method=0)
-                if matrix is None:
-                    msg = f"高度 {i} 多点拟合失败，请检查点位是否共线或顺序错误"
-                    self.append_text(msg)
-                    print(msg)
-                    return
-            self.T.append(matrix)
-            matrices.append(matrix)
-
-            projected = cv2.perspectiveTransform(image_point.reshape(-1, 1, 2), matrix).reshape(-1, 2)
-            errors = np.linalg.norm(projected - map_point, axis=1)
+            try:
+                fit = solve_homography(
+                    self.image_points[i],
+                    self.map_points[i],
+                    side=self.state,
+                    img_size=src_img_size,
+                    map_origin=(0.0, 0.0),
+                    map_span=(float(map_w), float(map_h)),
+                    ransac_reproj_thresh=ransac_thresh,
+                    check_orientation=bool(calib_cfg.get('check_orientation', False)),
+                )
+            except CalibrationValidationError as exc:
+                msg = f"高度 {i} 标定校验失败：{exc}"
+                self.append_text(msg)
+                print(msg)
+                return
+            self.T.append(fit.matrix)
+            matrices.append(fit.matrix)
+            fits.append(fit)
+            mode_tag = "4pt-compat" if fit.is_four_point_compat else f"RANSAC+LS({int(fit.inlier_mask.sum())}/{fit.inlier_mask.size})"
             print(
-                f"height={i} reprojection error px: "
-                f"mean={errors.mean():.2f}, max={errors.max():.2f}, all={np.round(errors, 2).tolist()}"
+                f"height={i} [{mode_tag}] reprojection error px: "
+                f"mean={fit.reproj_mean_px:.2f}, p95={fit.reproj_p95_px:.2f}, max={fit.reproj_max_px:.2f}"
             )
 
-        update_config_state(self.state)
-        np.save(self.save_path, self.T)
         points_save_path = self.save_path.replace('.npy', '_points.npz')
-        np.savez(
-            points_save_path,
-            matrices=np.array(matrices),
-            image_points=np.array(self.image_points, dtype=np.float32),
-            map_points=np.array(self.map_points, dtype=np.float32),
+        meta = build_calibration_metadata(
+            side=self.state,
+            map_season=getattr(self, 'map_season', ''),
+            map_mask_path=getattr(self, 'map_mask_path', ''),
+            image_width=src_img_size[0],
+            image_height=src_img_size[1],
+            origin_x=0.0,
+            origin_y=0.0,
+            span_x=float(map_w),
+            span_y=float(map_h),
+            unit='cm' if (map_w, map_h) == (1500, 2800) else 'map_px',
+            intrinsics_source=str(calib_cfg.get('intrinsics_source', 'unknown')),
+            distortion_source=str(calib_cfg.get('distortion_source', 'none')),
+            undistorted=bool(calib_cfg.get('undistorted', False)),
+            ground_fit=fits[0],
+            elevated_fit=fits[1],
+            ground_points_count=self.points_per_layer,
+            elevated_points_count=self.points_per_layer,
         )
+        try:
+            meta_path = save_calibration_bundle_atomic(
+                self.save_path,
+                np.array(matrices, dtype=np.float64),
+                meta,
+                points_npz_path=points_save_path,
+                points_payload={
+                    'matrices': np.array(matrices, dtype=np.float64),
+                    'image_points': np.array(self.image_points, dtype=np.float32),
+                    'map_points': np.array(self.map_points, dtype=np.float32),
+                },
+            )
+            update_config_state(self.state)
+        except Exception as exc:
+            msg = f"保存标定失败（旧标定已保留）：{exc}"
+            self.append_text(msg)
+            print(msg)
+            return
 
         self.append_text('保存计算')
         print('保存计算', self.save_path)
+        print('保存元数据', meta_path)
         print('保存标定点', points_save_path)
         time.sleep(1)
         if bool(config.get('calibration', {}).get('run_after_save', False)):

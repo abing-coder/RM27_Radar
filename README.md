@@ -12,7 +12,9 @@
 
 **本分支为赛场端。** [比赛配置模板](configs/competition.yaml) 使用车框横向中心、纵向 0.92 处的双层单应性定位。当前 C++ 常规链路仍固定取横向中心，装甲取点与横向比例是否生效需按任务书验证。离线自检可在编译后运行 `cpp/build/radar_vision_cpp --config configs/demo.yaml --headless --frames 1`，该演示配置关闭比赛外发。
 
-在仓库根目录运行 `python3 docs/review/monocular_probe.py` 可离线检查当前 C++ 投影器，需要 Python 3、NumPy、cv2、C++17、pkg-config 和 OpenCV 4 开发包。基线在标准竖图中心通过，在半尺寸合成地图上误算，预期退出码为 1。该探针只验证坐标尺度，不衡量真实比赛精度。
+在仓库根目录运行 `python3 docs/review/monocular_probe.py` 可离线检查当前 C++ 投影器（需要 Python 3、NumPy、cv2、C++17、pkg-config、OpenCV 4 开发包及 `nlohmann/json.hpp`）。M1 后默认模式验证：标准 1500x2800 旧 `.npy` 在红蓝两侧中心均为 `(1400, 750)`；缺少 `<stem>.meta.json` 的半尺寸掩码明确报 `calibration_scale_mismatch`；显式携带 `portrait_roi` 跨度 `(750, 1400)` 元数据的半尺寸标定在红蓝两侧中心均输出 `(1400, 750)`（误差 `<= 0.01 cm`），预期退出码为 0。加 `--baseline-legacy` 可复跑原 M0 基线探针。该探针只验证坐标尺度，不衡量真实比赛精度。
+
+M1 标定元数据与稳健求解：`python/calibration_solver.py` 为 `python/calibration.py` 提供四点兼容与多点 RANSAC+LS 精化、独立留出点 cm 误差评估（按层/远近/边缘）、共线/重复/非有限/近奇异/方向颠倒/分辨率不匹配/重复去畸变拒绝，以及 `<calib>.npy` + `<calib>.meta.json` 原子写入（失败回滚保留旧标定）。`FieldProjector` 使用浮点全链路投影与 `convert_map_velocity`，显式拒绝 `degenerate_homography_w`、`non_finite_projection`、`out_of_bounds`（不再把无效点裁成边界可发布坐标）；旧 `.npy` 无 sidecar 时仅兼容标准 `1500x2800` 掩码且标记 `metadata_known=false`。
 
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。

@@ -115,6 +115,7 @@ def test_m0_monocular_probe_exists_and_runs_cleanly() -> None:
         capture_output=True,
         text=True,
     )
-    # In M0 baseline it exits 1 with FAIL on 1/2 scale; after M1 it exits 0. Never 2 (setup error).
-    assert proc.returncode in (0, 1), proc.stderr
-    assert "scale=1/1 side=B center_cm=1400,750 OK" in proc.stdout
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert "case=standard_1_1 side=B center_cm=1400,750 OK" in proc.stdout
+    assert "case=half_no_meta side=B rejected=calibration_scale_mismatch OK" in proc.stdout
+    assert "case=half_with_meta side=R center_cm=1400,750 OK" in proc.stdout

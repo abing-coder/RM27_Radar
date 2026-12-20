@@ -169,4 +169,24 @@ if(TARGET nlohmann_json::nlohmann_json)
     -Wall -Wextra -Wno-unused-parameter
     $<$<CONFIG:Release>:-O3>
   )
+
+  add_executable(test_m1_calibration_projector_cpp
+    tests/test_m1_calibration_projector_cpp.cpp
+    src/npy_loader.cpp
+    src/projector.cpp
+  )
+  target_include_directories(test_m1_calibration_projector_cpp PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${OpenCV_INCLUDE_DIRS}
+  )
+  target_link_libraries(test_m1_calibration_projector_cpp PRIVATE
+    ${OpenCV_LIBS}
+    nlohmann_json::nlohmann_json
+    pthread
+  )
+  target_compile_options(test_m1_calibration_projector_cpp PRIVATE
+    -Wall -Wextra -Wno-unused-parameter
+    $<$<CONFIG:Release>:-O3>
+  )
+  add_test(NAME m1_calibration_projector COMMAND test_m1_calibration_projector_cpp)
 endif()
