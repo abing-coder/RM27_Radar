@@ -28,6 +28,11 @@ std::vector<std::string> default_roster() {
   return {"B1", "B3", "B4", "B7", "R1", "R3", "R4", "R7"};
 }
 
+bool is_official_2027_role(const std::string& label) {
+  return label.size() == 2 && (label[0] == 'R' || label[0] == 'B') &&
+         (label[1] == '1' || label[1] == '3' || label[1] == '4' || label[1] == '7');
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -154,7 +159,7 @@ int main(int argc, char** argv) {
           const auto& ab = ej["box"];
           ev.box = radar::Box{ab[0].get<float>(), ab[1].get<float>(), ab[2].get<float>(), ab[3].get<float>()};
         }
-        if (radar::is_valid_2027_robot_name(ev.label)) {
+        if (is_official_2027_role(ev.label)) {
           identity.add_evidence(ev);
         }
       }
