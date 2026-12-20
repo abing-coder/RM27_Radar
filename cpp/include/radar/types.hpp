@@ -48,6 +48,10 @@ inline bool is_official_roster_role(const std::string& label) {
   return label[1] == '1' || label[1] == '3' || label[1] == '4' || label[1] == '7';
 }
 
+inline bool is_valid_2027_robot_name(const std::string& label) {
+  return is_official_roster_role(label);
+}
+
 inline bool is_reserved_telemetry_role(const std::string& label) {
   if (label.size() != 2) return false;
   if (label[0] != 'R' && label[0] != 'B') return false;
@@ -125,11 +129,16 @@ struct TargetOutput {
   std::string name;
   TargetState state = TargetState::MISSING;
   std::optional<Point2d> position_cm;
+  std::optional<Point2d> raw_position_cm;
+  std::optional<Point2d> filtered_position_cm;
+  std::optional<Point2d> predicted_position_cm;
   std::optional<Point2d> display_xy;
   double confidence = 0.0;
   std::optional<int> track_id;
   std::optional<Box> car_box;
   std::optional<Box> armor_box;
+  std::string blind_stop_reason;
+  std::string blind_route_name;
 
   bool valid() const {
     return position_cm.has_value() && state != TargetState::MISSING;

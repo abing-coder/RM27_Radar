@@ -1,4 +1,6 @@
+#include "radar/blind_zone.hpp"
 #include "radar/config.hpp"
+#include "radar/kalman.hpp"
 #include "radar/projection_anchor.hpp"
 #include "radar/projector.hpp"
 #include "radar/tracker.hpp"
@@ -64,6 +66,7 @@ int main(int argc, char** argv) {
     if (line.empty()) continue;
     frames.push_back(json::parse(line));
   }
+  radar::IdentityOptions id_opts;
   if (!frames.empty() && frames.front().contains("config_overrides")) {
     const auto& ov = frames.front()["config_overrides"];
     if (ov.contains("side")) {
@@ -82,6 +85,39 @@ int main(int argc, char** argv) {
     if (ov.contains("car_y_ratio")) cfg.car_y_ratio = ov["car_y_ratio"].get<double>();
     if (ov.contains("armor_x_ratio")) cfg.armor_x_ratio = ov["armor_x_ratio"].get<double>();
     if (ov.contains("armor_y_ratio")) cfg.armor_y_ratio = ov["armor_y_ratio"].get<double>();
+    if (ov.contains("position_filter_type")) {
+      cfg.position_filter.type = ov["position_filter_type"].get<std::string>();
+    }
+    if (ov.contains("position_filter_window")) {
+      cfg.position_filter.window_size = std::max(1, ov["position_filter_window"].get<int>());
+    }
+    if (ov.contains("lost_predict_seconds")) {
+      cfg.lost_predict_seconds = ov["lost_predict_seconds"].get<double>();
+    }
+    if (ov.contains("blind_zone_enabled")) {
+      cfg.blind_zone.enabled = ov["blind_zone_enabled"].get<bool>();
+    }
+    if (ov.contains("blind_zone_mode")) {
+      cfg.blind_zone.mode = ov["blind_zone_mode"].get<std::string>();
+    }
+    if (ov.contains("history_window_frames")) {
+      id_opts.history_window_frames = std::max(0, ov["history_window_frames"].get<int>());
+    }
+    if (ov.contains("switch_margin")) {
+      id_opts.switch_margin = std::max(0.0, ov["switch_margin"].get<double>());
+    }
+    if (ov.contains("stale_label_timeout_s")) {
+      id_opts.stale_label_timeout_s = std::max(0.0, ov["stale_label_timeout_s"].get<double>());
+    }
+    if (ov.contains("require_fresh_evidence_for_confirm")) {
+      id_opts.require_fresh_evidence_for_confirm = ov["require_fresh_evidence_for_confirm"].get<bool>();
+    }
+    if (ov.contains("gate_color_conflict")) {
+      id_opts.gate_color_conflict = ov["gate_color_conflict"].get<bool>();
+    }
+    if (ov.contains("reset_filter_on_track_switch")) {
+      id_opts.reset_filter_on_track_switch = ov["reset_filter_on_track_switch"].get<bool>();
+    }
   }
 
   radar::AnchorConfig acfg;
@@ -103,7 +139,26 @@ int main(int argc, char** argv) {
       cfg.identity.min_confidence,
       cfg.identity.min_margin,
       cfg.identity.confirm_hits,
-      cfg.identity.switch_hits);
+      cfg.identity.switch_hits,
+      id_opts);
+
+  const radar::PositionFilterType pft = radar::parse_position_filter_type(cfg.position_filter.type);
+  for (auto& [sname, slot] : identity.slots()) {
+    (void)sname;
+    slot.world_filter.configure(pft, cfg.position_filter.window_size);
+  }
+
+  radar::BlindZoneConfig bzc;
+  bzc.enabled = cfg.blind_zone.enabled;
+  bzc.mode = cfg.blind_zone.mode;
+  bzc.roles = cfg.blind_zone.roles;
+  bzc.base_time = cfg.blind_zone.base_time;
+  bzc.offset_time = cfg.blind_zone.offset_time;
+  bzc.max_blind_seconds = cfg.blind_zone.max_blind_seconds;
+  bzc.min_speed_cm_s = cfg.blind_zone.min_speed_cm_s;
+  bzc.min_heading_cos = cfg.blind_zone.min_heading_cos;
+  bzc.points = cfg.blind_zone.points;
+  bzc.interior_routes = cfg.blind_zone.interior_routes;
 
   for (const auto& fj : frames) {
     const int frame_idx = fj.value("frame_idx", 0);
@@ -131,9 +186,9 @@ int main(int argc, char** argv) {
       }
     }
 
-    // Collect same-frame armor detections BEFORE projection (never reuse stale last_armor_box).
-    identity.begin_frame(decay_ids);
+    identity.begin_frame(decay_ids, frame_idx);
     std::map<int, std::vector<radar::ArmorDetection>> same_frame_armors_by_tid;
+    std::map<int, char> committed_colors;
     if (fj.contains("armor_evs")) {
       for (const auto& ej : fj["armor_evs"]) {
         radar::ArmorEvidence ev;
@@ -157,6 +212,9 @@ int main(int argc, char** argv) {
         ev.color_committed = ej.value("color_committed", true);
         std::string lc = ej.value("light_color", "");
         ev.light_color = lc.empty() ? '\0' : lc[0];
+        if (ev.color_committed && (ev.light_color == 'R' || ev.light_color == 'B')) {
+          committed_colors[tid] = ev.light_color;
+        }
         if (ej.contains("box")) {
           const auto& ab = ej["box"];
           ev.box = radar::Box{ab[0].get<float>(), ab[1].get<float>(), ab[2].get<float>(), ab[3].get<float>()};
@@ -167,12 +225,11 @@ int main(int argc, char** argv) {
           same_frame_armors_by_tid[tid].push_back(ad);
         }
         if (is_official_2027_role(ev.label)) {
-          identity.add_evidence(ev);
+          identity.add_evidence(ev, frame_idx, timestamp_s);
         }
       }
     }
 
-    // Project once per observed track using same-frame anchor selection and strict validity gate.
     std::map<int, radar::Point2d> world_positions;
     std::map<int, radar::AnchorSelection> anchor_by_tid;
     std::map<int, radar::ProjectionDetail> proj_by_tid;
@@ -199,7 +256,7 @@ int main(int argc, char** argv) {
       }
     }
 
-    auto assigned = identity.assign(tracks, world_positions);
+    auto assigned = identity.assign(tracks, world_positions, nullptr, &committed_colors, timestamp_s);
     json targets_j = json::object();
     for (auto& [name, slot] : identity.slots()) {
       radar::VehicleTrack* tr = assigned.count(name) ? assigned[name] : nullptr;
@@ -211,6 +268,7 @@ int main(int argc, char** argv) {
       std::string layer = "unknown";
       std::string reject_reason;
       std::string fallback_reason;
+      std::string blind_stop_reason;
       std::string source_used = acfg.point_source;
       json anchor_px_j = nullptr;
 
@@ -230,6 +288,7 @@ int main(int argc, char** argv) {
         raw_pt = *tr->world_measurement;
         filt_pt = slot.world_filter.update(*tr->world_measurement, timestamp_s);
         slot.last_measured_time = timestamp_s;
+        slot.blind_cache.clear();
         pos_pt = filt_pt;
         state = "measured";
       } else if (slot.world_filter.initialized() && slot.last_measured_time.has_value()) {
@@ -237,6 +296,19 @@ int main(int argc, char** argv) {
         if (timestamp_s - *slot.last_measured_time <= cfg.lost_predict_seconds) {
           state = "occlusion_hold";
           pos_pt = pred_pt;
+        } else {
+          auto bp = radar::predict_blind_zone(
+              name, cfg.side, bzc,
+              slot.world_filter.position(),
+              slot.world_filter.last_velocity_snapshot(),
+              *slot.last_measured_time,
+              timestamp_s,
+              0.0,
+              slot.blind_cache);
+          pred_pt = bp.point_cm;
+          pos_pt = bp.point_cm;
+          blind_stop_reason = bp.stop_reason;
+          state = bp.point_cm.has_value() ? "blind_prediction" : "missing";
         }
       }
       json tj = {
@@ -246,6 +318,7 @@ int main(int argc, char** argv) {
           {"valid", pos_pt.has_value() && state != "missing"},
           {"reject_reason", reject_reason},
           {"fallback_reason", fallback_reason},
+          {"blind_stop_reason", blind_stop_reason},
           {"source_used", source_used},
           {"raw_position_cm", point_json(raw_pt)},
           {"filtered_position_cm", point_json(filt_pt)},

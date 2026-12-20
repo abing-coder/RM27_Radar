@@ -221,6 +221,11 @@ std::vector<VehicleTrack*> VehicleTracker::update(const std::vector<CarDetection
   return result;
 }
 
+void VehicleTracker::reset() {
+  tracks_.clear();
+  next_track_id_ = 1;
+}
+
 std::map<std::string, double> IdentityTrackState::probabilities() const {
   return effective_probabilities(0.0);
 }
@@ -279,6 +284,22 @@ IdentityTrackState& IdentityManager::state_for(int track_id) {
   return track_states_.emplace(track_id, std::move(st)).first->second;
 }
 
+void IdentityManager::recompute_scores_from_window(IdentityTrackState& st) const {
+  if (options_.history_window_frames <= 0) return;
+  for (auto& [n, val] : st.scores) val = 0.0;
+  const int cutoff = current_frame_idx_ - options_.history_window_frames;
+  st.history_votes.erase(
+      std::remove_if(st.history_votes.begin(), st.history_votes.end(),
+                     [cutoff](const IdentityVote& v) { return v.frame_idx < cutoff; }),
+      st.history_votes.end());
+  for (const auto& v : st.history_votes) {
+    auto it = st.scores.find(v.label);
+    if (it == st.scores.end()) continue;
+    const int age = std::max(0, current_frame_idx_ - v.frame_idx);
+    it->second += v.confidence * std::pow(decay_, age);
+  }
+}
+
 void IdentityManager::begin_frame(const std::vector<int>& track_ids, int frame_idx) {
   current_frame_idx_ = (frame_idx >= 0) ? frame_idx : (current_frame_idx_ + 1);
   for (auto& [tid, st] : track_states_) {
@@ -287,24 +308,49 @@ void IdentityManager::begin_frame(const std::vector<int>& track_ids, int frame_i
   }
   for (int tid : track_ids) {
     auto& st = state_for(tid);
-    for (auto& [n, val] : st.scores) val *= decay_;
+    if (options_.history_window_frames > 0) {
+      recompute_scores_from_window(st);
+    } else {
+      for (auto& [n, val] : st.scores) val *= decay_;
+    }
   }
 }
 
-void IdentityManager::add_evidence(const ArmorEvidence& evidence, int frame_idx) {
+void IdentityManager::add_evidence(const ArmorEvidence& evidence, int frame_idx, double timestamp_s) {
   if (!evidence.color_committed) return;
   auto& st = state_for(evidence.track_id);
   auto it = st.scores.find(evidence.label);
   if (it == st.scores.end()) return;
-  it->second += std::clamp(evidence.confidence, 0.0, 1.0);
-  st.fresh_labels.insert(evidence.label);
+  const double clamped_conf = std::clamp(evidence.confidence, 0.0, 1.0);
+  const int ef = (frame_idx >= 0) ? frame_idx : current_frame_idx_;
   if (frame_idx >= 0) {
     st.last_evidence_frame = frame_idx;
     current_frame_idx_ = std::max(current_frame_idx_, frame_idx);
   } else {
     st.last_evidence_frame = current_frame_idx_;
   }
-  const int ef = (frame_idx >= 0) ? frame_idx : current_frame_idx_;
+  if (timestamp_s >= 0.0 && std::isfinite(timestamp_s)) {
+    st.last_evidence_time_s = timestamp_s;
+    st.has_last_evidence_time = true;
+  }
+  if (options_.history_window_frames > 0) {
+    // At most one vote per (track, frame, label); retain highest confidence for that frame.
+    bool replaced = false;
+    for (auto& v : st.history_votes) {
+      if (v.frame_idx == ef && v.label == evidence.label) {
+        if (clamped_conf > v.confidence) v.confidence = clamped_conf;
+        replaced = true;
+        break;
+      }
+    }
+    if (!replaced) {
+      st.history_votes.push_back(IdentityVote{ef, evidence.label, clamped_conf, timestamp_s});
+    }
+    recompute_scores_from_window(st);
+  } else {
+    it->second += clamped_conf;
+  }
+  st.fresh_labels.insert(evidence.label);
   auto lit = st.label_last_frame.find(evidence.label);
   if (lit == st.label_last_frame.end() || lit->second != ef) {
     st.label_evidence_frames[evidence.label] += 1;
@@ -361,11 +407,19 @@ bool IdentityManager::confirmable_for_label(const IdentityTrackState& st,
 }
 
 bool IdentityManager::evidence_stale_or_insufficient(const IdentityTrackState& st,
-                                                     std::string* reason_out) const {
+                                                     std::string* reason_out,
+                                                     double timestamp_s) const {
   if (options_.max_evidence_age_frames > 0) {
     if (st.last_evidence_frame < 0 ||
         (current_frame_idx_ - st.last_evidence_frame) > options_.max_evidence_age_frames) {
       if (reason_out) *reason_out = "stale_evidence";
+      return true;
+    }
+  }
+  if (options_.stale_label_timeout_s > 0.0 && timestamp_s >= 0.0) {
+    if (!st.has_last_evidence_time ||
+        (timestamp_s - st.last_evidence_time_s) > options_.stale_label_timeout_s) {
+      if (reason_out) *reason_out = "stale_evidence_timeout";
       return true;
     }
   }
@@ -384,7 +438,7 @@ double IdentityManager::assignment_cost(const VehicleTrack& track,
                                         std::string* gate_reason) {
   auto& st = state_for(track.track_id);
   std::string stale_r;
-  if (evidence_stale_or_insufficient(st, &stale_r)) {
+  if (evidence_stale_or_insufficient(st, &stale_r, timestamp)) {
     if (gate_reason) *gate_reason = stale_r;
     return 1e6;
   }
@@ -463,7 +517,7 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
     const int tid = eligible[i]->track_id;
     auto& st = state_for(tid);
     std::string stale_r;
-    if (evidence_stale_or_insufficient(st, &stale_r)) {
+    if (evidence_stale_or_insufficient(st, &stale_r, timestamp)) {
       st.confirmed_label.clear();
       st.candidate_label.clear();
       st.candidate_count = 0;
@@ -543,19 +597,30 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
       st.candidate_label.clear();
       st.candidate_count = 0;
     } else if (valid_ev && (!options_.require_fresh_evidence_for_confirm || has_fresh)) {
-      if (st.candidate_label == cname) {
-        st.candidate_count += 1;
-      } else {
-        st.candidate_label = cname;
-        st.candidate_count = 1;
+      bool switch_margin_ok = true;
+      if (!st.confirmed_label.empty() && options_.switch_margin > 0.0) {
+        const double prior = std::max(0.0, options_.evidence_strength_prior);
+        const double cur_prob = st.effective_probability(st.confirmed_label, prior);
+        if ((prob - cur_prob) < options_.switch_margin) {
+          switch_margin_ok = false;
+          dbg_reject = "insufficient_switch_margin";
+        }
       }
-      int req = st.confirmed_label.empty() ? confirm_hits_ : switch_hits_;
-      if (st.candidate_count >= req) {
-        st.confirmed_label = cname;
-        st.candidate_label.clear();
-        st.candidate_count = 0;
-      } else {
-        dbg_reject = "pending_confirm";
+      if (switch_margin_ok) {
+        if (st.candidate_label == cname) {
+          st.candidate_count += 1;
+        } else {
+          st.candidate_label = cname;
+          st.candidate_count = 1;
+        }
+        int req = st.confirmed_label.empty() ? confirm_hits_ : switch_hits_;
+        if (st.candidate_count >= req) {
+          st.confirmed_label = cname;
+          st.candidate_label.clear();
+          st.candidate_count = 0;
+        } else {
+          dbg_reject = "pending_confirm";
+        }
       }
     } else if (!valid_ev) {
       dbg_reject = invalid_reason;
@@ -577,9 +642,13 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
         bool expired_gap = (timestamp >= 0.0 && slot.last_measured_time.has_value() &&
                             (timestamp - *slot.last_measured_time) > options_.filter_reset_gap_s);
         if (switched_track || expired_gap) {
-          slot.world_filter = WorldKalman();
+          slot.world_filter.reset_keep_config();
           slot.last_measured_time.reset();
           slot.last_display_xy.reset();
+          slot.guess_index.reset();
+          slot.guess_started_at.reset();
+          slot.blind_last_progress = 0.0;
+          slot.blind_cache.clear();
         }
       }
       slot.track_id = tid;

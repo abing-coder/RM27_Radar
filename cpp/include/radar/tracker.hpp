@@ -1,5 +1,6 @@
 #pragma once
 
+#include "radar/blind_zone.hpp"
 #include "radar/kalman.hpp"
 #include "radar/types.hpp"
 
@@ -51,6 +52,7 @@ class VehicleTracker {
                  double remove_seconds = 3.0);
 
   std::vector<VehicleTrack*> update(const std::vector<CarDetection>& detections, double timestamp);
+  void reset();
 
  private:
   static double pair_cost(const VehicleTrack& track, const CarDetection& det);
@@ -74,6 +76,13 @@ class VehicleTracker {
   int next_track_id_ = 1;
 };
 
+struct IdentityVote {
+  int frame_idx = -1;
+  std::string label;
+  double confidence = 0.0;
+  double timestamp_s = -1.0;
+};
+
 struct IdentityTrackState {
   std::map<std::string, double> scores;
   std::string confirmed_label;
@@ -81,9 +90,12 @@ struct IdentityTrackState {
   int candidate_count = 0;
   double confidence = 0.0;
   int last_evidence_frame = -1;
+  double last_evidence_time_s = -1.0;
+  bool has_last_evidence_time = false;
   std::set<std::string> fresh_labels;
   std::map<std::string, int> label_evidence_frames;
   std::map<std::string, int> label_last_frame;
+  std::vector<IdentityVote> history_votes;
 
   std::map<std::string, double> probabilities() const;
   std::map<std::string, double> effective_probabilities(double prior = 0.0) const;
@@ -107,6 +119,10 @@ struct IdentityOptions {
   double evidence_strength_prior = 0.0;             // C2
   int min_label_evidence_frames = 0;                // C2 (0 = disabled)
   double unmatched_cost = 1.4;
+  // M3 PnX-inspired opt-in finite-history smoothing (all 0/off -> preserves I0..C3 bit-for-bit)
+  int history_window_frames = 0;
+  double switch_margin = 0.0;
+  double stale_label_timeout_s = 0.0;
 };
 
 struct IdentityAssignDebug {
@@ -134,9 +150,10 @@ struct IdentitySlot {
   std::optional<int> guess_index;
   std::optional<double> guess_started_at;
   double blind_last_progress = 0.0;
+  BlindZoneTrackCache blind_cache;
 
   void clear() {
-    world_filter = WorldKalman();
+    world_filter.reset_keep_config();
     track_id.reset();
     last_measured_time.reset();
     last_display_xy.reset();
@@ -144,6 +161,7 @@ struct IdentitySlot {
     guess_index.reset();
     guess_started_at.reset();
     blind_last_progress = 0.0;
+    blind_cache.clear();
   }
 };
 
@@ -161,7 +179,7 @@ class IdentityManager {
   void set_options(const IdentityOptions& options) { options_ = options; }
   const IdentityOptions& options() const { return options_; }
   void begin_frame(const std::vector<int>& track_ids, int frame_idx = -1);
-  void add_evidence(const ArmorEvidence& evidence, int frame_idx = -1);
+  void add_evidence(const ArmorEvidence& evidence, int frame_idx = -1, double timestamp_s = -1.0);
   bool has_confirmed_identity(int track_id) const {
     auto it = track_states_.find(track_id);
     return it != track_states_.end() && !it->second.confirmed_label.empty();
@@ -187,7 +205,9 @@ class IdentityManager {
  private:
   IdentityTrackState& state_for(int track_id);
   bool evidence_stale_or_insufficient(const IdentityTrackState& st,
-                                      std::string* reason_out = nullptr) const;
+                                      std::string* reason_out = nullptr,
+                                      double timestamp_s = -1.0) const;
+  void recompute_scores_from_window(IdentityTrackState& st) const;
   bool confirmable_for_label(const IdentityTrackState& st,
                              const std::string& class_name,
                              double* out_prob = nullptr,

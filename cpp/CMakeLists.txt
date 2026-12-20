@@ -49,6 +49,7 @@ set(RADAR_SOURCES
   src/vehicle_color.cpp
   src/kalman.cpp
   src/tracker.cpp
+  src/blind_zone.cpp
   src/projector.cpp
   src/pipeline.cpp
   src/sim_dotmatrix.cpp
@@ -204,6 +205,7 @@ add_executable(test_e1a_diagnostics_cpp
   src/vehicle_color.cpp
   src/kalman.cpp
   src/tracker.cpp
+  src/blind_zone.cpp
   src/projector.cpp
   src/pipeline.cpp
   src/sim_dotmatrix.cpp
@@ -245,6 +247,7 @@ add_executable(test_e1b_identity_cpp
   src/projection_anchor.cpp
   src/kalman.cpp
   src/tracker.cpp
+  src/blind_zone.cpp
   src/vehicle_color.cpp
 )
 target_include_directories(test_e1b_identity_cpp PRIVATE
@@ -333,6 +336,7 @@ add_executable(test_role_contract_cpp
   src/vehicle_color.cpp
   src/kalman.cpp
   src/tracker.cpp
+  src/blind_zone.cpp
   src/projector.cpp
   src/pipeline.cpp
   src/sim_dotmatrix.cpp
@@ -374,6 +378,7 @@ add_executable(test_stage5_identity_competition_cpp
   src/projection_anchor.cpp
   src/kalman.cpp
   src/tracker.cpp
+  src/blind_zone.cpp
   src/vehicle_color.cpp
 )
 target_include_directories(test_stage5_identity_competition_cpp PRIVATE
@@ -409,6 +414,7 @@ if(TARGET nlohmann_json::nlohmann_json)
     src/projection_anchor.cpp
     src/kalman.cpp
     src/tracker.cpp
+  src/blind_zone.cpp
     src/vehicle_color.cpp
   )
   target_include_directories(replay_identity_offline_cpp PRIVATE
@@ -434,6 +440,7 @@ if(TARGET nlohmann_json::nlohmann_json)
     src/projector.cpp
     src/kalman.cpp
     src/tracker.cpp
+  src/blind_zone.cpp
   )
   target_include_directories(monocular_replay_cpp PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -484,6 +491,27 @@ if(TARGET nlohmann_json::nlohmann_json)
     $<$<CONFIG:Release>:-O3>
   )
   add_test(NAME m2_anchor_selection COMMAND test_m2_anchor_selection_cpp)
+
+  add_executable(test_m3_filter_and_blindzone_cpp
+    tests/test_m3_filter_and_blindzone_cpp.cpp
+    src/kalman.cpp
+    src/tracker.cpp
+    src/blind_zone.cpp
+  )
+  target_include_directories(test_m3_filter_and_blindzone_cpp PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${OpenCV_INCLUDE_DIRS}
+  )
+  target_link_libraries(test_m3_filter_and_blindzone_cpp PRIVATE
+    ${OpenCV_LIBS}
+    Eigen3::Eigen
+    pthread
+  )
+  target_compile_options(test_m3_filter_and_blindzone_cpp PRIVATE
+    -Wall -Wextra -Wno-unused-parameter
+    $<$<CONFIG:Release>:-O3>
+  )
+  add_test(NAME m3_filter_and_blindzone COMMAND test_m3_filter_and_blindzone_cpp)
 endif()
 
 add_executable(test_sim_dotmatrix tests/test_sim_dotmatrix.cpp src/sim_dotmatrix.cpp)

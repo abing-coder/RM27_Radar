@@ -66,6 +66,9 @@ RadarVisionPipeline::RadarVisionPipeline(const RadarConfig& cfg)
   id_opts.evidence_strength_prior = cfg.identity.evidence_strength_prior;
   id_opts.min_label_evidence_frames = cfg.identity.min_label_evidence_frames;
   id_opts.unmatched_cost = cfg.identity.unmatched_cost;
+  id_opts.history_window_frames = cfg.identity.history_window_frames;
+  id_opts.switch_margin = cfg.identity.switch_margin;
+  id_opts.stale_label_timeout_s = cfg.identity.stale_label_timeout_s;
   identity_ = std::make_unique<IdentityManager>(
       names,
       cfg.identity.decay,
@@ -74,6 +77,11 @@ RadarVisionPipeline::RadarVisionPipeline(const RadarConfig& cfg)
       cfg.identity.confirm_hits,
       cfg.identity.switch_hits,
       id_opts);
+  const PositionFilterType pft = parse_position_filter_type(cfg.position_filter.type);
+  for (auto& [sname, slot] : identity_->slots()) {
+    (void)sname;
+    slot.world_filter.configure(pft, cfg.position_filter.window_size);
+  }
   if (!sim_reader_ && parse_digit_verify_mode(cfg.digit_verifier.mode) != DigitVerifyMode::OFF &&
       !cfg.digit_verifier.model_path.empty()) {
     try {
@@ -504,7 +512,7 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
       ev.light_kind = lev.kind;
       ev.light_bars = std::max(lev.red_bars, lev.blue_bars);
       ev.color_committed = committed;
-      identity_->add_evidence(ev, frame_index_);
+      identity_->add_evidence(ev, frame_index_, timestamp);
       ++total_armors;
 
       if (!top_armor || ad.confidence > top_armor->confidence) {
@@ -595,33 +603,60 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
     bool measured = (tr != nullptr && tr->observed && tr->world_measurement.has_value());
 
     if (measured) {
-      Point2d pos = slot.world_filter.update(*tr->world_measurement, timestamp);
+      const Point2d raw_pos = *tr->world_measurement;
+      Point2d pos = slot.world_filter.update(raw_pos, timestamp);
       slot.last_measured_time = timestamp;
       slot.last_display_xy = tr->display_measurement;
       slot.guess_index.reset();
       slot.guess_started_at.reset();
+      slot.blind_cache.clear();
       if (auto git = blind_progress_.find(name); git != blind_progress_.end()) {
         slot.blind_last_progress = git->second;
       } else {
         slot.blind_last_progress = 0.0;
       }
       tout.state = TargetState::MEASURED;
+      tout.raw_position_cm = raw_pos;
+      tout.filtered_position_cm = pos;
       // Continue maintaining velocity for lost targets. Do not lag fresh
       // measurements behind the current image during stop-and-go motion.
-      tout.position_cm = current_measurement ? *tr->world_measurement : pos;
+      tout.position_cm = current_measurement ? raw_pos : pos;
       tout.display_xy = tr->display_measurement;
     } else if (slot.world_filter.initialized() && slot.last_measured_time.has_value()) {
       auto predicted = slot.world_filter.predict(timestamp);
       double age = timestamp - *slot.last_measured_time;
       if (age <= cfg_.lost_predict_seconds) {
         tout.state = TargetState::OCCLUSION_HOLD;
+        tout.predicted_position_cm = predicted;
         tout.position_cm = predicted;
         if (predicted.has_value()) tout.display_xy = display_from_referee(*predicted);
       } else {
-        auto bp = blind_point(name, timestamp);
-        tout.position_cm = bp;
-        tout.state = bp.has_value() ? TargetState::BLIND_PREDICTION : TargetState::MISSING;
-        if (bp.has_value()) tout.display_xy = display_from_referee(*bp);
+        BlindZoneConfig bzc;
+        bzc.enabled = cfg_.blind_zone.enabled;
+        bzc.mode = cfg_.blind_zone.mode;
+        bzc.roles = cfg_.blind_zone.roles;
+        bzc.base_time = cfg_.blind_zone.base_time;
+        bzc.offset_time = cfg_.blind_zone.offset_time;
+        bzc.max_blind_seconds = cfg_.blind_zone.max_blind_seconds;
+        bzc.min_speed_cm_s = cfg_.blind_zone.min_speed_cm_s;
+        bzc.min_heading_cos = cfg_.blind_zone.min_heading_cos;
+        bzc.points = cfg_.blind_zone.points;
+        bzc.interior_routes = cfg_.blind_zone.interior_routes;
+        const double progress = blind_progress_.count(name) ? blind_progress_.at(name) : 0.0;
+        const auto bp = predict_blind_zone(
+            name, cfg_.side, bzc,
+            slot.world_filter.position(),
+            slot.world_filter.last_velocity_snapshot(),
+            *slot.last_measured_time,
+            timestamp,
+            progress,
+            slot.blind_cache);
+        tout.predicted_position_cm = bp.point_cm;
+        tout.position_cm = bp.point_cm;
+        tout.blind_stop_reason = bp.stop_reason;
+        tout.blind_route_name = bp.route_name;
+        tout.state = bp.point_cm.has_value() ? TargetState::BLIND_PREDICTION : TargetState::MISSING;
+        if (bp.point_cm.has_value()) tout.display_xy = display_from_referee(*bp.point_cm);
       }
     } else {
       tout.state = TargetState::MISSING;

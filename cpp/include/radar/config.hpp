@@ -1,5 +1,6 @@
 #pragma once
 
+#include "radar/blind_zone.hpp"
 #include "radar/types.hpp"
 
 #include <map>
@@ -60,7 +61,16 @@ struct RadarConfig {
     double evidence_strength_prior = 0.0;             // C2
     int min_label_evidence_frames = 0;                // C2 (0 = disabled)
     double unmatched_cost = 1.4;
+    // M3 PnX-inspired finite-history smoothing (all 0 -> preserves I0..C3 bit-for-bit)
+    int history_window_frames = 0;
+    double switch_margin = 0.0;
+    double stale_label_timeout_s = 0.0;
   } identity;
+
+  struct {
+    std::string type = "kalman";  // "kalman", "none", "sliding_window"
+    int window_size = 5;
+  } position_filter;
 
   double lost_predict_seconds = 0.8;
 
@@ -143,10 +153,15 @@ struct RadarConfig {
   // blind_zone
   struct {
     bool enabled = true;
+    std::string mode = "legacy";  // "legacy" (B0), "pnx_fixed" (B1), "route_2027" (B2)
     std::vector<int> roles = {1, 2, 7};
     double base_time = 3.0;
     double offset_time = 1.7;
+    double max_blind_seconds = 6.0;
+    double min_speed_cm_s = 20.0;
+    double min_heading_cos = 0.5;
     std::map<std::string, std::vector<Point2d>> points;
+    std::map<std::string, std::vector<BlindZoneRoute>> interior_routes;
   } blind_zone;
 
   // referee & sim eval & camera_params & ui

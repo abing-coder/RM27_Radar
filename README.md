@@ -18,6 +18,8 @@ M1 标定元数据与稳健求解：`python/calibration_solver.py` 为 `python/c
 
 M2 定位取点统一与防过期装甲板：`cpp/include/radar/projection_anchor.hpp`、`cpp/src/projection_anchor.cpp` 与 `python/projection_anchor.py` 统一解析 `projection.{point_source, car_x_ratio, car_y_ratio, armor_x_ratio, armor_y_ratio}`（兼容旧别名 `car`/`armor`，拒绝未知值；默认 `car_bottom (0.5, 0.92)`，`python/main.py` 缺省 `car_y_ratio` 已由 `0.95` 对齐到 `0.92`）。主链路先收集**同帧**装甲板再做每车每帧一次投影，严禁复用上一帧 `last_armor_box`，无效投影（`!proj.valid`）不写入观测与滤波。`tools/eval_m2_anchors_and_geometry.py` 提供固定检测的 `A0..A3` 与 `G0/G1/G2` 离线合成控制点对照。
 
+M3 身份平滑、滤波与盲区恢复：两端共享 `IdentityOptions`（`I1..I4`、`C1..C3` 及可选有限历史平滑 `history_window_frames`/`switch_margin`/`stale_label_timeout_s`，默认全 0 保持基线行为）。`position_filter.type` 支持 `kalman`（默认）/`none`/`sliding_window`（`window_size=5`），基于图像时间戳 `dt` 更新并维护速度快照，无叠加平滑器；`TargetOutput` 分离 `raw_position_cm`/`filtered_position_cm`/`predicted_position_cm`。盲区预测（`blind_zone.{hpp,cpp}`、`python/blind_zone_predictor.py`）支持 `legacy`（B0，默认）/`pnx_fixed`（B1）/`route_2027`（B2），在歧义入口、逆行、低速、超时或缺少地图时停止外推，且不刷新 `last_measured_time` 与身份票、不进入 `fresh_measured_only` 输出。`tools/eval_m3_ablation.py` 输出滤波器与盲区对照报告。
+
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
 - `tools/dual_branch_sync_check.py`：只读核对 `main` 与 `sim/gazebo` 的纯共享文件 Git blob 一致性，支持 `--compare-replay` 逐帧比对两端回放输出。

@@ -383,3 +383,11 @@ python3 sim/scripts/generate_sim_assets.py
 
 - `cpp/src/config.cpp` 完整解析 `projection.{point_source, car_x_ratio, car_y_ratio, armor_x_ratio, armor_y_ratio}`，允许本分支专用 `shared_crown`/`shared_fused`；通用 `select_projection_anchor` 仅接收同帧装甲板框（禁止复用上一帧 `last_armor_box`），无效投影不会写入 `world_measurement`。
 - `tools/eval_m2_anchors_and_geometry.py --out <json>` 提供固定检测下的 `A0..A3` 与 `G0/G1/G2` 对照（当前为合成地形解析控制点，待 2027 实场标定与独立真值补齐）。
+
+---
+
+## 9. M3 身份平滑、位置滤波与盲区预测
+
+- 两端共享 `tracker.{hpp,cpp}`（`I1..I4`、`C1..C3` 及默认关闭的 `history_window_frames`/`switch_margin`/`stale_label_timeout_s`）、`kalman.{hpp,cpp}`（`kalman`/`none`/`sliding_window`，图像时间戳 `dt`）与 `blind_zone.{hpp,cpp}`（`legacy` B0 / `pnx_fixed` B1 / `route_2027` B2）。
+- 盲区预测不会刷新实测时间或身份票；`raw_position_cm`/`filtered_position_cm`/`predicted_position_cm` 分离输出。
+- 核验命令：`python3 tools/eval_m3_ablation.py --out <json>`、pytest `tests/test_m3_identity_filter_blindzone.py` 与双模式 CTest（含 `m3_filter_and_blindzone`）。

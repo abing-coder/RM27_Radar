@@ -16,6 +16,32 @@ T read_or(const YAML::Node& node, const char* key, const T& fallback) {
   return node[key].as<T>();
 }
 
+std::string normalize_filter_type(const std::string& raw) {
+  std::string s;
+  for (char c : raw) {
+    if (!std::isspace(static_cast<unsigned char>(c))) {
+      s.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+  }
+  if (s.empty() || s == "kalman") return "kalman";
+  if (s == "none" || s == "raw" || s == "off") return "none";
+  if (s == "sliding_window" || s == "window") return "sliding_window";
+  throw std::invalid_argument("unknown position_filter.type: " + raw);
+}
+
+std::string normalize_bz_mode(const std::string& raw) {
+  std::string s;
+  for (char c : raw) {
+    if (!std::isspace(static_cast<unsigned char>(c))) {
+      s.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+  }
+  if (s.empty() || s == "legacy" || s == "b0") return "legacy";
+  if (s == "pnx_fixed" || s == "fixed" || s == "b1") return "pnx_fixed";
+  if (s == "route_2027" || s == "route" || s == "b2") return "route_2027";
+  throw std::invalid_argument("unknown blind_zone.mode: " + raw);
+}
+
 }  // namespace
 
 RadarConfig load_radar_config(const std::string& path) {
@@ -85,6 +111,13 @@ RadarConfig load_radar_config(const std::string& path) {
       cfg.identity.evidence_strength_prior = read_or(id, "evidence_strength_prior", 0.0);
       cfg.identity.min_label_evidence_frames = read_or(id, "min_label_evidence_frames", 0);
       cfg.identity.unmatched_cost = read_or(id, "unmatched_cost", 1.4);
+      cfg.identity.history_window_frames = std::max(0, read_or(id, "history_window_frames", 0));
+      cfg.identity.switch_margin = std::max(0.0, read_or(id, "switch_margin", 0.0));
+      cfg.identity.stale_label_timeout_s = std::max(0.0, read_or(id, "stale_label_timeout_s", 0.0));
+    }
+    if (auto pf = alg["position_filter"]) {
+      cfg.position_filter.type = normalize_filter_type(read_or<std::string>(pf, "type", "kalman"));
+      cfg.position_filter.window_size = std::max(1, read_or(pf, "window_size", 5));
     }
     if (auto lt = alg["lost_target"]) {
       cfg.lost_predict_seconds = read_or(lt, "predict_seconds", 0.8);
@@ -200,10 +233,19 @@ RadarConfig load_radar_config(const std::string& path) {
     }
   }
 
+  if (auto pf = root["position_filter"]) {
+    cfg.position_filter.type = normalize_filter_type(read_or<std::string>(pf, "type", cfg.position_filter.type));
+    cfg.position_filter.window_size = std::max(1, read_or(pf, "window_size", cfg.position_filter.window_size));
+  }
+
   if (auto bz = root["blind_zone"]) {
     cfg.blind_zone.enabled = read_or(bz, "enabled", true);
+    cfg.blind_zone.mode = normalize_bz_mode(read_or<std::string>(bz, "mode", "legacy"));
     cfg.blind_zone.base_time = read_or(bz, "base_time", 3.0);
     cfg.blind_zone.offset_time = read_or(bz, "offset_time", 1.7);
+    cfg.blind_zone.max_blind_seconds = read_or(bz, "max_blind_seconds", 6.0);
+    cfg.blind_zone.min_speed_cm_s = read_or(bz, "min_speed_cm_s", 20.0);
+    cfg.blind_zone.min_heading_cos = read_or(bz, "min_heading_cos", 0.5);
     if (bz["roles"] && bz["roles"].IsSequence()) {
       cfg.blind_zone.roles.clear();
       for (const auto& r : bz["roles"]) cfg.blind_zone.roles.push_back(r.as<int>());
@@ -218,6 +260,31 @@ RadarConfig load_radar_config(const std::string& path) {
           }
         }
         cfg.blind_zone.points[name] = std::move(pts);
+      }
+    }
+    if (bz["interior_routes"] && bz["interior_routes"].IsMap()) {
+      for (const auto& it : bz["interior_routes"]) {
+        const std::string role = it.first.as<std::string>();
+        if (!it.second.IsSequence()) continue;
+        std::vector<BlindZoneRoute> routes;
+        for (const auto& rnode : it.second) {
+          if (!rnode.IsMap()) continue;
+          BlindZoneRoute r;
+          r.name = read_or<std::string>(rnode, "name", "route");
+          r.entry_radius_cm = read_or(rnode, "entry_radius_cm", 120.0);
+          r.min_speed_cm_s = read_or(rnode, "min_speed_cm_s", 20.0);
+          r.min_heading_cos = read_or(rnode, "min_heading_cos", 0.8);
+          r.max_duration_s = read_or(rnode, "max_duration_s", 6.0);
+          if (rnode["path_cm"] && rnode["path_cm"].IsSequence()) {
+            for (const auto& pt : rnode["path_cm"]) {
+              if (pt.IsSequence() && pt.size() >= 2) {
+                r.path_cm.push_back(Point2d{pt[0].as<double>(), pt[1].as<double>()});
+              }
+            }
+          }
+          if (r.path_cm.size() >= 2) routes.push_back(std::move(r));
+        }
+        cfg.blind_zone.interior_routes[role] = std::move(routes);
       }
     }
   }
