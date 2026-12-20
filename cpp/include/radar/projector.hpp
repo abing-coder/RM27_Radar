@@ -1,10 +1,12 @@
 #pragma once
 
 #include "radar/config.hpp"
+#include "radar/npy_loader.hpp"
 #include "radar/types.hpp"
 
 #include <opencv2/core.hpp>
 
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -16,6 +18,9 @@ struct ProjectionDetail {
   Point2d raw_map_xy;
   Point2d clipped_map_xy;
   bool clamped = false;
+  bool valid = true;
+  std::string reject_reason;
+  bool metadata_known = false;
   Point2d display_xy;
   Point2d referee_xy;
   Point2d raw_display_xy;
@@ -30,17 +35,39 @@ class FieldProjector {
                                                 std::optional<Point2d> plate_px = std::nullopt) const;
   Point2d project_image_point(double px, double py, int img_w, int img_h) const;
   std::pair<Point2d, Point2d> convert_map_point(const Point2d& xy) const;
+  /// Convert a vertical-map velocity vector (dxy / dt) into (display_vel, referee_vel) in cm/s.
+  std::pair<Point2d, Point2d> convert_map_velocity(double vx, double vy) const;
+
+  const CalibrationMetadata& calibration_metadata() const { return meta_; }
+  bool metadata_known() const { return meta_.metadata_known; }
+  double origin_x() const { return origin_x_; }
+  double origin_y() const { return origin_y_; }
+  double span_x() const { return span_x_; }
+  double span_y() const { return span_y_; }
   const cv::Mat& map_background() const { return map_backup_; }
 
+  static constexpr double kFieldLengthCm = 2800.0;
+  static constexpr double kFieldWidthCm = 1500.0;
+  static constexpr double kDegenerateWEps = 1e-9;
+
  private:
+  static bool apply_homography_double(const cv::Mat& H, double px, double py,
+                                      double& out_x, double& out_y, std::string& reject_reason);
+  bool is_in_calibration_span(double x, double y) const;
+
   char side_ = 'R';
+  CalibrationMetadata meta_;
+  double origin_x_ = 0.0;
+  double origin_y_ = 0.0;
+  double span_x_ = 1500.0;
+  double span_y_ = 2800.0;
   cv::Mat M_ground_;
   cv::Mat M_height_r_;
   cv::Mat mask_image_;
   cv::Mat map_backup_;
   cv::Mat layer_margin_;
-  int mask_max_x_ = 2799;
-  int mask_max_y_ = 1499;
+  int mask_max_x_ = 1499;
+  int mask_max_y_ = 2799;
 };
 
 }  // namespace radar

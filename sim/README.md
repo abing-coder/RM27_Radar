@@ -368,3 +368,11 @@ python3 sim/scripts/generate_sim_assets.py
 - 启动顺序会先等待 `gzserver` 就绪并发布 `/radar/camera/image_raw` 后再拉起 `gzclient` GUI，避免并发连接 `:0` / `11345` 导致窗口闪退。
 - `--headless` 模式下脚本会自动启用 `xvfb-run` 与 `LIBGL_ALWAYS_SOFTWARE=1`，确保无独立显示器环境下相机传感器也能稳定渲染图像。
 - 若本机桌面渲染异常（如视口黑屏），可追加 `--software-gui` 仅让 `gzclient` 使用软件 OpenGL。
+
+---
+
+## 7. M1 单目标定元数据与尺度校验
+
+- 仿真端同步引入 `python/calibration_solver.py` 与 `<stem>.meta.json` sidecar 元数据（`load_calibration_metadata`）；既有 `sim/calibration/arrays_sim_{red,blue}.npy` 无 sidecar 时仅在标准 `1500x2800` `map_mask27.png` 上以 `metadata_known=false` 兼容加载，非标准掩码无元数据会显式抛出 `calibration_scale_mismatch`。
+- `FieldProjector` 统一使用浮点双精度投影与 `convert_map_velocity`，无效投影（退化分母 `|w|<1e-9`、非有限值、越界）设置 `valid=false` 与 `reject_reason`，不再将越界点裁成边界可发布坐标；仿真专用的 `shared_crown`/`shared_fused`（`CrownRay` 与 `refine_depth`）保留在本分支。
+- 核验命令：`python3 docs/review/monocular_probe.py`、`PYTHONPATH=python:sim/scripts:. PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -q tests/test_m1_calibration_solver.py tests/test_m0_replay_and_sync.py` 及双模式 CTest（含 `m1_calibration_projector`）。

@@ -344,17 +344,16 @@ bool test_edge_mask_invalid_oob_slope_invisible() {
   const double slope_res = std::hypot(rs.x - 2000.0, rs.y - 750.0);
   if (!check(slope_res > 20.0, "slope z=0.15 projected through z=0.30 exhibits >20cm residual")) return false;
 
-  // 3. Out-of-bounds world point (-15.0, 9.0) gets clamped into [0,2800]x[0,1500] and is NOT true location!
+  // 3. Out-of-bounds world point (-15.0, 9.0) must be explicitly rejected without clamping onto field borders.
   double u_oob = 0.0, v_oob = 0.0;
   cam.project_world(-15.0, 9.0, 0.0, u_oob, v_oob);
-  radar::Point2d m_oob = proj.project_image_point(u_oob, v_oob, kCamW, kCamH);
-  auto [doob, roob] = proj.convert_map_point(m_oob);
-  (void)doob;
+  radar::ProjectionDetail d_oob = proj.project_image_point_detailed(u_oob, v_oob, kCamW, kCamH);
   double rx_oob = 0.0, ry_oob = 0.0;
   world_to_referee_cm(-15.0, 9.0, rx_oob, ry_oob);
-  const double oob_err = std::hypot(roob.x - rx_oob, roob.y - ry_oob);
-  if (!check(roob.x >= 0.0 && roob.x <= 2800.0 && oob_err > 100.0,
-             "clamped OOB projection must not be mistaken for valid localization")) return false;
+  if (!check(!d_oob.valid && d_oob.reject_reason == "out_of_bounds" && d_oob.clamped,
+             "OOB projection must be explicitly rejected without clamping to publishable border")) return false;
+  (void)rx_oob;
+  (void)ry_oob;
 
   // 4. Point behind camera is rejected by pinhole visibility check (x=+20m is strictly behind x=14.8m tilted Blue cam)
   double u_back = 0.0, v_back = 0.0;
