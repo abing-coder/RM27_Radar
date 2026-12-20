@@ -423,3 +423,10 @@ python3 sim/scripts/generate_sim_assets.py
 ## 12. M6 双分支交付报告与全量校验
 
 - 完整 M0–M6 配对提交记录、参数与回退表、定量结果、失败样例、双模式 CTest（`sim/gazebo` `OFF/ON` 均为 `52/52`、`main` 均为 `32/32`）与干净/ROS Python `pytest` 记录（`sim/gazebo` `281 passed, 5 skipped`、`main` `119 passed`）及未验证项见 [MONOCULAR_DELIVERY_REPORT.md](../docs/MONOCULAR_DELIVERY_REPORT.md)。
+
+---
+
+## 13. R0 离线视频模板、严格失败语义与回放比较加固
+
+- 仿真端同步纯共享 `configs/offline_video_template.yaml`（无需 `configs/demo.yaml`）、`tools/eval_m5_real_video.py`（支持 `--ultra2025 --clips 0:150,1500:150,3000:150 --cpp-bin <bin>` 与完整 SHA-256 溯源）、加固后的 `tools/compare_replay_outputs.py`（`--require-positive` 与单字段变异拒绝）及同赛季截图 [ultra2025_operator_view.jpg](../docs/images/ultra2025_operator_view.jpg)。
+- `FrameSource` 与 `main.cpp` 在视频缺失/损坏/跳转失败/提前 EOF 时显式报错退出（不再静默回退到 `test_img`）。

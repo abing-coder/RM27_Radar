@@ -681,6 +681,19 @@ int main(int argc, char** argv) {
     }
 
     if (!headless) cv::destroyAllWindows();
+
+    if (!g_stop.load()) {
+      if (max_frames > 0 && frame_idx < max_frames) {
+        std::cerr << "[FrameSource] ERROR: early EOF or decode failure (got "
+                  << frame_idx << "/" << max_frames << " frames)\n";
+        return 3;
+      }
+      if (!diag_jsonl_path.empty() && frame_idx == 0) {
+        std::cerr << "[FrameSource] ERROR: zero frames written to --diag-jsonl "
+                  << diag_jsonl_path << "\n";
+        return 3;
+      }
+    }
   } catch (const std::exception& e) {
     std::cerr << "Fatal error: " << e.what() << "\n";
     return 1;
