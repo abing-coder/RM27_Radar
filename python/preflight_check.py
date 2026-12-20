@@ -166,6 +166,13 @@ def run_preflight_check(
             try:
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
                 mside = str(meta.get("side") or "").upper()
+                mseason = str(meta.get("map_season") or "").strip()
+                mnpy_sha = str(meta.get("npy_sha256") or "").strip()
+                sx = float(meta.get("scale_x", 1.0))
+                sy = float(meta.get("scale_y", 1.0))
+                cx = float(meta.get("crop_x", 0.0))
+                cy = float(meta.get("crop_y", 0.0))
+                import math as _math
                 if mside and side in ("R", "B") and mside != side:
                     checks.append({
                         "name": "calibration_metadata",
@@ -173,19 +180,47 @@ def run_preflight_check(
                         "ok": False,
                         "detail": f"calibration_side_mismatch: meta={mside} cfg={side}",
                     })
+                elif mnpy_sha and mnpy_sha != calib_sha:
+                    checks.append({
+                        "name": "calibration_metadata",
+                        "level": "ERROR",
+                        "ok": False,
+                        "detail": f"calibration_generation_mismatch: npy_sha256 meta={mnpy_sha[:12]} actual={calib_sha[:12]}",
+                    })
                 elif meta.get("map_mask_sha256") and mask_sha and meta["map_mask_sha256"] != mask_sha:
                     checks.append({
                         "name": "calibration_metadata",
                         "level": "ERROR",
                         "ok": False,
-                        "detail": "map_mask_sha256 mismatch between calibration metadata and active mask",
+                        "detail": "calibration_mask_hash_mismatch: map_mask_sha256 mismatch between metadata and active mask",
+                    })
+                elif mseason and season and mseason != season:
+                    checks.append({
+                        "name": "calibration_metadata",
+                        "level": "ERROR",
+                        "ok": False,
+                        "detail": f"calibration_season_mismatch: meta={mseason} cfg={season}",
+                    })
+                elif not (_math.isfinite(sx) and _math.isfinite(sy) and sx > 0.0 and sy > 0.0 and _math.isfinite(cx) and _math.isfinite(cy)):
+                    checks.append({
+                        "name": "calibration_metadata",
+                        "level": "ERROR",
+                        "ok": False,
+                        "detail": f"calibration_crop_scale_invalid: crop=({cx},{cy}) scale=({sx},{sy})",
+                    })
+                elif bool(meta.get("undistorted", False)) and bool(cfg.get("projection", {}).get("runtime_undistort", False)):
+                    checks.append({
+                        "name": "calibration_metadata",
+                        "level": "ERROR",
+                        "ok": False,
+                        "detail": "double_undistortion: metadata already undistorted while runtime_undistort=true",
                     })
                 else:
                     checks.append({
                         "name": "calibration_metadata",
                         "level": "OK",
                         "ok": True,
-                        "detail": f"metadata_known=true sha256={calib_sha[:12]}",
+                        "detail": f"metadata_known=true gen={str(meta.get('generation_id', ''))[:8]} sha256={calib_sha[:12]}",
                     })
             except Exception as exc:
                 checks.append({
@@ -195,12 +230,20 @@ def run_preflight_check(
                     "detail": f"corrupt metadata json: {exc}",
                 })
         else:
-            checks.append({
-                "name": "calibration_metadata",
-                "level": "WARN",
-                "ok": True,
-                "detail": f"legacy .npy without sidecar metadata (sha256={calib_sha[:12]}); metadata_known=false",
-            })
+            if profile == "competition":
+                checks.append({
+                    "name": "calibration_metadata",
+                    "level": "ERROR",
+                    "ok": False,
+                    "detail": f"calibration_metadata_missing_in_competition: missing sidecar for {calib_path}",
+                })
+            else:
+                checks.append({
+                    "name": "calibration_metadata",
+                    "level": "WARN",
+                    "ok": True,
+                    "detail": f"legacy .npy without sidecar metadata (sha256={calib_sha[:12]}); metadata_known=false",
+                })
     else:
         checks.append({
             "name": "calibration_file",

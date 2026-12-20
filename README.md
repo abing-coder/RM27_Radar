@@ -39,6 +39,11 @@ R1 离线视频媒体时间与装甲漏斗计数统一：
 - `radar_vision_cpp` 新增 `--debug-delay-ms N`（默认 `0`）验证负载无关性，`--diag-jsonl` 输出完整装甲漏斗（`armors_raw`/`armors_post_topk`/`armors_in_roster`/`armors_color_committed`/`armors_identity_voted`/`armors_used_for_projection`/`out_of_roster_armors`/`out_of_roster_labels`）、`frame_sha256` 及每目标 `anchor_px`/`source_used`/`layer`/`reject_reason`/`fallback_reason`/`observed_at`/`data_age_s`。
 - 两端统一 `armors = armors_in_roster`（名册外编号如 `B2` 在进入身份投票前过滤，复现 `1500–1649` 7 帧 `B2` 差异），`projection.allow_out_of_roster_armor_geometry` 默认 `false`（允许在 R3 单独对照仅几何使用）。
 
+R2 标定代次哈希绑定与边界严校验：
+- `calibration_solver.save_calibration_bundle_atomic` 自动写入 `generation_id`、`npy_sha256`、`npz_sha256`，先落盘 `.npy`/`.npz` 再提交 `.meta.json`（失败自动回滚）。
+- C++ `FieldProjector`（直接启动即生效）与 `python/preflight_check.py` 同步校验 `side`、`npy_sha256`、`map_mask_sha256`、`map_season`、`crop/scale`、`undistorted`（拒 `double_undistortion`）与 `image_width/height`；`competition` 模式拒收缺失 sidecar 的旧 `.npy`（离线/演示继续兼容标准 `1500x2800` 并标 `metadata_known=false`）。
+- 图像越界像素返回 `image_out_of_bounds`（不再裁到边缘标有效），地面投影越界在查高地掩码前直接拒收 `out_of_bounds`（杜绝误切高地矩阵）。
+
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
 - `tools/dual_branch_sync_check.py`：只读核对 `main` 与 `sim/gazebo` 的纯共享文件 Git blob 一致性，支持 `--compare-replay` 逐帧比对两端回放输出。
