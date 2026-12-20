@@ -416,6 +416,30 @@ if(TARGET nlohmann_json::nlohmann_json)
   target_compile_options(replay_identity_offline_cpp PRIVATE
     -Wall -Wextra -Wno-unused-parameter
   )
+
+  add_executable(monocular_replay_cpp
+    tests/monocular_replay_cpp.cpp
+    src/config.cpp
+    src/npy_loader.cpp
+    src/projector.cpp
+    src/kalman.cpp
+    src/tracker.cpp
+  )
+  target_include_directories(monocular_replay_cpp PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${OpenCV_INCLUDE_DIRS}
+  )
+  target_link_libraries(monocular_replay_cpp PRIVATE
+    ${OpenCV_LIBS}
+    Eigen3::Eigen
+    yaml-cpp
+    nlohmann_json::nlohmann_json
+    pthread
+  )
+  target_compile_options(monocular_replay_cpp PRIVATE
+    -Wall -Wextra -Wno-unused-parameter
+    $<$<CONFIG:Release>:-O3>
+  )
 endif()
 
 add_executable(test_sim_dotmatrix tests/test_sim_dotmatrix.cpp src/sim_dotmatrix.cpp)

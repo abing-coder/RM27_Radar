@@ -14,6 +14,17 @@
 
 在仓库根目录运行 `python3 docs/review/monocular_probe.py` 可离线检查当前 C++ 投影器，需要 Python 3、NumPy、cv2、C++17、pkg-config 和 OpenCV 4 开发包。基线在标准竖图中心通过，在半尺寸合成地图上误算，预期退出码为 1。该探针只验证坐标尺度，不衡量真实比赛精度。
 
+M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
+- `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
+- `tools/dual_branch_sync_check.py`：只读核对 `main` 与 `sim/gazebo` 的纯共享文件 Git blob 一致性，支持 `--compare-replay` 逐帧比对两端回放输出。
+- `tools/compare_replay_outputs.py`：逐帧比对离散状态/编号/拒绝原因、浮点误差（`<= 0.01 cm`）及整厘米结果。
+- `monocular_replay_cpp`（由 `cpp/CMakeLists.txt` 构建）：读取离线检测 JSONL 并在无 ROS 环境下执行投影、跟踪与身份分配。
+
+```bash
+python3 tools/dual_branch_sync_check.py
+PYTHONPATH=python:. PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -q tests/test_m0_replay_and_sync.py
+```
+
 ## 运行效果展示
 
 以下为本机在 **纯 OpenVINO CPU** 模式下跑出的实际运行效果图：
