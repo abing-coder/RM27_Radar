@@ -80,6 +80,8 @@ struct RadarConfig {
   std::string point_source = "car_bottom";
   double car_x_ratio = 0.5;
   double car_y_ratio = 0.92;
+  double armor_x_ratio = 0.5;
+  double armor_y_ratio = 1.5;
 
   // inference
   int car_img_h = 640;

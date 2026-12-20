@@ -376,3 +376,10 @@ python3 sim/scripts/generate_sim_assets.py
 - 仿真端同步引入 `python/calibration_solver.py` 与 `<stem>.meta.json` sidecar 元数据（`load_calibration_metadata`）；既有 `sim/calibration/arrays_sim_{red,blue}.npy` 无 sidecar 时仅在标准 `1500x2800` `map_mask27.png` 上以 `metadata_known=false` 兼容加载，非标准掩码无元数据会显式抛出 `calibration_scale_mismatch`。
 - `FieldProjector` 统一使用浮点双精度投影与 `convert_map_velocity`，无效投影（退化分母 `|w|<1e-9`、非有限值、越界）设置 `valid=false` 与 `reject_reason`，不再将越界点裁成边界可发布坐标；仿真专用的 `shared_crown`/`shared_fused`（`CrownRay` 与 `refine_depth`）保留在本分支。
 - 核验命令：`python3 docs/review/monocular_probe.py`、`PYTHONPATH=python:sim/scripts:. PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -q tests/test_m1_calibration_solver.py tests/test_m0_replay_and_sync.py` 及双模式 CTest（含 `m1_calibration_projector`）。
+
+---
+
+## 8. M2 定位取点统一与 G0/G1/G2 对照
+
+- `cpp/src/config.cpp` 完整解析 `projection.{point_source, car_x_ratio, car_y_ratio, armor_x_ratio, armor_y_ratio}`，允许本分支专用 `shared_crown`/`shared_fused`；通用 `select_projection_anchor` 仅接收同帧装甲板框（禁止复用上一帧 `last_armor_box`），无效投影不会写入 `world_measurement`。
+- `tools/eval_m2_anchors_and_geometry.py --out <json>` 提供固定检测下的 `A0..A3` 与 `G0/G1/G2` 对照（当前为合成地形解析控制点，待 2027 实场标定与独立真值补齐）。

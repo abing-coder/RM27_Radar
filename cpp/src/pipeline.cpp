@@ -1,4 +1,5 @@
 #include "radar/pipeline.hpp"
+#include "radar/projection_anchor.hpp"
 
 #include <opencv2/imgproc.hpp>
 
@@ -250,6 +251,12 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
   }
   if (fused) {
     projected_batch.reserve(batch.size());
+    AnchorConfig acfg;
+    acfg.point_source = cfg_.point_source;
+    acfg.car_x_ratio = cfg_.car_x_ratio;
+    acfg.car_y_ratio = cfg_.car_y_ratio;
+    acfg.armor_x_ratio = cfg_.armor_x_ratio;
+    acfg.armor_y_ratio = cfg_.armor_y_ratio;
     for (size_t i = 0; i < batch.size(); ++i) {
       const Box& box = car_dets[i].box;
       std::optional<Point2d> center;
@@ -257,9 +264,10 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
         const auto& plate = batch[i].front().box;
         center = Point2d{plate.cx(), plate.cy()};
       }
+      const auto anchor = select_projection_anchor(box, std::nullopt, acfg, frame.cols, frame.rows);
       auto position = projector_.project_image_point_detailed(
-          box.cx(), box.y1 + box.height() * cfg_.car_y_ratio, frame.cols, frame.rows, center);
-      if (!position.clamped) car_dets[i].sim_position_cm = position.referee_xy;
+          anchor.px.x, anchor.px.y, frame.cols, frame.rows, center);
+      if (position.valid) car_dets[i].sim_position_cm = position.referee_xy;
       projected_batch.push_back(position);
     }
   }
@@ -280,18 +288,6 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
       continue;
     }
     Box mbox = tr->measurement_box();
-    double px = 0.5 * (mbox.x1 + mbox.x2);
-    double py = mbox.y1 + (mbox.y2 - mbox.y1) * cfg_.car_y_ratio;
-    const ProjectionDetail proj = fused && tr->plate_request >= 0
-        ? projected_batch.at(tr->plate_request)
-        : projector_.project_image_point_detailed(px, py, frame.cols, frame.rows);
-    tr->display_measurement = proj.display_xy;
-    tr->world_measurement = proj.referee_xy;
-    if (collect_trace) {
-      proj_by_tid[tr->track_id] = proj;
-      box_bot_by_tid[tr->track_id] = projector_.project_image_point_detailed(
-          static_cast<double>(mbox.cx()), static_cast<double>(mbox.y2), frame.cols, frame.rows);
-    }
     if (use_plate_team && tr->plate_request < 0) {
       if (collect_trace) armor_skip_by_tid[tr->track_id] = "pool_truncated";
       continue;
@@ -522,6 +518,46 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
     } else {
       tr->last_armor_box.reset();
       tr->last_armor_car_center.reset();
+    }
+  }
+
+  std::map<int, std::optional<Box>> same_frame_armor_by_tid;
+  for (size_t i = 0; i < transforms.size(); ++i) {
+    int tid = transforms[i].track_id;
+    if (auto best = select_best_same_frame_armor(armor_dets[i]); best.has_value()) {
+      same_frame_armor_by_tid[tid] = best->box;
+    }
+  }
+  {
+    AnchorConfig acfg;
+    acfg.point_source = cfg_.point_source;
+    acfg.car_x_ratio = cfg_.car_x_ratio;
+    acfg.car_y_ratio = cfg_.car_y_ratio;
+    acfg.armor_x_ratio = cfg_.armor_x_ratio;
+    acfg.armor_y_ratio = cfg_.armor_y_ratio;
+    for (VehicleTrack* tr : tracks) {
+      if (!tr->observed) continue;
+      Box mbox = tr->measurement_box();
+      std::optional<Box> same_armor;
+      if (auto ait = same_frame_armor_by_tid.find(tr->track_id); ait != same_frame_armor_by_tid.end()) {
+        same_armor = ait->second;
+      }
+      const auto anchor = select_projection_anchor(mbox, same_armor, acfg, frame.cols, frame.rows);
+      const ProjectionDetail proj = fused && tr->plate_request >= 0
+          ? projected_batch.at(tr->plate_request)
+          : projector_.project_image_point_detailed(anchor.px.x, anchor.px.y, frame.cols, frame.rows);
+      if (proj.valid) {
+        tr->display_measurement = proj.display_xy;
+        tr->world_measurement = proj.referee_xy;
+      } else {
+        tr->display_measurement.reset();
+        tr->world_measurement.reset();
+      }
+      if (collect_trace) {
+        proj_by_tid[tr->track_id] = proj;
+        box_bot_by_tid[tr->track_id] = projector_.project_image_point_detailed(
+            static_cast<double>(mbox.cx()), static_cast<double>(mbox.y2), frame.cols, frame.rows);
+      }
     }
   }
 

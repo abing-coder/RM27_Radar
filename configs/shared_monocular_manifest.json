@@ -9,14 +9,20 @@
     "configs/shared_monocular_manifest.json",
     "tools/compare_replay_outputs.py",
     "tools/dual_branch_sync_check.py",
+    "tools/eval_m2_anchors_and_geometry.py",
     "docs/review/monocular_probe.py",
     "cpp/include/radar/npy_loader.hpp",
     "cpp/src/npy_loader.cpp",
+    "cpp/include/radar/projection_anchor.hpp",
+    "cpp/src/projection_anchor.cpp",
     "cpp/tests/monocular_replay_cpp.cpp",
     "cpp/tests/test_m1_calibration_projector_cpp.cpp",
+    "cpp/tests/test_m2_anchor_selection_cpp.cpp",
     "python/calibration_solver.py",
+    "python/projection_anchor.py",
     "tests/test_m0_replay_and_sync.py",
-    "tests/test_m1_calibration_solver.py"
+    "tests/test_m1_calibration_solver.py",
+    "tests/test_m2_projection_consistency.py"
   ],
   "hybrid_files": [
     "cpp/CMakeLists.txt",

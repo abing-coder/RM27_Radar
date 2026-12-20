@@ -1,4 +1,5 @@
 #include "radar/config.hpp"
+#include "radar/projection_anchor.hpp"
 
 #include <yaml-cpp/yaml.h>
 
@@ -107,9 +108,13 @@ RadarConfig load_radar_config(const std::string& path) {
   }
 
   if (auto pr = root["projection"]) {
-    cfg.point_source = read_or<std::string>(pr, "point_source", "car_bottom");
+    cfg.point_source = normalize_point_source(
+        read_or<std::string>(pr, "point_source", "car_bottom"),
+        /*allow_sim_modes=*/true);
     cfg.car_x_ratio = read_or(pr, "car_x_ratio", 0.5);
     cfg.car_y_ratio = read_or(pr, "car_y_ratio", 0.92);
+    cfg.armor_x_ratio = read_or(pr, "armor_x_ratio", 0.5);
+    cfg.armor_y_ratio = read_or(pr, "armor_y_ratio", 1.5);
   }
 
   if (auto inf = root["inference"]) {

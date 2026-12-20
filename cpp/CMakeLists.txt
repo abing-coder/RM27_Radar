@@ -42,6 +42,7 @@ endif()
 
 set(RADAR_SOURCES
   src/config.cpp
+  src/projection_anchor.cpp
   src/npy_loader.cpp
   src/openvino_detector.cpp
   src/digit_verifier.cpp
@@ -126,6 +127,7 @@ add_executable(test_sim_eval_cpp
   src/frame_clock.cpp
   src/telemetry.cpp
   src/config.cpp
+  src/projection_anchor.cpp
 )
 target_include_directories(test_sim_eval_cpp PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -169,6 +171,7 @@ add_executable(test_projector_geometry_cpp
   src/projector.cpp
   src/npy_loader.cpp
   src/config.cpp
+  src/projection_anchor.cpp
 )
 target_include_directories(test_projector_geometry_cpp PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -194,6 +197,7 @@ add_test(NAME projector_r3_diagnostic_point COMMAND test_projector_geometry_cpp 
 add_executable(test_e1a_diagnostics_cpp
   tests/test_e1a_diagnostics_cpp.cpp
   src/config.cpp
+  src/projection_anchor.cpp
   src/npy_loader.cpp
   src/openvino_detector.cpp
   src/digit_verifier.cpp
@@ -238,6 +242,7 @@ add_test(NAME e1a_out_of_roster_r5_and_trace_diag COMMAND test_e1a_diagnostics_c
 add_executable(test_e1b_identity_cpp
   tests/test_e1b_identity_cpp.cpp
   src/config.cpp
+  src/projection_anchor.cpp
   src/kalman.cpp
   src/tracker.cpp
   src/vehicle_color.cpp
@@ -285,6 +290,7 @@ add_test(NAME e1b_14_identity_eval_metrics_contract COMMAND test_e1b_identity_cp
 add_executable(test_e3_digit_verifier_cpp
   tests/test_e3_digit_verifier_cpp.cpp
   src/config.cpp
+  src/projection_anchor.cpp
   src/digit_verifier.cpp
 )
 target_include_directories(test_e3_digit_verifier_cpp PRIVATE
@@ -320,6 +326,7 @@ add_test(NAME e3_04_bypass_mode_zero_override COMMAND test_e3_digit_verifier_cpp
 add_executable(test_role_contract_cpp
   tests/test_role_contract_cpp.cpp
   src/config.cpp
+  src/projection_anchor.cpp
   src/npy_loader.cpp
   src/openvino_detector.cpp
   src/digit_verifier.cpp
@@ -364,6 +371,7 @@ add_test(NAME role_03_pipeline_never_binds_r5_slot_and_preserves_raw_diag COMMAN
 add_executable(test_stage5_identity_competition_cpp
   tests/test_stage5_identity_competition_cpp.cpp
   src/config.cpp
+  src/projection_anchor.cpp
   src/kalman.cpp
   src/tracker.cpp
   src/vehicle_color.cpp
@@ -398,6 +406,7 @@ if(TARGET nlohmann_json::nlohmann_json)
   add_executable(replay_identity_offline_cpp
     tests/replay_identity_offline_cpp.cpp
     src/config.cpp
+    src/projection_anchor.cpp
     src/kalman.cpp
     src/tracker.cpp
     src/vehicle_color.cpp
@@ -420,6 +429,7 @@ if(TARGET nlohmann_json::nlohmann_json)
   add_executable(monocular_replay_cpp
     tests/monocular_replay_cpp.cpp
     src/config.cpp
+    src/projection_anchor.cpp
     src/npy_loader.cpp
     src/projector.cpp
     src/kalman.cpp
@@ -460,6 +470,20 @@ if(TARGET nlohmann_json::nlohmann_json)
     $<$<CONFIG:Release>:-O3>
   )
   add_test(NAME m1_calibration_projector COMMAND test_m1_calibration_projector_cpp)
+
+  add_executable(test_m2_anchor_selection_cpp
+    tests/test_m2_anchor_selection_cpp.cpp
+    src/projection_anchor.cpp
+  )
+  target_include_directories(test_m2_anchor_selection_cpp PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${OpenCV_INCLUDE_DIRS}
+  )
+  target_compile_options(test_m2_anchor_selection_cpp PRIVATE
+    -Wall -Wextra -Wno-unused-parameter
+    $<$<CONFIG:Release>:-O3>
+  )
+  add_test(NAME m2_anchor_selection COMMAND test_m2_anchor_selection_cpp)
 endif()
 
 add_executable(test_sim_dotmatrix tests/test_sim_dotmatrix.cpp src/sim_dotmatrix.cpp)
@@ -469,7 +493,7 @@ add_test(NAME sim_dotmatrix_roster_blank_single_bar COMMAND test_sim_dotmatrix)
 
 if(TARGET nlohmann_json::nlohmann_json)
   add_executable(replay_sim_projection tests/replay_sim_projection.cpp
-    src/config.cpp src/projector.cpp src/npy_loader.cpp)
+    src/config.cpp src/projection_anchor.cpp src/projector.cpp src/npy_loader.cpp)
   target_include_directories(replay_sim_projection PRIVATE include ${OpenCV_INCLUDE_DIRS})
   target_link_libraries(replay_sim_projection PRIVATE ${OpenCV_LIBS} yaml-cpp nlohmann_json::nlohmann_json)
 endif()
