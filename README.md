@@ -49,6 +49,10 @@ R3 无偏几何对照与编译态 C++ 跟踪消融：
 - 新增纯共享 `tools/eval_r3_tracker_ablation.py`，直接驱动编译态 `monocular_replay_cpp` 做单因素消融（PnX 历史平滑、`reset_filter_on_track_switch`、`gate_color_conflict`、`require_fresh_evidence_for_confirm`、`kalman`/`none`/`sliding_window_5`、`B0/B1/B2` 盲区 fail-safe）。
 - 仿真端新增 `sim/scripts/eval_r3_real_det_geometry.py`（仅限仿真），基于 4036 条真实 OpenVINO 检测框与独立 3D 真值对照 `A0..A3` 与 `G0/G1/G2`；因远端坡沿/墙面跳变使 `G1`/`G2` 的 `>=160 cm`（128/148）高于 `G0`（19），比赛默认值维持 `car_bottom (0.5, 0.92)` + `G0`。
 
+R4 同权重 Gazebo 长程验收（仅仿真端，详表见 [sim/README.md](sim/README.md)）：
+- 启用 `R3` 盲区的 150 帧 `ultra1500` 关/开 `--sim-eval-topic` 阳性不变性通过（`measured=481`, `occlusion_hold=60`, `blind_prediction=15`, `recoveries=16`, `positive_slots=556`, `tol=0.01 cm`）。
+- `--shared-neural`（**仅限仿真 `neural_v1`**）主矩阵红蓝各 3 次冻结与 3 次 `83.9–91.5 s` 巡逻（`drops_bytes=0`, `gt_poll=ok`）：敌方巡逻均值 `legacy` 为 `57.35 / 53.56 cm`（`>=160`: `73 / 35`），`fused` 为 `3.18 / 3.00 cm`（`>=160`: `0 / 0`）；独立机位 `rm27_s98_hd` 蓝巡 `fused` 因 `R1`（`234` 次 `>=160 cm`）升至 `70.06 cm`，`cad_mat` 默认权重留出显著退化；4 组 3×3 规则回放均解锁双倍易伤 1 次（`30.000 s`）。
+
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
 - `tools/dual_branch_sync_check.py`：只读核对 `main` 与 `sim/gazebo` 的纯共享文件 Git blob 一致性，支持 `--compare-replay` 逐帧比对两端回放输出。
