@@ -1,4 +1,5 @@
 #include "radar/projector.hpp"
+#include "radar/sha256.hpp"
 
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -65,6 +66,29 @@ FieldProjector::FieldProjector(const RadarConfig& cfg) : side_(cfg.side) {
       throw std::runtime_error("calibration_side_mismatch: metadata side=" + meta_.side +
                                " expected=" + std::string(1, side_));
     }
+    if (!meta_.npy_sha256.empty()) {
+      const std::string actual_npy_sha = sha256_file(calib);
+      if (actual_npy_sha != meta_.npy_sha256) {
+        throw std::runtime_error("calibration_generation_mismatch: npy_sha256 mismatch for " + calib);
+      }
+    }
+    if (!meta_.map_mask_sha256.empty()) {
+      const std::string actual_mask_sha = sha256_file(cfg.map_mask);
+      if (actual_mask_sha != meta_.map_mask_sha256) {
+        throw std::runtime_error("calibration_mask_hash_mismatch: map_mask_sha256 mismatch for " + cfg.map_mask);
+      }
+    }
+    if (!meta_.map_season.empty() && !cfg.map_season.empty() && meta_.map_season != cfg.map_season) {
+      throw std::runtime_error("calibration_season_mismatch: metadata season=" + meta_.map_season +
+                               " config season=" + cfg.map_season);
+    }
+    if (!(meta_.scale_x > 0.0) || !(meta_.scale_y > 0.0) ||
+        !std::isfinite(meta_.crop_x) || !std::isfinite(meta_.crop_y)) {
+      throw std::runtime_error("calibration_crop_scale_invalid: invalid crop/scale in metadata");
+    }
+    if (meta_.undistorted && cfg.runtime_undistort) {
+      throw std::runtime_error("double_undistortion: metadata already undistorted while runtime_undistort=true");
+    }
     origin_x_ = meta_.origin_x;
     origin_y_ = meta_.origin_y;
     span_x_ = meta_.span_x;
@@ -73,7 +97,11 @@ FieldProjector::FieldProjector(const RadarConfig& cfg) : side_(cfg.side) {
       throw std::runtime_error("calibration_scale_mismatch: invalid span in metadata");
     }
   } else {
-    // Legacy .npy without sidecar is only accepted on the canonical 1500x2800 vertical map.
+    if (cfg.runtime_profile == "competition") {
+      throw std::runtime_error(
+          "calibration_metadata_missing_in_competition: sidecar metadata required for competition profile: " + calib);
+    }
+    // Legacy .npy without sidecar is only accepted offline on the canonical 1500x2800 vertical map.
     if (mask_image_.cols == static_cast<int>(kFieldWidthCm) &&
         mask_image_.rows == static_cast<int>(kFieldLengthCm)) {
       origin_x_ = 0.0;
@@ -138,8 +166,22 @@ ProjectionDetail FieldProjector::project_image_point_detailed(
     detail.reject_reason = "non_finite_input";
     return detail;
   }
-  double cx = std::clamp(px, 0.0, static_cast<double>(img_w));
-  double cy = std::clamp(py, 0.0, static_cast<double>(img_h));
+  if (meta_.metadata_known && meta_.image_width > 0 && meta_.image_height > 0 &&
+      (img_w != meta_.image_width || img_h != meta_.image_height)) {
+    detail.valid = false;
+    detail.reject_reason = "calibration_resolution_mismatch";
+    detail.input_px = Point2d{px, py};
+    return detail;
+  }
+  if (px < 0.0 || px > static_cast<double>(img_w) || py < 0.0 || py > static_cast<double>(img_h)) {
+    detail.valid = false;
+    detail.clamped = true;
+    detail.reject_reason = "image_out_of_bounds";
+    detail.input_px = Point2d{px, py};
+    return detail;
+  }
+  const double cx = px;
+  const double cy = py;
   detail.input_px = Point2d{cx, cy};
 
   if (!layer_margin_.empty()) {
@@ -190,6 +232,21 @@ ProjectionDetail FieldProjector::project_image_point_detailed(
     detail.layer = "ground";
     detail.valid = false;
     detail.reject_reason = err;
+    return detail;
+  }
+
+  // Reject out-of-bounds ground projections BEFORE mask lookup so OOB points cannot
+  // clamp onto an elevated border pixel and falsely invoke M_height_r_.
+  if (!is_in_calibration_span(gx, gy)) {
+    detail.layer = "ground";
+    detail.raw_map_xy = Point2d{gx, gy};
+    std::tie(detail.raw_display_xy, detail.raw_referee_xy) = convert_map_point(detail.raw_map_xy);
+    detail.valid = false;
+    detail.clamped = true;
+    detail.reject_reason = "out_of_bounds";
+    detail.clipped_map_xy = detail.raw_map_xy;
+    detail.display_xy = detail.raw_display_xy;
+    detail.referee_xy = detail.raw_referee_xy;
     return detail;
   }
 

@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
+import uuid
 
 import cv2
 import numpy as np
@@ -479,20 +480,30 @@ def save_calibration_bundle_atomic(
             np.save(f, arr)
             f.flush()
             os.fsync(f.fileno())
-        meta_bytes = (json.dumps(dict(metadata), indent=2, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
-        _write_and_fsync(tmp_meta, meta_bytes)
+        npy_sha = sha256_file(tmp_npy)
+        npz_sha = ""
         if tmp_npz is not None and points_payload is not None:
             with open(tmp_npz, "wb") as f:
                 np.savez(f, **dict(points_payload))
                 f.flush()
                 os.fsync(f.fileno())
+            npz_sha = sha256_file(tmp_npz)
 
-        os.replace(tmp_meta, meta_path)
-        if fail_after_meta_for_test:
-            raise RuntimeError("injected atomic swap failure after meta")
+        meta_obj = dict(metadata)
+        meta_obj.setdefault("generation_id", uuid.uuid4().hex)
+        meta_obj["npy_sha256"] = npy_sha
+        if npz_sha:
+            meta_obj["npz_sha256"] = npz_sha
+        meta_bytes = (json.dumps(meta_obj, indent=2, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+        _write_and_fsync(tmp_meta, meta_bytes)
+
+        # Commit payload files first, metadata last, rolling back on any failure.
         os.replace(tmp_npy, npy_path)
         if tmp_npz is not None and points_npz_path is not None:
             os.replace(tmp_npz, Path(points_npz_path))
+        if fail_after_meta_for_test:
+            raise RuntimeError("injected atomic swap failure before final metadata commit")
+        os.replace(tmp_meta, meta_path)
     except Exception:
         for p in (tmp_npy, tmp_meta, tmp_npz):
             if p is not None and p.exists():

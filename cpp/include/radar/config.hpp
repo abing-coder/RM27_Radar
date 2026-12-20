@@ -14,6 +14,7 @@ struct RadarConfig {
   char side = 'R';
   std::string map_season;
   std::string camera_mode = "test";
+  std::string runtime_profile = "offline";  // competition / demo / offline
   std::string ros2_image_topic = "/radar/camera/image_raw";
   std::vector<int> map_size = {2800, 1500};
   std::string test_video_path;
@@ -93,6 +94,7 @@ struct RadarConfig {
   double armor_x_ratio = 0.5;
   double armor_y_ratio = 1.5;
   bool allow_out_of_roster_armor_geometry = false;
+  bool runtime_undistort = false;
 
   // inference
   int car_img_h = 640;

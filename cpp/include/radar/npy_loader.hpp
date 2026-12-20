@@ -10,6 +10,9 @@ struct CalibrationMetadata {
   bool metadata_known = false;
   int schema_version = 1;
   std::string side;  // "R", "B", or ""
+  std::string generation_id;
+  std::string npy_sha256;
+  std::string npz_sha256;
   std::string map_season;
   std::string map_mask_sha256;
   int image_width = 0;

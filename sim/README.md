@@ -437,3 +437,10 @@ python3 sim/scripts/generate_sim_assets.py
 
 - 非 ROS 的 `test_video` 模式改用纯共享 `VideoMediaClock`（`clock_domain=video_media_time`），不再用 `now_mono` 驱动滤波与超时；`ros2` 模式仍保持 `/clock` 与 `Image.header.stamp` 语义。
 - `--diag-jsonl` 补齐 `source_frame_idx`、`stream_generation`、`media_time_source`、`frame_sha256`、装甲漏斗（`armors=armors_in_roster`）与每目标 `anchor_px`/`source_used`/`layer`/`reject_reason`/`fallback_reason`/`observed_at`/`data_age_s`；新增 `--debug-delay-ms` 验证负载无关性，以及 `projection.allow_out_of_roster_armor_geometry`（默认 `false`）。
+
+---
+
+## 15. R2 标定代次哈希绑定与边界严校验
+
+- 同步 `calibration_solver.py`（`generation_id`/`npy_sha256`/`npz_sha256` 原子先写载荷后提交元数据并支持回滚）、`preflight_check.py`、`npy_loader.{hpp,cpp}` 与 `FieldProjector` 全量校验（保留仿真端 `shared_crown`/`shared_fused` 专用分支）。
+- 图像越界像素显式拒收 `image_out_of_bounds`；地面投影越界在查高地掩码前直接拒收 `out_of_bounds`。

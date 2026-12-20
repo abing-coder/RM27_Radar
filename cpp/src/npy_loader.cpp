@@ -62,6 +62,9 @@ CalibrationMetadata load_calibration_metadata(const std::string& calib_path) {
   if (!meta.side.empty() && meta.side != "R" && meta.side != "B") {
     throw std::runtime_error("calibration_metadata_invalid: side must be R or B in " + meta_path);
   }
+  meta.generation_id = doc.value("generation_id", "");
+  meta.npy_sha256 = doc.value("npy_sha256", "");
+  meta.npz_sha256 = doc.value("npz_sha256", "");
   meta.map_season = doc.value("map_season", "");
   meta.map_mask_sha256 = doc.value("map_mask_sha256", "");
   meta.image_width = doc.value("image_width", 0);

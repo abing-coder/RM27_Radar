@@ -1,5 +1,6 @@
 #include "radar/npy_loader.hpp"
 #include "radar/projector.hpp"
+#include "radar/sha256.hpp"
 
 #include <nlohmann/json.hpp>
 #include <opencv2/imgcodecs.hpp>
@@ -199,6 +200,82 @@ int main() {
     auto d = po.project_image_point_detailed(100.0, 100.0, 1500, 2800);
     ok &= check(!d.valid && d.reject_reason == "out_of_bounds" && near(d.raw_map_xy.x, 5100.0),
                 "OOB preserves raw coord and rejects without clamping");
+  }
+
+  // 7. R2: metadata hash/season/scale/undistortion/competition enforcement + image OOB + ground OOB near elevated border
+  {
+    const fs::path npy_r2 = tmp / "r2.npy";
+    const double shift_g[9] = {1, 0, 500.0, 0, 1, 0, 0, 0, 1};  // x+500 -> ground OOB when x=1200
+    const double shift_e[9] = {1, 0, -500.0, 0, 1, 0, 0, 0, 1};
+    write_npy_pair(npy_r2, shift_g, shift_e);
+    const fs::path mask_elev = tmp / "mask_elev.png";
+    write_mask(mask_elev, 1500, 2800, /*all_elevated=*/true);
+    const std::string npy_sha = radar::sha256_file(npy_r2.string());
+    const std::string mask_sha = radar::sha256_file(mask_elev.string());
+
+    auto expect_throw = [&](const radar::RadarConfig& cfg, const std::string& token, const std::string& label) {
+      bool hit = false;
+      try {
+        radar::FieldProjector p(cfg);
+        (void)p;
+      } catch (const std::exception& e) {
+        hit = std::string(e.what()).find(token) != std::string::npos;
+      }
+      ok &= check(hit, label + " throws " + token);
+    };
+
+    // Valid R2 bundle
+    write_meta(npy_r2, {
+        {"schema_version", 1}, {"side", "B"}, {"generation_id", "g1"},
+        {"npy_sha256", npy_sha}, {"map_mask_sha256", mask_sha},
+        {"map_season", "2027"}, {"image_width", 1500}, {"image_height", 2800},
+        {"scale_x", 1.0}, {"scale_y", 1.0}, {"crop_x", 0.0}, {"crop_y", 0.0},
+        {"undistorted", true},
+        {"portrait_roi", {{"origin_x", 0.0}, {"origin_y", 0.0}, {"span_x", 1500.0}, {"span_y", 2800.0}}},
+    });
+    auto cfg_ok = make_cfg('B', npy_r2, mask_elev);
+    cfg_ok.map_season = "2027";
+    {
+      radar::FieldProjector pr2(cfg_ok);
+      // Out-of-image pixel must NOT clamp to valid measurement.
+      auto ioob = pr2.project_image_point_detailed(-5.0, 100.0, 1500, 2800);
+      ok &= check(!ioob.valid && ioob.reject_reason == "image_out_of_bounds", "negative px rejected");
+      // Resolution mismatch rejected.
+      auto rm = pr2.project_image_point_detailed(100.0, 100.0, 1600, 1000);
+      ok &= check(!rm.valid && rm.reject_reason == "calibration_resolution_mismatch", "resolution mismatch rejected");
+      // Ground OOB near all-elevated mask MUST reject as layer=ground, out_of_bounds (never switch to M_height_r_!).
+      auto goob = pr2.project_image_point_detailed(1200.0, 100.0, 1500, 2800);
+      ok &= check(!goob.valid && goob.layer == "ground" && goob.reject_reason == "out_of_bounds",
+                  "ground OOB does not clamp onto elevated mask");
+    }
+
+    // Wrong season
+    auto cfg_season = cfg_ok;
+    cfg_season.map_season = "2026";
+    expect_throw(cfg_season, "calibration_season_mismatch", "wrong season");
+
+    // Double undistortion
+    auto cfg_ud = cfg_ok;
+    cfg_ud.runtime_undistort = true;
+    expect_throw(cfg_ud, "double_undistortion", "double undistortion");
+
+    // Wrong mask hash
+    auto cfg_mask = cfg_ok;
+    cfg_mask.map_mask = mask_std.string();
+    expect_throw(cfg_mask, "calibration_mask_hash_mismatch", "wrong mask hash");
+
+    // Torn npy_sha256
+    write_meta(npy_r2, {
+        {"schema_version", 1}, {"side", "B"}, {"generation_id", "g1"},
+        {"npy_sha256", "0000deadbeef"}, {"map_mask_sha256", mask_sha},
+        {"portrait_roi", {{"origin_x", 0.0}, {"origin_y", 0.0}, {"span_x", 1500.0}, {"span_y", 2800.0}}},
+    });
+    expect_throw(cfg_ok, "calibration_generation_mismatch", "torn npy hash");
+
+    // Missing sidecar in competition profile rejected
+    auto cfg_comp = make_cfg('B', npy_id, mask_std);
+    cfg_comp.runtime_profile = "competition";
+    expect_throw(cfg_comp, "calibration_metadata_missing_in_competition", "competition missing sidecar");
   }
 
   fs::remove_all(tmp);
