@@ -64,7 +64,7 @@ def test_four_level_readiness_separation():
 
 
 def test_demo_and_competition_configs_present_and_valid():
-    root = Path("/home/abing/RM27_Radar_Vision_main")
+    root = Path(__file__).resolve().parents[1]
     demo = yaml.safe_load((root / "configs" / "demo.yaml").read_text(encoding="utf-8"))
     comp = yaml.safe_load((root / "configs" / "competition.yaml").read_text(encoding="utf-8"))
     assert demo["runtime"]["profile"] == "demo"

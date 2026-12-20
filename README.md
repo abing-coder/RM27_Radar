@@ -14,6 +14,12 @@
 
 在仓库根目录运行 `python3 docs/review/monocular_probe.py` 可离线检查当前 C++ 投影器，需要 Python 3、NumPy、cv2、C++17、pkg-config 和 OpenCV 4 开发包。基线在标准竖图中心通过，在半尺寸合成地图上误算，预期退出码为 1。该探针只验证坐标尺度，不衡量真实比赛精度。
 
+赛场端的启动与协议检查可在当前仓库根目录直接运行，无需第二份工作树。测试读取本分支的演示与比赛配置模板，不连接真实裁判系统。
+
+```bash
+PYTHONPATH=python:. PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -q tests/test_launch_policy.py tests/test_rmuc2027_protocol.py
+```
+
 ## 运行效果展示
 
 以下为本机在 **纯 OpenVINO CPU** 模式下跑出的实际运行效果图：
