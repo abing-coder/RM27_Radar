@@ -133,7 +133,15 @@ struct TargetOutput {
   std::optional<Point2d> filtered_position_cm;
   std::optional<Point2d> predicted_position_cm;
   std::optional<Point2d> display_xy;
+  std::optional<Point2d> anchor_px;
+  std::string source_used;
+  std::string layer;
+  std::string reject_reason;
+  std::string fallback_reason;
   double confidence = 0.0;
+  std::optional<double> observed_at;
+  double captured_at = 0.0;
+  std::optional<double> data_age_s;
   std::optional<int> track_id;
   std::optional<Box> car_box;
   std::optional<Box> armor_box;
@@ -147,9 +155,21 @@ struct TargetOutput {
 
 struct FrameDiagnostics {
   int vehicle_detections = 0;
+  int car_dets_high = 0;
+  int car_dets_low = 0;
   int active_tracks = 0;
   int visible_tracks = 0;
+  int confirmed_tracks = 0;
+  int roi_requests = 0;
   int armor_detections = 0;
+  int armors_raw = 0;
+  int armors_post_topk = 0;
+  int armors_in_roster = 0;
+  int armors_color_committed = 0;
+  int armors_identity_voted = 0;
+  int armors_used_for_projection = 0;
+  int out_of_roster_armors = 0;
+  std::map<std::string, int> out_of_roster_labels;
   double car_ms = 0.0;
   double armor_ms = 0.0;
   double post_ms = 0.0;

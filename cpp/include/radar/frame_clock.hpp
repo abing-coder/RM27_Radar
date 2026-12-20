@@ -12,6 +12,12 @@ struct FrameMeta {
   bool has_image_stamp = false;
   double rx_mono_sec = 0.0;
   std::string frame_id;
+  int64_t source_frame_idx = -1;
+  uint64_t stream_generation = 1;
+  bool reset_required = false;
+  std::string clock_domain;
+  std::string media_time_source;
+  std::string media_time_fallback_reason;
 };
 
 int64_t ros_stamp_to_ns(int32_t sec, uint32_t nanosec);

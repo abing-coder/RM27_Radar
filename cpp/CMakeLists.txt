@@ -54,6 +54,7 @@ set(RADAR_SOURCES
   src/pipeline.cpp
   src/sim_dotmatrix.cpp
   src/frame_clock.cpp
+  src/media_clock.cpp
   src/frame_source.cpp
   src/telemetry.cpp
   src/main.cpp
@@ -513,6 +514,19 @@ if(TARGET nlohmann_json::nlohmann_json)
   )
   add_test(NAME m3_filter_and_blindzone COMMAND test_m3_filter_and_blindzone_cpp)
 endif()
+
+add_executable(test_r1_media_time_and_funnel_cpp
+  tests/test_r1_media_time_and_funnel_cpp.cpp
+  src/media_clock.cpp
+)
+target_include_directories(test_r1_media_time_and_funnel_cpp PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_compile_options(test_r1_media_time_and_funnel_cpp PRIVATE
+  -Wall -Wextra -Wno-unused-parameter
+  $<$<CONFIG:Release>:-O3>
+)
+add_test(NAME r1_media_time_and_sha256 COMMAND test_r1_media_time_and_funnel_cpp)
 
 add_executable(test_sim_dotmatrix tests/test_sim_dotmatrix.cpp src/sim_dotmatrix.cpp)
 target_include_directories(test_sim_dotmatrix PRIVATE include ${OpenCV_INCLUDE_DIRS})

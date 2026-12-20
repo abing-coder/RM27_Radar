@@ -430,3 +430,10 @@ python3 sim/scripts/generate_sim_assets.py
 
 - 仿真端同步纯共享 `configs/offline_video_template.yaml`（无需 `configs/demo.yaml`）、`tools/eval_m5_real_video.py`（支持 `--ultra2025 --clips 0:150,1500:150,3000:150 --cpp-bin <bin>` 与完整 SHA-256 溯源）、加固后的 `tools/compare_replay_outputs.py`（`--require-positive` 与单字段变异拒绝）及同赛季截图 [ultra2025_operator_view.jpg](../docs/images/ultra2025_operator_view.jpg)。
 - `FrameSource` 与 `main.cpp` 在视频缺失/损坏/跳转失败/提前 EOF 时显式报错退出（不再静默回退到 `test_img`）。
+
+---
+
+## 14. R1 视频媒体时间与装甲漏斗计数统一
+
+- 非 ROS 的 `test_video` 模式改用纯共享 `VideoMediaClock`（`clock_domain=video_media_time`），不再用 `now_mono` 驱动滤波与超时；`ros2` 模式仍保持 `/clock` 与 `Image.header.stamp` 语义。
+- `--diag-jsonl` 补齐 `source_frame_idx`、`stream_generation`、`media_time_source`、`frame_sha256`、装甲漏斗（`armors=armors_in_roster`）与每目标 `anchor_px`/`source_used`/`layer`/`reject_reason`/`fallback_reason`/`observed_at`/`data_age_s`；新增 `--debug-delay-ms` 验证负载无关性，以及 `projection.allow_out_of_roster_armor_geometry`（默认 `false`）。

@@ -34,6 +34,11 @@ R0 离线视频正负对照与回放比较加固（按 [GEMINI_MONOCULAR_RECHECK
 - `tools/compare_replay_outputs.py` 强制校验非空文件、必填字段、单调帧号、元数据字段（`source_frame_idx`/`start_frame`/`video_sha256`/`capture_time_ns`/`point_source`）、像素 `anchor_px`、场地浮点（`<=0.01 cm`）及整厘米结果，并支持 `--require-positive` 拒绝全 `missing` 无阳性样本。
 - 同赛季 `ultra2025` 地图叠加实拍截图见 [ultra2025_operator_view.jpg](docs/images/ultra2025_operator_view.jpg)（历史 `monocular_operator_view.jpg` 保留作记录，其底图为 2027 地图）。该录像缺同步车心真值，严禁据其报告真实厘米误差。
 
+R1 离线视频媒体时间与装甲漏斗计数统一：
+- 新增纯共享 `cpp/include/radar/media_clock.hpp`、`cpp/src/media_clock.cpp`（`VideoMediaClock`）与 `cpp/include/radar/sha256.hpp`：离线 `test_video` 优先采用单调 PTS（`pts_msec`），若出现恒零、非单调或无效值则在同一代内锁定回退至 `source_frame_idx / effective_fps`（杜绝零时间与帧号来回抖动），跳转/循环/回退递增 `stream_generation` 并重置追踪与滤波状态。墙钟仅用于耗时统计与非无头播放节流；实机 `hik` 与仿真 `ros2` `/clock` 语义保持不变。
+- `radar_vision_cpp` 新增 `--debug-delay-ms N`（默认 `0`）验证负载无关性，`--diag-jsonl` 输出完整装甲漏斗（`armors_raw`/`armors_post_topk`/`armors_in_roster`/`armors_color_committed`/`armors_identity_voted`/`armors_used_for_projection`/`out_of_roster_armors`/`out_of_roster_labels`）、`frame_sha256` 及每目标 `anchor_px`/`source_used`/`layer`/`reject_reason`/`fallback_reason`/`observed_at`/`data_age_s`。
+- 两端统一 `armors = armors_in_roster`（名册外编号如 `B2` 在进入身份投票前过滤，复现 `1500–1649` 7 帧 `B2` 差异），`projection.allow_out_of_roster_armor_geometry` 默认 `false`（允许在 R3 单独对照仅几何使用）。
+
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
 - `tools/dual_branch_sync_check.py`：只读核对 `main` 与 `sim/gazebo` 的纯共享文件 Git blob 一致性，支持 `--compare-replay` 逐帧比对两端回放输出。

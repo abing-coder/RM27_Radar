@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "radar/frame_clock.hpp"
+#include "radar/media_clock.hpp"
 
 namespace radar {
 
@@ -22,6 +23,7 @@ class FrameSource {
   /// Reads the next frame. Returns false only if source permanently ended or failed.
   bool next_frame(cv::Mat& out_frame);
   bool next_frame(cv::Mat& out_frame, FrameMeta* out_meta);
+  void set_headless_no_throttle(bool enabled) { headless_no_throttle_ = enabled; }
   void drain_clock_ns(std::vector<int64_t>& out);
   bool latest_clock_ns(int64_t& out) const;
   const std::string& mode_description() const { return mode_desc_; }
@@ -35,6 +37,11 @@ class FrameSource {
   double frame_interval_ms_ = 0.0;
   std::chrono::steady_clock::time_point last_frame_time_;
   bool has_last_frame_ = false;
+  bool headless_no_throttle_ = false;
+  bool is_test_video_ = false;
+  int64_t next_video_src_idx_ = 0;
+  bool video_boundary_reset_ = false;
+  VideoMediaClock media_clock_;
 
   struct Ros2Impl;
   uint64_t proc_seq_ = 0;

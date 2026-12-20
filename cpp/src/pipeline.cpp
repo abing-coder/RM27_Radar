@@ -351,6 +351,20 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
 
   identity_->begin_frame(decay_ids, frame_index_);
   int total_armors = 0;
+  int car_dets_high = 0;
+  int car_dets_low = 0;
+  for (const auto& cd : car_dets) {
+    if (cd.confidence >= cfg_.vehicle_tracker.high_confidence) ++car_dets_high;
+    else ++car_dets_low;
+  }
+  int armors_raw = 0;
+  int armors_post_topk = 0;
+  int armors_in_roster = 0;
+  int armors_color_committed = 0;
+  int armors_identity_voted = 0;
+  int armors_used_for_projection = 0;
+  int out_of_roster_armors = 0;
+  std::map<std::string, int> out_of_roster_labels;
   std::map<int, int> roi_idx_by_tid;
   std::map<int, RoiTransform> roi_tf_by_tid;
   std::map<int, std::vector<ArmorTrace>> armors_trace_by_tid;
@@ -367,9 +381,11 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
     }
     VehicleTrack* tr = track_by_id[tid];
     auto& dets = armor_dets[i];
+    armors_raw += static_cast<int>(dets.size());
     if (static_cast<int>(dets.size()) > cfg_.armor_roi.top_k) {
       dets.resize(cfg_.armor_roi.top_k);
     }
+    armors_post_topk += static_cast<int>(dets.size());
 
     auto mem_it = color_memories_.find(tid);
     if (mem_it == color_memories_.end()) {
@@ -470,6 +486,10 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
       const bool in_roster = !dv_suppress && is_official_roster_role(resolved_label);
       if (!dv_suppress && !resolved_label.empty() && !in_roster) {
         trace_raw_oor[resolved_label] += 1;
+        out_of_roster_labels[resolved_label] += 1;
+        ++out_of_roster_armors;
+      } else if (in_roster) {
+        ++armors_in_roster;
       }
 
       if (collect_trace) {
@@ -501,6 +521,9 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
       if (dv_suppress || !in_roster) {
         continue;
       }
+      if (committed) {
+        ++armors_color_committed;
+      }
 
       ArmorEvidence ev;
       ev.track_id = tid;
@@ -513,6 +536,7 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
       ev.light_bars = std::max(lev.red_bars, lev.blue_bars);
       ev.color_committed = committed;
       identity_->add_evidence(ev, frame_index_, timestamp);
+      ++armors_identity_voted;
       ++total_armors;
 
       if (!top_armor || ad.confidence > top_armor->confidence) {
@@ -532,10 +556,19 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
   std::map<int, std::optional<Box>> same_frame_armor_by_tid;
   for (size_t i = 0; i < transforms.size(); ++i) {
     int tid = transforms[i].track_id;
-    if (auto best = select_best_same_frame_armor(armor_dets[i]); best.has_value()) {
+    std::vector<ArmorDetection> geom_cands;
+    if (cfg_.allow_out_of_roster_armor_geometry) {
+      geom_cands = armor_dets[i];
+    } else {
+      for (const auto& ad : armor_dets[i]) {
+        if (is_official_roster_role(ad.class_name)) geom_cands.push_back(ad);
+      }
+    }
+    if (auto best = select_best_same_frame_armor(geom_cands); best.has_value()) {
       same_frame_armor_by_tid[tid] = best->box;
     }
   }
+  std::map<int, AnchorSelection> anchor_by_tid;
   {
     AnchorConfig acfg;
     acfg.point_source = cfg_.point_source;
@@ -551,9 +584,14 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
         same_armor = ait->second;
       }
       const auto anchor = select_projection_anchor(mbox, same_armor, acfg, frame.cols, frame.rows);
+      if (anchor.source_used == "armor_bottom" || anchor.source_used == "joint_armor_car") {
+        ++armors_used_for_projection;
+      }
       const ProjectionDetail proj = fused && tr->plate_request >= 0
           ? projected_batch.at(tr->plate_request)
           : projector_.project_image_point_detailed(anchor.px.x, anchor.px.y, frame.cols, frame.rows);
+      anchor_by_tid[tr->track_id] = anchor;
+      proj_by_tid[tr->track_id] = proj;
       if (proj.valid) {
         tr->display_measurement = proj.display_xy;
         tr->world_measurement = proj.referee_xy;
@@ -562,7 +600,6 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
         tr->world_measurement.reset();
       }
       if (collect_trace) {
-        proj_by_tid[tr->track_id] = proj;
         box_bot_by_tid[tr->track_id] = projector_.project_image_point_detailed(
             static_cast<double>(mbox.cx()), static_cast<double>(mbox.y2), frame.cols, frame.rows);
       }
@@ -597,15 +634,32 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
     tout.name = name;
     tout.confidence = slot.confidence;
     tout.track_id = slot.track_id;
+    tout.captured_at = timestamp;
+    tout.observed_at = slot.last_measured_time;
 
     VehicleTrack* tr = nullptr;
     if (auto ait = assignments.find(name); ait != assignments.end()) tr = ait->second;
+    if (tr != nullptr) {
+      if (auto akit = anchor_by_tid.find(tr->track_id); akit != anchor_by_tid.end()) {
+        tout.anchor_px = akit->second.px;
+        tout.source_used = akit->second.source_used;
+        tout.fallback_reason = akit->second.fallback_reason;
+      }
+      if (auto prit = proj_by_tid.find(tr->track_id); prit != proj_by_tid.end()) {
+        tout.layer = prit->second.layer;
+        if (!prit->second.valid) {
+          tout.reject_reason = prit->second.reject_reason;
+        }
+      }
+    }
     bool measured = (tr != nullptr && tr->observed && tr->world_measurement.has_value());
 
     if (measured) {
       const Point2d raw_pos = *tr->world_measurement;
       Point2d pos = slot.world_filter.update(raw_pos, timestamp);
       slot.last_measured_time = timestamp;
+      tout.observed_at = timestamp;
+      tout.data_age_s = 0.0;
       slot.last_display_xy = tr->display_measurement;
       slot.guess_index.reset();
       slot.guess_started_at.reset();
@@ -625,6 +679,7 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
     } else if (slot.world_filter.initialized() && slot.last_measured_time.has_value()) {
       auto predicted = slot.world_filter.predict(timestamp);
       double age = timestamp - *slot.last_measured_time;
+      tout.data_age_s = age;
       if (age <= cfg_.lost_predict_seconds) {
         tout.state = TargetState::OCCLUSION_HOLD;
         tout.predicted_position_cm = predicted;
@@ -756,8 +811,12 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
   }
 
   int visible_tracks = 0;
+  int confirmed_tracks = 0;
   for (VehicleTrack* tr : tracks) {
-    if (tr->state == TrackState::CONFIRMED && tr->observed) ++visible_tracks;
+    if (tr->state == TrackState::CONFIRMED) {
+      ++confirmed_tracks;
+      if (tr->observed) ++visible_tracks;
+    }
   }
 
   if (render_visuals) {
@@ -832,9 +891,21 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
 
   auto t_end = Clock::now();
   out.diagnostics.vehicle_detections = static_cast<int>(car_dets.size());
+  out.diagnostics.car_dets_high = car_dets_high;
+  out.diagnostics.car_dets_low = car_dets_low;
   out.diagnostics.active_tracks = static_cast<int>(tracks.size());
   out.diagnostics.visible_tracks = visible_tracks;
-  out.diagnostics.armor_detections = total_armors;
+  out.diagnostics.confirmed_tracks = confirmed_tracks;
+  out.diagnostics.roi_requests = static_cast<int>(armor_query_boxes.size());
+  out.diagnostics.armor_detections = armors_in_roster;
+  out.diagnostics.armors_raw = armors_raw;
+  out.diagnostics.armors_post_topk = armors_post_topk;
+  out.diagnostics.armors_in_roster = armors_in_roster;
+  out.diagnostics.armors_color_committed = armors_color_committed;
+  out.diagnostics.armors_identity_voted = armors_identity_voted;
+  out.diagnostics.armors_used_for_projection = armors_used_for_projection;
+  out.diagnostics.out_of_roster_armors = out_of_roster_armors;
+  out.diagnostics.out_of_roster_labels = std::move(out_of_roster_labels);
   out.diagnostics.car_ms = std::chrono::duration<double, std::milli>(t_car - t_start).count();
   out.diagnostics.armor_ms = std::chrono::duration<double, std::milli>(t_armor - t_car).count();
   out.diagnostics.post_ms = std::chrono::duration<double, std::milli>(t_end - t_armor).count();
