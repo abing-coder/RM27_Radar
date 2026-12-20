@@ -53,6 +53,10 @@ R4 同权重 Gazebo 长程验收（仅仿真端，详表见 [sim/README.md](sim/
 - 启用 `R3` 盲区的 150 帧 `ultra1500` 关/开 `--sim-eval-topic` 阳性不变性通过（`measured=481`, `occlusion_hold=60`, `blind_prediction=15`, `recoveries=16`, `positive_slots=556`, `tol=0.01 cm`）。
 - `--shared-neural`（**仅限仿真 `neural_v1`**）主矩阵红蓝各 3 次冻结与 3 次 `83.9–91.5 s` 巡逻（`drops_bytes=0`, `gt_poll=ok`）：敌方巡逻均值 `legacy` 为 `57.35 / 53.56 cm`（`>=160`: `73 / 35`），`fused` 为 `3.18 / 3.00 cm`（`>=160`: `0 / 0`）；独立机位 `rm27_s98_hd` 蓝巡 `fused` 因 `R1`（`234` 次 `>=160 cm`）升至 `70.06 cm`，`cad_mat` 默认权重留出显著退化；4 组 3×3 规则回放均解锁双倍易伤 1 次（`30.000 s`）。
 
+R5 整机操作规程与复核交付报告：
+- 完整单目设备预检、标定、配套录像验证、实时地图、诊断导出、异常恢复与回退流程见 [MONOCULAR_OPERATOR_SOP.md](docs/MONOCULAR_OPERATOR_SOP.md)。
+- R0–R5 双分支配对提交、失败基线、Ultra 2025 三片段零差审计、R3 选型对照、R4 仿真验收与未验证项汇总见 [MONOCULAR_RECHECK_REPORT.md](docs/MONOCULAR_RECHECK_REPORT.md)。
+
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
 - `tools/dual_branch_sync_check.py`：只读核对 `main` 与 `sim/gazebo` 的纯共享文件 Git blob 一致性，支持 `--compare-replay` 逐帧比对两端回放输出。

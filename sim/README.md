@@ -478,3 +478,10 @@ python3 sim/scripts/generate_sim_assets.py
 - **异车型留出**（`cad_mat` + 仓库默认 OpenVINO 权重）：冻结蓝/红敌方 `P/G=0.4`（`33.85 / 35.38 cm`），己方 `473.51 / 473.56 cm`（`>=160=12`）；巡逻（`40` 帧，`269.7 / 259.1 s`）蓝方敌方 `P/G=0.1000`（`421.73 cm`, `>=160=13`），红方敌方 `P/G=0.0000`（`0` 配对），验证默认权重与 `cad_mat` 之间存在显著域差。
 - **独立 3D 可见性 `V`**（`label_patrol_tracks_independent.py`）：主巡逻敌方 `V` 为 `951–1014`（因部分重叠/不可判框不计入 `V` 而实测仍可输出，`P/V` 在 `0.9772–1.0241` 间波动，不截断）。
 - **规则回放 3×3 矩阵**（`delay ∈ {0,130,200} ms` × `loss ∈ {0,1%,3%}`, `seed=42`, `tx_rate=4.8 Hz`）：4 组代表性 85–90 s 巡逻（`pat_B_leg_1`, `pat_B_fus_1_60s`, `pat_R_leg_1`, `pat_R_fus_1`）均解锁双倍易伤 1 次（`30.000 s`），对手并集易伤时长分别为 `85.208–86.458 s`、`79.167–82.917 s`、`78.542–82.083 s`、`82.292–83.542 s`。
+
+---
+
+## 18. R5 整机操作规程、复核报告与最终校验
+
+- 纯共享操作规程：[MONOCULAR_OPERATOR_SOP.md](../docs/MONOCULAR_OPERATOR_SOP.md)；R0–R5 复核交付报告：[MONOCULAR_RECHECK_REPORT.md](../docs/MONOCULAR_RECHECK_REPORT.md)。
+- 仿真端独立校验包含干净与 ROS 环境 `pytest tests -rs -q`、临时目录 `RADAR_ENABLE_ROS2=OFF/ON` Release 构建与 CTest、`monocular_probe.py`、`bash -n scripts/*.sh`、`git diff --check` 及无残留仿真进程检查。

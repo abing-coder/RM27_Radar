@@ -15,6 +15,8 @@
     "tools/eval_r3_tracker_ablation.py",
     "tools/eval_m5_real_video.py",
     "docs/MONOCULAR_DELIVERY_REPORT.md",
+    "docs/MONOCULAR_OPERATOR_SOP.md",
+    "docs/MONOCULAR_RECHECK_REPORT.md",
     "docs/images/ultra2025_operator_view.jpg",
     "docs/GEMINI_MONOCULAR_RECHECK.md",
     "docs/review/monocular_video_audit.py",
