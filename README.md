@@ -20,6 +20,8 @@ M2 定位取点统一与防过期装甲板：`cpp/include/radar/projection_ancho
 
 M3 身份平滑、滤波与盲区恢复：两端共享 `IdentityOptions`（`I1..I4`、`C1..C3` 及可选有限历史平滑 `history_window_frames`/`switch_margin`/`stale_label_timeout_s`，默认全 0 保持基线行为），并已将 `test_e1b_identity_cpp` 与 `test_stage5_identity_competition_cpp` 移植到赛场端 CTest。`position_filter.type` 支持 `kalman`（默认）/`none`/`sliding_window`（`window_size=5`），基于图像时间戳 `dt` 更新并维护速度快照，无叠加平滑器；`TargetOutput` 分离 `raw_position_cm`/`filtered_position_cm`/`predicted_position_cm`。盲区预测（`blind_zone.{hpp,cpp}`、`python/blind_zone_predictor.py`）支持 `legacy`（B0，默认）/`pnx_fixed`（B1）/`route_2027`（B2），在歧义入口、逆行、低速、超时或缺少地图时停止外推，且不刷新 `last_measured_time` 与身份票、不进入 `fresh_measured_only` 输出。`tools/eval_m3_ablation.py` 输出滤波器与盲区对照报告。
 
+M4 只读预检、诊断日志与统一启动：`python3 python/preflight_check.py --config configs/demo.yaml [--json]` 在不打开相机、串口、ROS 发布器或 Gazebo 的前提下校验配置、标定元数据与掩码 SHA-256、模型文件、设备、时钟域与离线零外发策略；`python/launcher.py` 启动前自动执行预检。`radar_vision_cpp` 新增可选 `--diag-jsonl PATH`（默认关闭），输出逐帧耗时、`raw`/`filtered`/`predicted` 坐标与 `blind_stop_reason`，无同步真值时 `gt_error_cm` 固定为 `null`。实拍离线演示截图见 [monocular_operator_view.jpg](docs/images/monocular_operator_view.jpg)。
+
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
 - `tools/dual_branch_sync_check.py`：只读核对 `main` 与 `sim/gazebo` 的纯共享文件 Git blob 一致性，支持 `--compare-replay` 逐帧比对两端回放输出。

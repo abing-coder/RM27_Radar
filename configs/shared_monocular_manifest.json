@@ -27,12 +27,16 @@
     "cpp/tests/test_m2_anchor_selection_cpp.cpp",
     "cpp/tests/test_m3_filter_and_blindzone_cpp.cpp",
     "python/calibration_solver.py",
+    "python/launch_policy.py",
+    "python/preflight_check.py",
     "python/projection_anchor.py",
     "python/blind_zone_predictor.py",
+    "tests/test_launch_policy.py",
     "tests/test_m0_replay_and_sync.py",
     "tests/test_m1_calibration_solver.py",
     "tests/test_m2_projection_consistency.py",
-    "tests/test_m3_identity_filter_blindzone.py"
+    "tests/test_m3_identity_filter_blindzone.py",
+    "tests/test_m4_preflight_and_faults.py"
   ],
   "hybrid_files": [
     "cpp/CMakeLists.txt",
@@ -62,7 +66,6 @@
       "configs/competition.yaml",
       "configs/demo.yaml",
       "cpp/tests/test_main_contract_cpp.cpp",
-      "tests/test_launch_policy.py",
       "tests/test_rmuc2027_protocol.py"
     ],
     "sim/gazebo": [

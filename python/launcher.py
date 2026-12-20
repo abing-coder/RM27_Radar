@@ -61,6 +61,7 @@ from calibration_presets import (
 )
 from config_editor import load_config, update_config_values
 from launch_policy import build_readiness_status, resolve_vision_launch_command
+from preflight_check import run_preflight_check
 from recording_storage import suggest_recording_storage
 from runtime_status import clear_runtime_status, read_runtime_status
 
@@ -863,6 +864,17 @@ class MatchLauncher(QMainWindow):
             launch_label = "标定程序"
         else:
             try:
+                pf_report = run_preflight_check(PROJECT_ROOT / "config.yaml", repo_root=PROJECT_ROOT)
+                if not pf_report["ok"]:
+                    errors = "\n".join(
+                        f"- {c['name']}: {c['detail']}" for c in pf_report["checks"] if c["level"] == "ERROR"
+                    )
+                    QMessageBox.critical(self, "预检未通过", errors)
+                    self._append_log(f"预检失败:\n{errors}")
+                    return
+                for c in pf_report["checks"]:
+                    if c["level"] == "WARN":
+                        self._append_log(f"[预检提示] {c['name']}: {c['detail']}")
                 cfg_data = load_config(PROJECT_ROOT / "config.yaml")
                 spec = resolve_vision_launch_command(
                     PROJECT_ROOT,
