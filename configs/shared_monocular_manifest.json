@@ -13,6 +13,8 @@
     "tools/eval_m3_ablation.py",
     "tools/eval_m5_real_video.py",
     "docs/MONOCULAR_DELIVERY_REPORT.md",
+    "docs/GEMINI_MONOCULAR_RECHECK.md",
+    "docs/review/monocular_video_audit.py",
     "docs/review/monocular_probe.py",
     "cpp/include/radar/npy_loader.hpp",
     "cpp/src/npy_loader.cpp",

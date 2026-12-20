@@ -403,6 +403,8 @@ python3 sim/scripts/generate_sim_assets.py
 
 ## 11. M5 双端回放、评分旁路不变性与 Gazebo 验收
 
+**复核范围**　原 12 帧开关评分对照均无非缺失目标，4 次 Gazebo 为短程冒烟。完整多车验收待补。另一次同视频实测中，附加 `--sim-diag-dir` 和构建负载时，滤波结果发生变化。该诊断开关与评分话题开关独立。见[复现命令及待办](../docs/GEMINI_MONOCULAR_RECHECK.md)。
+
 - `tools/eval_m5_real_video.py` 与 `main` 共享，用于实拍视频固定片段零外发回归（缺同步车心真值时仅报吞吐与检测量，不伪造 cm 误差）。
 - 14 帧扩展离线回放与 `main` 逐帧一致（`tol=0.01 cm`）；12 帧开关 `--sim-eval-topic` 目标输出完全一致。
 - 4 组隔离无头 Gazebo 验收（`uprising.radar.sim_eval_record.v2`，短程冒烟未跑独立可见性标注 `V`）：

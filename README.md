@@ -8,6 +8,8 @@
 
 ## 单目定位与双分支同步
 
+**M6 独立复核**见 [同视频对照与 Gemini 下一轮任务书](docs/GEMINI_MONOCULAR_RECHECK.md)。使用配套蓝方标定回放 Ultra 2025 第 1500–1649 帧，双端 481 个实测原始坐标一致，滤波结果受处理时间影响。开场 150 帧没有装甲输出。两段均缺独立车心真值。用 `python3 docs/review/monocular_video_audit.py --help` 查看离线复核工具，依赖 Python 3、PyYAML、本地基线和配套录像。此次保留原定位默认值。
+
 [Gemini 单目定位任务书](docs/GEMINI_MONOCULAR_PLAN.md) 记录港科广公开版取舍、双分支验收和整机联调步骤。通用算法、配置、数据接口、测试与根 README 在 `main` 和 `sim/gazebo` 同轮维护。现场设备与裁判接入留在赛场端，仿真时钟、真值及场景参数留在仿真端。任务书中的候选方案尚待验证。
 
 **本分支为仿真端。** 默认使用 `rules_2027_8car` 场景与基础车体。显式使用 `--shared-neural` 时，巡逻默认切换为 `match_2027` 并使用 `fused` 定位。专用权重和 CAD 需要单独准备，详见 [仿真说明](sim/README.md)。
