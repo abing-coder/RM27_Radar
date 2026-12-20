@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "description": "Shared monocular localization manifest across main (competition) and sim/gazebo (simulation).",
+  "branches": {
+    "competition": "refs/heads/main",
+    "simulation": "refs/heads/sim/gazebo"
+  },
+  "pure_shared_files": [
+    "configs/shared_monocular_manifest.json",
+    "tools/compare_replay_outputs.py",
+    "tools/dual_branch_sync_check.py",
+    "docs/review/monocular_probe.py",
+    "cpp/tests/monocular_replay_cpp.cpp",
+    "tests/test_m0_replay_and_sync.py"
+  ],
+  "hybrid_files": [
+    "cpp/CMakeLists.txt",
+    "cpp/include/radar/config.hpp",
+    "cpp/include/radar/npy_loader.hpp",
+    "cpp/include/radar/projector.hpp",
+    "cpp/include/radar/kalman.hpp",
+    "cpp/include/radar/tracker.hpp",
+    "cpp/include/radar/types.hpp",
+    "cpp/src/config.cpp",
+    "cpp/src/npy_loader.cpp",
+    "cpp/src/projector.cpp",
+    "cpp/src/kalman.cpp",
+    "cpp/src/tracker.cpp",
+    "cpp/src/pipeline.cpp",
+    "cpp/src/main.cpp",
+    "python/calibration.py",
+    "python/launcher.py",
+    "python/main.py",
+    "python/tracking/pipeline.py"
+  ],
+  "required_readmes": {
+    "main": [
+      "README.md"
+    ],
+    "sim/gazebo": [
+      "README.md",
+      "sim/README.md"
+    ]
+  },
+  "branch_only_exceptions": {
+    "main": [
+      "configs/competition.yaml",
+      "configs/demo.yaml",
+      "cpp/tests/test_main_contract_cpp.cpp",
+      "tests/test_launch_policy.py",
+      "tests/test_rmuc2027_protocol.py"
+    ],
+    "sim/gazebo": [
+      "configs/sim.yaml",
+      "sim/scripts/",
+      "sim/gazebo/",
+      "cpp/include/radar/sim_dotmatrix.hpp",
+      "cpp/src/sim_dotmatrix.cpp"
+    ]
+  }
+}
