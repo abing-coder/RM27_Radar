@@ -218,6 +218,9 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
   // The shared CAD detector is trained on one outward-facing plate per car.
   // Check team before geometric assignment and reuse the batch for identity.
   const bool use_plate_team = !sim_reader_ && cfg_.vehicle_tracker.associate_plate_team;
+  const bool fused = use_plate_team && cfg_.point_source == "shared_fused";
+  const bool current_measurement = fused || cfg_.point_source == "shared_crown";
+  std::vector<ProjectionDetail> projected_batch;
   std::vector<RoiTransform> batch_transforms;
   std::vector<std::vector<ArmorDetection>> batch;
   if (use_plate_team) {
@@ -245,6 +248,21 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
       }
     }
   }
+  if (fused) {
+    projected_batch.reserve(batch.size());
+    for (size_t i = 0; i < batch.size(); ++i) {
+      const Box& box = car_dets[i].box;
+      std::optional<Point2d> center;
+      if (!batch[i].empty()) {
+        const auto& plate = batch[i].front().box;
+        center = Point2d{plate.cx(), plate.cy()};
+      }
+      auto position = projector_.project_image_point_detailed(
+          box.cx(), box.y1 + box.height() * cfg_.car_y_ratio, frame.cols, frame.rows, center);
+      if (!position.clamped) car_dets[i].sim_position_cm = position.referee_xy;
+      projected_batch.push_back(position);
+    }
+  }
   if (!sim_reader_) tracks = tracker_.update(car_dets, timestamp);
 
   std::vector<std::pair<int, Box>> armor_query_boxes;
@@ -264,7 +282,9 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
     Box mbox = tr->measurement_box();
     double px = 0.5 * (mbox.x1 + mbox.x2);
     double py = mbox.y1 + (mbox.y2 - mbox.y1) * cfg_.car_y_ratio;
-    ProjectionDetail proj = projector_.project_image_point_detailed(px, py, frame.cols, frame.rows);
+    const ProjectionDetail proj = fused && tr->plate_request >= 0
+        ? projected_batch.at(tr->plate_request)
+        : projector_.project_image_point_detailed(px, py, frame.cols, frame.rows);
     tr->display_measurement = proj.display_xy;
     tr->world_measurement = proj.referee_xy;
     if (collect_trace) {
@@ -550,7 +570,9 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
         slot.blind_last_progress = 0.0;
       }
       tout.state = TargetState::MEASURED;
-      tout.position_cm = pos;
+      // Continue maintaining velocity for lost targets. Do not lag fresh
+      // measurements behind the current image during stop-and-go motion.
+      tout.position_cm = current_measurement ? *tr->world_measurement : pos;
       tout.display_xy = tr->display_measurement;
     } else if (slot.world_filter.initialized() && slot.last_measured_time.has_value()) {
       auto predicted = slot.world_filter.predict(timestamp);

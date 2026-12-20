@@ -13,7 +13,29 @@ source /opt/ros/humble/setup.bash
 bash scripts/sim_radar.sh --shared-neural --side B --no-gazebo-gui
 ```
 
-![Gazebo 读回与视觉估计对照](../docs/images/match_2027_compare.png)
+![Gazebo 读回与视觉估计对照](../docs/images/shared_fused_compare.png)
+
+图中为新定位方式的蓝方第 126 帧。数字是该帧和当时的累计统计。地图上 1 像素约对应 3 厘米，小误差会让橙点落在青圈里面。
+
+### 切换仿真定位方式
+
+`--shared-neural` 默认选择 `--sim-localization fused`，其他启动模式保持原行为。首次更新后需从仓库根目录重新构建，本机已经完成。
+
+```bash
+source /opt/ros/humble/setup.bash
+cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release -DRADAR_ENABLE_ROS2=ON
+cmake --build cpp/build -j6
+```
+
+| 参数 | 车心定位 | 轨迹关联 |
+|---|---|---|
+| `legacy` | 原双层水平投影和世界坐标滤波 | 图像几何与装甲阵营 |
+| `crown` | 两个坡面求交，使用当前帧车框 | 同上 |
+| `fused` | 坡面求交，装甲中心修正纵深 | 增加相邻帧场地位移约束 |
+
+Gazebo 中局巡逻红蓝各三次，全部 9705 个有效配对均值为 **3.01 cm**，敌方 4691 个配对均值为 **3.19 cm**。有效真值中有 93.01% 的敌方车次实测误差小于 80 cm。仅适用于本机仿真。详见[定位优化实测与复现](../docs/SIM_LOCALIZATION.md)。`--scene legacy` 控制历史场景，与 `--sim-localization legacy` 的定位算法开关用途不同。
+
+### 对照窗口图例
 
 | 符号 | 含义 |
 |---|---|
@@ -42,7 +64,9 @@ python3 sim/scripts/sim_compare_map.py "$out/eval.jsonl" --save "$out/replay.png
 
 路线、各点抵达和离开时间在 `sim/scripts/sim_scenes.py` 的 `_build_match_scene()`。运行时的 `worlds/scene.json` 保存每段行驶时间 `leg_seconds` 和出发前驻留时间 `hold_seconds`。按 0.02 m 步长检查红蓝两侧 81 个场地碰撞网格，八车均通过，最小中心距 1.686 m，最小扫掠净空 0.512 m。
 
-### 新路线实测（仅 Gazebo）
+### 优化前的路线基线（仅 Gazebo）
+
+以下数据需使用 `--shared-neural --sim-localization legacy --scene match_2027` 复现。[蓝方旧算法第 106 帧](../docs/images/match_2027_compare.png)可供核对。
 
 使用同一套仿真专用双网络和侧移高清相机。下面每一侧单独运行一次，两侧同时在隔离域内运行。N 为总车次，G 为真值有效车次，P 为同编号真值和实测成功配对的车次。均值和 P95 只统计 P。配对率不能当作可见目标召回率。
 
@@ -51,7 +75,7 @@ python3 sim/scripts/sim_compare_map.py "$out/eval.jsonl" --save "$out/replay.png
 | 蓝方 | 96.47 s | 295 | 2360 / 2074 / 1970 | 39.81 cm | 53.71 cm | 116.06 cm | 791/1008 |
 | 红方 | 96.45 s | 302 | 2416 / 2158 / 2066 | 39.53 cm | 51.46 cm | 112.04 cm | 883/1083 |
 
-汇总的 4036 个有效配对平均误差为 39.66 cm，其中敌方 1926 个配对均值 52.53 cm，己方 2110 个配对均值 27.93 cm。敌方仍有 25 次误差至少 160 cm。上图摘自蓝方第 106 帧，只展示该帧和当时的累计统计。日志保存在本机 `~/.cache/rm27-radar-assets/match_v1/final/match{B,R}/eval.jsonl`。路线和停留时间与历史结果不同，不宜据此归因于算法变化。
+汇总的 4036 个有效配对平均误差为 39.66 cm，其中敌方 1926 个配对均值 52.53 cm，己方 2110 个配对均值 27.93 cm。敌方仍有 25 次误差至少 160 cm。日志保存在本机 `~/.cache/rm27-radar-assets/match_v1/final/match{B,R}/eval.jsonl`。路线和停留时间与历史结果不同，不宜据此归因于算法变化。
 
 ## 八车共用一款 2026 组合车体
 

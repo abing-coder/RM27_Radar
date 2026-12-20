@@ -7,7 +7,9 @@ import sys
 import yaml
 
 
-def select_models(config, folder):
+def select_models(config, folder, localization="legacy"):
+    if localization not in ("legacy", "crown", "fused"):
+        raise ValueError("Unknown simulation localization mode")
     folder = folder.resolve()
     manifest = json.loads((folder / "manifest.json").read_text())
     if manifest["car_hw"] != [480, 768] or manifest["roi"] != 160:
@@ -23,10 +25,12 @@ def select_models(config, folder):
     config["inference"]["car_img_size"] = manifest["car_hw"]
     config["algorithm"]["armor_roi"]["size"] = manifest["roi"]
     config["algorithm"]["vehicle_tracker"]["associate_plate_team"] = True
+    if localization != "legacy":
+        config["projection"]["point_source"] = "shared_" + localization
 
 
 if __name__ == "__main__":
-    path, model_dir = map(Path, sys.argv[1:])
+    path, model_dir = map(Path, sys.argv[1:3])
     config = yaml.safe_load(path.read_text())
-    select_models(config, model_dir)
+    select_models(config, model_dir, sys.argv[3] if len(sys.argv) == 4 else "legacy")
     path.write_text(yaml.safe_dump(config, allow_unicode=True, sort_keys=False))

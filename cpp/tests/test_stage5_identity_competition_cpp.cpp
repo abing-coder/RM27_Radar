@@ -274,6 +274,24 @@ void test_07_confirmed_disappear_and_reappear() {
   S51_CHECK(out.count("R1") == 1 && out["R1"]->track_id == 9);
 }
 
+void test_depth_crossing() {
+  VehicleTracker tracker(.18, .08, 1, 3.);
+  const Box a{10, 0, 90, 70}, b{30, 0, 110, 70};
+  auto before = tracker.update({{a, .9f, 0, 'R', Point2d{800, 400}},
+                                {b, .9f, 1, 'R', Point2d{1150, 400}}}, 0.);
+  S51_CHECK(before.size() == 2);
+  const int id = before.front()->track_id;
+  auto after = tracker.update({{a, .9f, 0, 'R', Point2d{1160, 410}},
+                               {b, .9f, 1, 'R', Point2d{790, 400}}}, .2);
+  S51_CHECK(after.size() == 2);
+  S51_CHECK(after[0]->track_id == id && after[0]->plate_request == 1);
+  S51_CHECK(after[1]->plate_request == 0);
+  tracker.update({}, .3);
+  // A plausible displacement after a gap is allowed.
+  auto recovered = tracker.update({{b, .9f, 0, 'R', Point2d{940, 400}}}, .8);
+  S51_CHECK(recovered[0]->observed && recovered[0]->track_id == id);
+}
+
 void test_plate_team_crossing() {
   // The two detections have exchanged x positions. They remain close enough
   // for either geometric association. ROI indices are deliberately reordered.
@@ -316,6 +334,7 @@ int main(int argc, char** argv) {
   if (name == "all" || name == "s51_05_single_weak_target") test_05_single_weak_target();
   if (name == "all" || name == "s51_06_multi_box_same_frame_counts_once") test_06_multi_box_same_frame_counts_once();
   if (name == "all" || name == "s51_07_confirmed_disappear_and_reappear") test_07_confirmed_disappear_and_reappear();
+  if (name == "all" || name == "depth_crossing") test_depth_crossing();
   if (name == "all" || name == "plate_team_crossing") test_plate_team_crossing();
   std::cout << "OK (" << name << ")\n";
   return 0;

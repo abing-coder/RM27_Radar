@@ -32,6 +32,7 @@ ARMOR_EMISSIVE=""
 SIM_DIAG_DIR=""
 SIM_DOTMATRIX=false
 SIM_NEURAL=false
+SIM_LOCALIZATION=""
 NEURAL_DIR=""
 SAVE_DIR=""
 MAX_FRAMES=""
@@ -153,6 +154,10 @@ while [[ $# -gt 0 ]]; do
       NEURAL_DIR="${2:?expected model directory}"
       shift 2
       ;;
+    --sim-localization)
+      SIM_LOCALIZATION="${2:?expected legacy, crown or fused}"
+      shift 2
+      ;;
     --shared-neural)
       ROBOT_PROFILE="shared_2026"
       CAMERA_PROFILE="rm27_s98_hd_offset"
@@ -223,6 +228,7 @@ Options:
   --armor-emissive F    Optional armor dot-matrix emissive scale override
   --save-dir DIR        Save the final annotated camera and map images
   --frames N            Exit after N vision frames
+  --sim-localization M  --shared-neural only: legacy, crown, or fused (default)
   --shared-neural       Shared 2026 CAD, S98 HD and two trained OpenVINO detectors (simulation only)
   --neural-dir DIR      Local model directory for --shared-neural (default: ASSET_CACHE_DIR/neural_v1/models)
   --shared-demo         Shared 2026 CAD, S98 HD and synthetic optical plate tracking (no neural inference)
@@ -251,7 +257,12 @@ if [[ "$SIM_DOTMATRIX" == true && ( "$ROBOT_PROFILE" != shared_2026 || -n "$WORL
   exit 1
 fi
 
+if [[ -n "$SIM_LOCALIZATION" && ( "$SIM_NEURAL" != true || ! "$SIM_LOCALIZATION" =~ ^(legacy|crown|fused)$ ) ]]; then
+  echo "Error: --sim-localization requires --shared-neural and legacy, crown or fused" >&2
+  exit 1
+fi
 if [[ "$SIM_NEURAL" == true ]]; then
+  SIM_LOCALIZATION="${SIM_LOCALIZATION:-fused}"
   if [[ "$SCENE_EXPLICIT" == false && "$FREEZE" == false && -z "$SCENE_FILE" ]]; then
     SCENE="match_2027"
   fi
@@ -356,8 +367,8 @@ if new_text != text:
 PY
 
 if [[ "$SIM_NEURAL" == true ]]; then
-  python3 "$REPO_ROOT/sim/scripts/neural_config.py" "$RUN_SIM_YAML" "$NEURAL_DIR"
-  echo "[SIM ONLY] Using trained OpenVINO detectors from $NEURAL_DIR"
+  python3 "$REPO_ROOT/sim/scripts/neural_config.py" "$RUN_SIM_YAML" "$NEURAL_DIR" "$SIM_LOCALIZATION"
+  echo "[SIM ONLY] Using trained OpenVINO detectors from $NEURAL_DIR (localization=$SIM_LOCALIZATION)"
 fi
 
 if [[ -n "$IDENTITY_OVERLAY_YAML" ]]; then

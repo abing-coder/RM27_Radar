@@ -52,7 +52,18 @@ double VehicleTracker::pair_cost(const VehicleTrack& track, const CarDetection& 
   if (iou < 0.01 && center_dist > 1.5) {
     return std::numeric_limits<double>::infinity();
   }
-  return 0.55 * (1.0 - iou) + 0.30 * std::min(center_dist, 1.0) + 0.15 * size_change;
+  const double image_cost = 0.55 * (1.0 - iou) + 0.30 * std::min(center_dist, 1.0) + 0.15 * size_change;
+  if (track.sim_position_cm && det.sim_position_cm) {
+    // Overlapping image boxes can be several metres apart on the ground.
+    // Allow projection noise plus travel since the last observed frame.
+    const double dt = std::max(0., track.last_update_time - track.last_seen_time);
+    const double travel = std::hypot(det.sim_position_cm->x - track.sim_position_cm->x,
+                                     det.sim_position_cm->y - track.sim_position_cm->y);
+    const double limit = 65. + 230. * dt;
+    if (travel > limit) return std::numeric_limits<double>::infinity();
+    return .55 * image_cost + .45 * travel / limit;
+  }
+  return image_cost;
 }
 
 void VehicleTracker::associate(const std::vector<VehicleTrack*>& tracks,
@@ -104,6 +115,7 @@ void VehicleTracker::apply_match(VehicleTrack& track,
                                  const CarDetection& det,
                                  double timestamp,
                                  double assoc_cost) {
+  track.sim_position_cm = det.sim_position_cm;
   track.plate_request = det.plate_request;
   if (det.plate_team) track.plate_team = det.plate_team;
   track.last_detection_box = det.box;
@@ -134,6 +146,7 @@ void VehicleTracker::create_track(const CarDetection& det, double timestamp) {
   t.last_update_time = timestamp;
   t.confidence = det.confidence;
   t.observed = true;
+  t.sim_position_cm = det.sim_position_cm;
   t.plate_request = det.plate_request;
   t.plate_team = det.plate_team;
   t.last_detection_box = det.box;

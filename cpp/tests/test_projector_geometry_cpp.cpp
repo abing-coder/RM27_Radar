@@ -175,6 +175,55 @@ bool test_principal_point_convention() {
   return check(err_cm > 1.0 && err_cm < 4.0, "0.5 px convention offset produces measurable sub-4 cm shift at origin");
 }
 
+bool test_sim_crown() {
+  const fs::path tmp = make_temp_dir("crown");
+  for (char side : {'B', 'R'}) {
+    const auto cam = PinholeCam::make(side, 800, 500);
+    auto npy = tmp / "pair.npy";
+    write_pair_npy(npy, fit_homography(cam, side, 0.), fit_homography(cam, side, .30));
+    radar::RadarConfig cfg;
+    cfg.side = side;
+    cfg.calib_red = cfg.calib_blue = npy.string();
+    cfg.map_mask = std::string(RADAR_REPO_ROOT) + "/assets/maps/2027/map_mask27.png";
+    cfg.map_backup = cfg.map_mask;
+    cfg.point_source = "shared_crown";
+    radar::FieldProjector projector(cfg);
+    const double sign = side == 'B' ? 1. : -1.;
+    for (bool elevated : {false, true}) {
+      double x = sign * (elevated ? -2.45 : -8.2);
+      double y = sign * (elevated ? 2.76 : -2.3);
+      double z = (elevated ? .299 : -.001) - std::abs(y) * std::tan(kPi / 120.);
+      double u = 0, v = 0;
+      if (!cam.project_world(x, y, z, u, v)) return false;
+      auto p = projector.project_image_point_detailed(u, v, kCamW, kCamH);
+      double err = std::hypot(p.referee_xy.x - (1400 + 100*x), p.referee_xy.y - (750 + 100*y));
+      std::cout << side << " layer=" << p.layer << " err_cm=" << err << "\n";
+      if (!check(err < .1, "crowned surface must reconstruct chassis origin")) return false;
+
+      // A 15 cm depth bias in the box can be resolved by a current plate.
+      const double range = std::hypot(x - cam.pos[0], y);
+      const double ux = (x - cam.pos[0]) / range, uy = y / range;
+      auto project = [&](double offset, double height) {
+        const double py = y + offset * uy;
+        const double pz = (elevated ? .299 : -.001) - std::abs(py) * std::tan(kPi / 120.) + height;
+        radar::Point2d px;
+        if (!cam.project_world(x + offset * ux, py, pz, px.x, px.y)) throw std::runtime_error("behind");
+        return px;
+      };
+      auto foot = project(.15, 0);
+      auto refined = projector.project_image_point_detailed(foot.x, foot.y, kCamW, kCamH, project(-.40, .175));
+      auto rejected = projector.project_image_point_detailed(foot.x, foot.y, kCamW, kCamH, project(1., .175));
+      auto distance = [&](const radar::ProjectionDetail& d) {
+        return std::hypot(d.referee_xy.x - (1400 + 100*x), d.referee_xy.y - (750 + 100*y));
+      };
+      if (!check(distance(refined) < .1, "facing plate must restore depth")) return false;
+      if (!check(std::abs(distance(rejected) - 15.) < .1, "foreign plate must be rejected")) return false;
+    }
+  }
+  fs::remove_all(tmp);
+  return true;
+}
+
 bool test_ideal_flat_and_elevated_control() {
   const fs::path tmp = make_temp_dir("control");
   const fs::path mask_path = tmp / "mask.png";
@@ -365,6 +414,7 @@ bool test_r3_diagnostic_point() {
 
 int main(int argc, char** argv) {
   const std::string name = (argc > 1) ? argv[1] : "";
+  if (name == "projector_sim_crown") return test_sim_crown() ? 0 : 1;
   if (name == "projector_principal_point_convention") return test_principal_point_convention() ? 0 : 1;
   if (name == "projector_ideal_flat_and_elevated_control") return test_ideal_flat_and_elevated_control() ? 0 : 1;
   if (name == "projector_edge_mask_invalid_oob_slope_invisible") return test_edge_mask_invalid_oob_slope_invisible() ? 0 : 1;

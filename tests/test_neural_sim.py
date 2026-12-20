@@ -98,3 +98,25 @@ def test_armor_score_requires_same_box_and_class(monkeypatch):
     frame["detector"] = "sim_dotmatrix"
     with pytest.raises(ValueError):
         compare.score([frame], [{}], None)
+
+
+@pytest.mark.parametrize("mode,source", [
+    ("legacy", "car_bottom"), ("crown", "shared_crown"), ("fused", "shared_fused"),
+])
+def test_shared_localization_is_runtime_only(tmp_path, mode, source):
+    fake_pair(tmp_path)
+    cfg = yaml.safe_load((ROOT / "configs/sim.yaml").read_text())
+    original = copy.deepcopy(cfg["projection"])
+    neural_config.select_models(cfg, tmp_path, mode)
+    assert cfg["projection"] == {**original, "point_source": source}
+
+
+@pytest.mark.parametrize("args", [
+    ["--sim-localization", "fused"],
+    ["--shared-neural", "--sim-localization", "unknown"],
+])
+def test_localization_guard(args):
+    result = subprocess.run(["bash", "scripts/sim_radar.sh", *args], cwd=ROOT,
+                            capture_output=True, text=True, timeout=5)
+    assert result.returncode == 1 and "--sim-localization" in result.stderr
+    assert "Starting gzserver" not in result.stdout

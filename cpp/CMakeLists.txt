@@ -185,6 +185,7 @@ target_compile_definitions(test_projector_geometry_cpp PRIVATE
 target_compile_options(test_projector_geometry_cpp PRIVATE
   -Wall -Wextra -Wno-unused-parameter
 )
+add_test(NAME projector_sim_crown COMMAND test_projector_geometry_cpp projector_sim_crown)
 add_test(NAME projector_principal_point_convention COMMAND test_projector_geometry_cpp projector_principal_point_convention)
 add_test(NAME projector_ideal_flat_and_elevated_control COMMAND test_projector_geometry_cpp projector_ideal_flat_and_elevated_control)
 add_test(NAME projector_edge_mask_invalid_oob_slope_invisible COMMAND test_projector_geometry_cpp projector_edge_mask_invalid_oob_slope_invisible)
@@ -383,6 +384,7 @@ endif()
 target_compile_options(test_stage5_identity_competition_cpp PRIVATE
   -Wall -Wextra -Wno-unused-parameter
 )
+add_test(NAME depth_crossing COMMAND test_stage5_identity_competition_cpp depth_crossing)
 add_test(NAME plate_team_crossing COMMAND test_stage5_identity_competition_cpp plate_team_crossing)
 add_test(NAME s51_01_red_freeze_repro_and_fix COMMAND test_stage5_identity_competition_cpp s51_01_red_freeze_repro_and_fix)
 add_test(NAME s51_02_swapped_track_order COMMAND test_stage5_identity_competition_cpp s51_02_swapped_track_order)
@@ -420,3 +422,10 @@ add_executable(test_sim_dotmatrix tests/test_sim_dotmatrix.cpp src/sim_dotmatrix
 target_include_directories(test_sim_dotmatrix PRIVATE include ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(test_sim_dotmatrix PRIVATE ${OpenCV_LIBS})
 add_test(NAME sim_dotmatrix_roster_blank_single_bar COMMAND test_sim_dotmatrix)
+
+if(TARGET nlohmann_json::nlohmann_json)
+  add_executable(replay_sim_projection tests/replay_sim_projection.cpp
+    src/config.cpp src/projector.cpp src/npy_loader.cpp)
+  target_include_directories(replay_sim_projection PRIVATE include ${OpenCV_INCLUDE_DIRS})
+  target_link_libraries(replay_sim_projection PRIVATE ${OpenCV_LIBS} yaml-cpp nlohmann_json::nlohmann_json)
+endif()

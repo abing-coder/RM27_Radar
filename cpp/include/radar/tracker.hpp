@@ -24,6 +24,7 @@ struct VehicleTrack {
   double confidence = 0.0;
   int plate_request = -1;  // Per-frame index into the pre-association ROI batch.
   char plate_team = 0;     // Zero leaves geometric association unchanged.
+  std::optional<Point2d> sim_position_cm = std::nullopt;  // Vision only, no Gazebo state.
   bool observed = true;
   double last_assoc_cost = -1.0;
   bool has_last_assoc_cost = false;

@@ -1,6 +1,6 @@
 # 八车共用 2026 车体的 OpenVINO 识别验证
 
-本次只验证 `shared_2026` 车体、`rm27_s98_hd_offset` 相机、`realistic` 光照和 `rules_2027_8car` 场景。复现这组历史结果请显式选旧路线，运行 `bash scripts/sim_radar.sh --shared-neural --scene rules_2027_8car --side B --no-gazebo-gui`。红方改为 `--side R`，冻结另加 `--freeze`。机位、CAD 来源、安装方法及其他模式见 [sim/README.md](../sim/README.md)。
+本次只验证 `shared_2026` 车体、`rm27_s98_hd_offset` 相机、`realistic` 光照和 `rules_2027_8car` 场景。复现这组历史结果请显式选旧路线，运行 `bash scripts/sim_radar.sh --shared-neural --sim-localization legacy --scene rules_2027_8car --side B --no-gazebo-gui`。红方改为 `--side R`，冻结另加 `--freeze`。机位、CAD 来源、安装方法及其他模式见 [sim/README.md](../sim/README.md)。
 
 **结论**　统一机械外形后，原网络仍会漏车、把 7 号读成 1 号。换用仿真图像训练的车体和装甲网络后，红蓝冻结各连续 8 帧八车全对。运动中仍有交叉错配、遮挡和投影误差。此结果只用于本场景的联调，不能推断真实赛场识别率。未改变默认算法、原权重、地图、仓库标定或赛场分支。
 
@@ -69,7 +69,7 @@ cmake --build "$base/build" -j6
 # 按需切换至红侧并换一个记录目录，按 Ctrl+C 结束，时长以 eval.jsonl 图像时间为准
 out="$base/patrolB"
 mkdir -p "$out"
-bash scripts/sim_radar.sh --shared-neural --scene rules_2027_8car --neural-dir "$base/models" --side B --headless \
+bash scripts/sim_radar.sh --shared-neural --sim-localization legacy --scene rules_2027_8car --neural-dir "$base/models" --side B --headless \
   --gt-rate 40 --run-dir "$out/run" --sim-diag-dir "$out/diag" --eval-jsonl "$out/eval.jsonl"
 for delay in 0 130 200; do
   for loss in 0 0.01 0.03; do
