@@ -2,9 +2,17 @@
 
 本仓库为 **珠海科技学院 征途 Uprising 战队** 面向 **RoboMaster 2027 超级对抗赛** 的雷达站视觉系统方案，针对赛场 **Intel NUC（无独立显卡，CPU / Arc 核显 + NPU 异构 OpenVINO）** 平台进行了深度适配与工程化重构。
 
-系统采用 **C++17 实时视觉核心 + Python 标定与工具链** 的混合架构：通过架设单目工业相机俯视赛场，完成车辆检测、装甲板 ROI 异步识别、灯条颜色校验、双层仿射投影坐标解算以及卡尔曼滤波与盲区预测，最终将全场机器人坐标映射至 `2800 × 1500`（单位：cm）赛场地图并输出至裁判通信链路。
+系统采用 **C++17 实时视觉核心 + Python 标定与工具链** 的混合架构：通过架设单目工业相机俯视赛场，完成车辆检测、装甲板 ROI 异步识别、灯条颜色校验、双层单应性投影坐标解算以及卡尔曼滤波与盲区预测，最终将全场机器人坐标映射至 `2800 × 1500`（单位：cm）赛场地图并输出至裁判通信链路。
 
 ---
+
+## 单目定位与双分支同步
+
+[Gemini 单目定位任务书](docs/GEMINI_MONOCULAR_PLAN.md) 记录港科广公开版取舍、双分支验收和整机联调步骤。通用算法、配置、数据接口、测试与根 README 在 `main` 和 `sim/gazebo` 同轮维护。现场设备与裁判接入留在赛场端，仿真时钟、真值及场景参数留在仿真端。任务书中的候选方案尚待验证。
+
+**本分支为仿真端。** 默认使用 `rules_2027_8car` 场景与基础车体。显式使用 `--shared-neural` 时，巡逻默认切换为 `match_2027` 并使用 `fused` 定位。专用权重和 CAD 需要单独准备，详见 [仿真说明](sim/README.md)。
+
+在仓库根目录运行 `python3 docs/review/monocular_probe.py` 可离线检查当前 C++ 投影器，需要 Python 3、NumPy、cv2、C++17、pkg-config 和 OpenCV 4 开发包。基线在标准竖图中心通过，在半尺寸合成地图上误算，预期退出码为 1。该探针只验证坐标尺度，不衡量真实比赛精度。
 
 ## 运行效果展示
 
@@ -22,7 +30,7 @@
 
 ![多目标追踪与动态 Batch 识别效果](docs/images/tracker_pipeline.jpg)
 
-### 3. RMUC 2027 赛场双层仿射投影小地图
+### 3. RMUC 2027 赛场双层单应性投影小地图
 
 > 将识别到的机器人底部落点按地面层 / 高地层两套透视矩阵投影到赛场地图（空心圆代表己方，实心圆代表敌方）。仓库已内置 **RMUC 2027** 与 **RMUC 2026** 两套官方俯视地图与高度掩码，可在 `config.yaml` 中直接切换。
 
@@ -38,7 +46,7 @@ flowchart LR
   CAR --> ROI["裁剪每辆车 ROI"]
   ROI --> ARM["装甲板识别<br/>320x320 异步多流 (NPU/GPU)"]
   ARM --> CLR["灯条颜色校验 + 连续帧确认"]
-  CLR --> PRJ["双层仿射投影<br/>地面层 / 高地层掩码"]
+  CLR --> PRJ["双层单应性投影<br/>地面层 / 高地层掩码"]
   PRJ --> FLT["滑窗 / 门控卡尔曼滤波 + 盲区预测"]
   FLT --> TX["坐标输出<br/>ROS 2 / 串口"]
 ```
@@ -178,7 +186,7 @@ global:
 ### 6. 赛前现场标定与 Python 调试入口
 
 ```bash
-# 打开 PyQt5 双层仿射现场标定界面（支持“地图预制”快速复标）
+# 打开 PyQt5 双层单应性现场标定界面（支持“地图预制”快速复标）
 python python/calibration.py
 
 # 启动 Python 比赛主程序或图形化启动台
@@ -191,7 +199,7 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests -v
 
 ### 7. Gazebo 11 + ROS 2 Humble 2027 仿真环境
 
-仓库已集成基于官方 **RMUC 2027 3D CAD 场地** 的 Gazebo 11 + ROS 2 Humble 仿真环境（含红/蓝方雷达基座视角相机 `/radar/camera/image_raw`、6 台带装甲板贴图与红蓝灯条的巡逻机器人、精确解析标定矩阵及实时真值误差评估）：
+仓库已集成基于官方 **RMUC 2027 3D CAD 场地** 的 Gazebo 11 + ROS 2 Humble 仿真环境（含红/蓝方雷达基座视角相机 `/radar/camera/image_raw`、默认红蓝各 1、3、4、7 号共 8 台地面机器人、精确解析标定矩阵及实时真值误差评估）：
 
 ```bash
 # 1. 先开启 ROS 2 编译 C++ 核心
@@ -229,7 +237,7 @@ RM27_Radar/
 │   └── src/                      # 核心实现与 radar_vision_cpp 入口
 ├── python/                       # Python 运行时、标定、启动台与算法工具模块
 │   ├── main.py                   # Python 视觉主程序
-│   ├── calibration.py            # PyQt5 双层仿射现场标定界面
+│   ├── calibration.py            # PyQt5 双层单应性现场标定界面
 │   ├── launcher.py               # PyQt5 比赛启动台
 │   ├── tracking/                 # Python 版轨迹追踪与流水线
 │   └── ...                       # 颜色校验、串口、录像、存储与状态管理模块
@@ -268,7 +276,7 @@ RM27_Radar/
 本项目参考、引用或集成了以下优秀开源项目，特此致谢：
 
 1. **[JNU-SHARK/shark-radar-vision](https://github.com/JNU-SHARK/shark-radar-vision)**（MIT License）  
-   本项目的上游基础工程，提供了双级 YOLO 识别、灯条几何与像素颜色防抖校验、双层仿射投影、轨迹追踪流水线、PyQt5 标定工具与比赛启动台等核心设计。
+   本项目的上游基础工程，提供了双级 YOLO 识别、灯条几何与像素颜色防抖校验、双层单应性投影、轨迹追踪流水线、PyQt5 标定工具与比赛启动台等核心设计。
 2. **HKUST ENTERPRIZE**（MIT License）  
    级联轨迹追踪与基于槽位的机器人身份分配算法参考来源。
 3. **[ultralytics/yolov5](https://github.com/ultralytics/yolov5)**（GPL-3.0 License）  

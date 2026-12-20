@@ -4,6 +4,10 @@
 
 ---
 
+## 单目定位回归
+
+[Gemini 单目定位任务书](../docs/GEMINI_MONOCULAR_PLAN.md) 列出了同一帧对比车框取点、装甲外推与坡面修正的方法。默认启动仍为八车基础场景，专用神经网络模式需显式选择。回归前从仓库根目录运行 `python3 docs/review/monocular_probe.py`，无需 ROS 或 Gazebo。当前标准地图中心正确，半尺寸合成反例预期退出 1，原因及依赖见[根 README](../README.md)。仿真评估或用法变化时同步维护本文与根 README。
+
 ## 实时查看实际位置和识别位置
 
 本机已准备好共用车体与仿真专用网络。在仓库根目录运行以下命令，显示相机、战术地图和独立对照窗口 `sim_compare`。去掉 `--no-gazebo-gui` 可以同时观察三维世界。换用红方请加 `--side R` 代替 `--side B`。
