@@ -415,3 +415,9 @@ python3 sim/scripts/generate_sim_assets.py
 | `red_shared_neural_patrol` | **仅限仿真 `neural_v1`** | R / 30 | 240 / 212 / 178 / 153 / 153 | 0 | 2.555 / 1.616 / 5.579 | 2.708 s / 3.125 s |
 
 - 旧模型冻结下的 ≥160 cm 全部来自 `B1`（12 次，均值 474.886 cm）与 `R1`（13 次，均值 473.950 cm）的 1/7 身份混淆；`neural_v1` 权重仅限仿真验证，不得部署至赛场。
+
+---
+
+## 12. M6 双分支交付报告与全量校验
+
+- 完整 M0–M6 配对提交记录、参数与回退表、定量结果、失败样例、双模式 CTest（`sim/gazebo` `OFF/ON` 均为 `52/52`、`main` 均为 `32/32`）与干净/ROS Python `pytest` 记录（`sim/gazebo` `281 passed, 5 skipped`、`main` `119 passed`）及未验证项见 [MONOCULAR_DELIVERY_REPORT.md](../docs/MONOCULAR_DELIVERY_REPORT.md)。
