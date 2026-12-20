@@ -1,5 +1,7 @@
 # RMUC 2027 单目雷达站双分支交付报告（M0–M6）
 
+> **后续复核**　本文保留 M6 当时的结果。14 帧单目标回放和 12 帧全缺失对照未覆盖真实多车回放。配套地图复测、计数差异与时间依赖见[独立复核](GEMINI_MONOCULAR_RECHECK.md)。
+
 本报告依据 [docs/GEMINI_MONOCULAR_PLAN.md](GEMINI_MONOCULAR_PLAN.md) 与双分支维护约定（`main` 赛场端 / `sim/gazebo` 仿真端，单仓库目录、配对本地提交、不整分支互合、不推送）整理。所有数据均来自本机实测输出，缺少真实 2027 赛场数据、独立车心真值或目标 Intel NUC 硬件的项目均显式标记为“未验证”。
 
 ---
@@ -51,7 +53,8 @@ python3 python/preflight_check.py --config configs/sim.yaml --allow-sim-modes --
 # 4. 离线消融与实拍无外发回归脚本
 python3 tools/eval_m2_anchors_and_geometry.py --out "$OUT/m2_anchor_geometry_comparison.json"
 python3 tools/eval_m3_ablation.py --out "$OUT/m3_ablation.json"
-python3 tools/eval_m5_real_video.py --video raw/ultra2025_radar_data/ultra2025_match.mp4 --frames 150 --out "$OUT/m5_real_video_regression.json"
+# 请先按独立复核准备对应的 Ultra 配置，并把 CPP_BIN 指向本分支编译的程序
+python3 tools/eval_m5_real_video.py --cpp-bin "$CPP_BIN" --config "$OUT/ultra0.yaml" --video raw/ultra2025_radar_data/ultra2025_match.mp4 --frames 150 --out "$OUT/m5_real_video_regression.json"
 
 # 5. M6 双模式构建与全套测试（任一分支根目录运行）
 build_root=$(mktemp -d)
