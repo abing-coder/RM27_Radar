@@ -117,8 +117,16 @@ int main() {
 
   // Deterministic best same-frame armor selection
   {
-    radar::ArmorDetection a{0, "R1", {150, 250, 190, 270}, 0.80f, {}};
-    radar::ArmorDetection b{0, "R1", {160, 250, 210, 275}, 0.80f, {}};  // larger area wins tie
+    radar::ArmorDetection a;
+    a.class_id = 0;
+    a.class_name = "R1";
+    a.box = {150, 250, 190, 270};
+    a.confidence = 0.80f;
+    radar::ArmorDetection b;
+    b.class_id = 0;
+    b.class_name = "R1";
+    b.box = {160, 250, 210, 275};  // larger area wins tie
+    b.confidence = 0.80f;
     auto best = radar::select_best_same_frame_armor({a, b});
     ok &= check(best.has_value() && near(best->box.x1, 160.0), "deterministic armor tie-break by area");
   }
