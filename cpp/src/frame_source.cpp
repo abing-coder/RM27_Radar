@@ -45,8 +45,11 @@ FrameSource::FrameSource(const RadarConfig& cfg) : cfg_(cfg) {
         }
       }
       double fps = cap_.get(cv::CAP_PROP_FPS);
-      if (fps <= 0.0 || fps > 240.0) fps = 30.0;
-      frame_interval_ms_ = 1000.0 / (fps * std::max(cfg_.test_playback_speed, 1e-3));
+      media_clock_.set_nominal_fps(fps);
+      frame_interval_ms_ = 1000.0 / (media_clock_.effective_fps() * std::max(cfg_.test_playback_speed, 1e-3));
+      is_test_video_ = true;
+      next_video_src_idx_ = cfg_.test_start_frame;
+      video_boundary_reset_ = false;
       mode_desc_ = "test_video:" + cfg_.test_video_path;
       return;
     }
@@ -115,7 +118,7 @@ bool FrameSource::next_frame(cv::Mat& out_frame, FrameMetadata& out_meta) {
 #endif
   if (!cap_.isOpened()) return false;
 
-  if (frame_interval_ms_ > 0.0 && has_last_frame_) {
+  if (!headless_no_throttle_ && frame_interval_ms_ > 0.0 && has_last_frame_) {
     auto elapsed = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - last_frame_time_).count();
     if (elapsed < frame_interval_ms_) {
@@ -124,17 +127,41 @@ bool FrameSource::next_frame(cv::Mat& out_frame, FrameMetadata& out_meta) {
     }
   }
 
+  bool looped = false;
   if (!cap_.read(out_frame) || out_frame.empty()) {
     if (cfg_.camera_mode == "test" && cfg_.test_loop) {
       cap_.set(cv::CAP_PROP_POS_FRAMES, cfg_.test_start_frame);
       if (!cap_.read(out_frame) || out_frame.empty()) return false;
+      next_video_src_idx_ = cfg_.test_start_frame;
+      looped = true;
     } else {
       return false;
     }
   }
   last_frame_time_ = std::chrono::steady_clock::now();
   has_last_frame_ = true;
-  fill_meta(mode_desc_, "steady_mono", "video_capture_steady_clock");
+  if (is_test_video_) {
+    const double pos_msec = cap_.get(cv::CAP_PROP_POS_MSEC);
+    const auto sample = media_clock_.on_frame(next_video_src_idx_, pos_msec, looped || video_boundary_reset_);
+    video_boundary_reset_ = false;
+    ++next_video_src_idx_;
+    const int64_t mono_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now().time_since_epoch())
+                                .count();
+    out_meta.source = mode_desc_;
+    out_meta.seq = ++seq_counter_;
+    out_meta.capture_time_ns = sample.capture_time_ns;
+    out_meta.clock_domain = sample.clock_domain;
+    out_meta.recv_mono_ns = mono_ns;
+    out_meta.time_fallback_source = sample.media_time_fallback_reason;
+    out_meta.source_frame_idx = sample.source_frame_idx;
+    out_meta.stream_generation = sample.stream_generation;
+    out_meta.reset_required = sample.reset_required;
+    out_meta.media_time_source = sample.media_time_source;
+    out_meta.media_time_fallback_reason = sample.media_time_fallback_reason;
+  } else {
+    fill_meta(mode_desc_, "steady_mono", "video_capture_steady_clock");
+  }
   return true;
 }
 

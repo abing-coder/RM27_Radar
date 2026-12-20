@@ -1,6 +1,7 @@
 #include "radar/config.hpp"
 #include "radar/frame_source.hpp"
 #include "radar/pipeline.hpp"
+#include "radar/sha256.hpp"
 #include "radar/telemetry.hpp"
 
 #include <nlohmann/json.hpp>
@@ -16,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -147,6 +149,7 @@ int main(int argc, char** argv) {
   int max_frames = 0;
   std::string save_dir;
   std::string diag_jsonl_path;
+  int debug_delay_ms = 0;
 
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
@@ -164,11 +167,13 @@ int main(int argc, char** argv) {
       save_dir = argv[++i];
     } else if (arg == "--diag-jsonl" && i + 1 < argc) {
       diag_jsonl_path = argv[++i];
+    } else if (arg == "--debug-delay-ms" && i + 1 < argc) {
+      debug_delay_ms = std::max(0, std::stoi(argv[++i]));
     } else if (arg == "--help" || arg == "-h") {
       std::cout << "Usage: " << argv[0]
                 << " [--config config.yaml] [--profile competition|demo|offline]"
                 << " [--warmup-frames N] [--headless] [--frames N] [--save-dir DIR]"
-                << " [--diag-jsonl PATH]\n";
+                << " [--diag-jsonl PATH] [--debug-delay-ms N]\n";
       return 0;
     }
   }
@@ -202,6 +207,7 @@ int main(int argc, char** argv) {
       std::cout << "[Warmup] Completed " << cfg.warmup_frames << " isolated warmup frames and reset state\n";
     }
     radar::FrameSource source(cfg);
+    source.set_headless_no_throttle(headless);
     radar::TelemetryPublisher telemetry(cfg);
     if (cfg.runtime_profile == "competition" && !telemetry.is_ready()) {
       std::cerr << "[StartupCheck] FAILED: telemetry publisher not ready ("
@@ -249,6 +255,12 @@ int main(int argc, char** argv) {
 
     while (!g_stop.load()) {
       if (!source.next_frame(frame, meta)) break;
+      if (meta.reset_required) {
+        pipeline.reset();
+      }
+      if (debug_delay_ms > 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(debug_delay_ms));
+      }
       ++frame_idx;
       double ts = static_cast<double>(meta.capture_time_ns) * 1e-9;
 
@@ -271,6 +283,13 @@ int main(int argc, char** argv) {
               {"valid", tout.valid()},
               {"track_id", tout.track_id.has_value() ? nlohmann::json(*tout.track_id) : nlohmann::json(nullptr)},
               {"confidence", tout.confidence},
+              {"anchor_px", pt_j(tout.anchor_px)},
+              {"source_used", tout.source_used},
+              {"layer", tout.layer},
+              {"reject_reason", tout.reject_reason},
+              {"fallback_reason", tout.fallback_reason},
+              {"observed_at", tout.observed_at.has_value() ? nlohmann::json(*tout.observed_at) : nlohmann::json(nullptr)},
+              {"data_age_s", tout.data_age_s.has_value() ? nlohmann::json(*tout.data_age_s) : nlohmann::json(nullptr)},
               {"raw_position_cm", pt_j(tout.raw_position_cm)},
               {"filtered_position_cm", pt_j(tout.filtered_position_cm)},
               {"predicted_position_cm", pt_j(tout.predicted_position_cm)},
@@ -280,12 +299,22 @@ int main(int argc, char** argv) {
               {"gt_error_cm", nullptr},
           };
         }
+        const std::string frame_sha =
+            (!frame.empty() && frame.isContinuous())
+                ? radar::sha256_bytes(frame.data, frame.total() * frame.elemSize())
+                : "";
         nlohmann::json row = {
             {"frame_idx", frame_idx},
             {"seq", meta.seq},
+            {"source_frame_idx", meta.source_frame_idx >= 0 ? nlohmann::json(meta.source_frame_idx) : nlohmann::json(nullptr)},
+            {"start_frame", cfg.test_start_frame},
+            {"stream_generation", meta.stream_generation},
             {"source", meta.source},
             {"capture_time_ns", meta.capture_time_ns},
             {"clock_domain", meta.clock_domain},
+            {"media_time_source", meta.media_time_source},
+            {"media_time_fallback_reason", meta.media_time_fallback_reason},
+            {"frame_sha256", frame_sha},
             {"point_source", cfg.point_source},
             {"position_filter", cfg.position_filter.type},
             {"blind_zone_mode", cfg.blind_zone.mode},
@@ -295,9 +324,21 @@ int main(int argc, char** argv) {
             {"total_ms", last_res.diagnostics.total_ms},
             {"fps", fps},
             {"cars", last_res.diagnostics.vehicle_detections},
+            {"car_dets_high", last_res.diagnostics.car_dets_high},
+            {"car_dets_low", last_res.diagnostics.car_dets_low},
             {"active_tracks", last_res.diagnostics.active_tracks},
             {"visible_tracks", last_res.diagnostics.visible_tracks},
+            {"confirmed_tracks", last_res.diagnostics.confirmed_tracks},
+            {"roi_requests", last_res.diagnostics.roi_requests},
             {"armors", last_res.diagnostics.armor_detections},
+            {"armors_raw", last_res.diagnostics.armors_raw},
+            {"armors_post_topk", last_res.diagnostics.armors_post_topk},
+            {"armors_in_roster", last_res.diagnostics.armors_in_roster},
+            {"armors_color_committed", last_res.diagnostics.armors_color_committed},
+            {"armors_identity_voted", last_res.diagnostics.armors_identity_voted},
+            {"armors_used_for_projection", last_res.diagnostics.armors_used_for_projection},
+            {"out_of_roster_armors", last_res.diagnostics.out_of_roster_armors},
+            {"out_of_roster_labels", last_res.diagnostics.out_of_roster_labels},
             {"targets", std::move(targets_j)},
         };
         diag_ofs << row.dump() << "\n";

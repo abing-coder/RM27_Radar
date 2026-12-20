@@ -131,6 +131,7 @@ RadarConfig load_radar_config(const std::string& path) {
     cfg.car_y_ratio = read_or(pr, "car_y_ratio", 0.92);
     cfg.armor_x_ratio = read_or(pr, "armor_x_ratio", 0.5);
     cfg.armor_y_ratio = read_or(pr, "armor_y_ratio", 1.5);
+    cfg.allow_out_of_roster_armor_geometry = read_or(pr, "allow_out_of_roster_armor_geometry", false);
   }
 
   if (auto inf = root["inference"]) {

@@ -80,6 +80,7 @@ struct RadarConfig {
   double car_y_ratio = 0.92;
   double armor_x_ratio = 0.5;
   double armor_y_ratio = 1.5;
+  bool allow_out_of_roster_armor_geometry = false;
 
   // inference
   int car_img_h = 640;

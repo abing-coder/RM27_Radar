@@ -51,6 +51,7 @@ set(RADAR_SOURCES
   src/blind_zone.cpp
   src/projector.cpp
   src/pipeline.cpp
+  src/media_clock.cpp
   src/frame_source.cpp
   src/telemetry.cpp
   src/main.cpp
@@ -312,3 +313,16 @@ if(TARGET nlohmann_json::nlohmann_json)
     add_test(NAME ${_t} COMMAND test_stage5_identity_competition_cpp ${_t})
   endforeach()
 endif()
+
+add_executable(test_r1_media_time_and_funnel_cpp
+  tests/test_r1_media_time_and_funnel_cpp.cpp
+  src/media_clock.cpp
+)
+target_include_directories(test_r1_media_time_and_funnel_cpp PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_compile_options(test_r1_media_time_and_funnel_cpp PRIVATE
+  -Wall -Wextra -Wno-unused-parameter
+  $<$<CONFIG:Release>:-O3>
+)
+add_test(NAME r1_media_time_and_sha256 COMMAND test_r1_media_time_and_funnel_cpp)
