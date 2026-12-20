@@ -200,7 +200,7 @@ show_armor_canvas = bool(ui_cfg.get('show_armor_canvas', False))
 projection_cfg = config.get('projection', {})
 projection_point_source = str(projection_cfg.get('point_source', 'car_bottom'))
 projection_car_x_ratio = float(projection_cfg.get('car_x_ratio', 0.5))
-projection_car_y_ratio = float(projection_cfg.get('car_y_ratio', 0.95))
+projection_car_y_ratio = float(projection_cfg.get('car_y_ratio', 0.92))
 projection_armor_x_ratio = float(projection_cfg.get('armor_x_ratio', 0.5))
 projection_armor_y_ratio = float(projection_cfg.get('armor_y_ratio', 1.5))
 

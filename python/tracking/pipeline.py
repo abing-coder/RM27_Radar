@@ -9,6 +9,12 @@ import cv2
 import numpy as np
 
 from vehicle_color import VehicleColorMemory, analyze_armor_light_color
+from projection_anchor import (
+    AnchorConfig,
+    normalize_point_source,
+    select_best_same_frame_armor,
+    select_projection_anchor,
+)
 
 from .roi_batch import find_transform_for_box, make_letterboxed_roi, pack_tiles
 from .tracker import IdentityManager, VehicleTrack, VehicleTracker
@@ -116,6 +122,16 @@ class TrackedRadarPipeline:
         self.color_memories: Dict[int, VehicleColorMemory] = {}
         self.frame_index = 0
         self.blind_progress: Dict[str, float] = {}
+        proj_cfg = dict(config.get("projection", {}) or {})
+        self.anchor_config = AnchorConfig(
+            point_source=normalize_point_source(
+                str(proj_cfg.get("point_source", "car_bottom")), allow_sim_modes=False
+            ),
+            car_x_ratio=float(proj_cfg.get("car_x_ratio", 0.5)),
+            car_y_ratio=float(proj_cfg.get("car_y_ratio", 0.92)),
+            armor_x_ratio=float(proj_cfg.get("armor_x_ratio", 0.5)),
+            armor_y_ratio=float(proj_cfg.get("armor_y_ratio", 1.5)),
+        )
 
     def set_blind_progress(self, progress: Mapping[str, float]) -> None:
         self.blind_progress = {
@@ -261,10 +277,20 @@ class TrackedRadarPipeline:
             track.last_armor_box = max(evidence_items, key=lambda item: item.confidence).box
         return evidence_items
 
-    def _update_measurement(self, track: VehicleTrack) -> None:
-        x1, y1, x2, y2 = track.measurement_box
-        projected = self.project_point(((x1 + x2) * 0.5, y1 + (y2 - y1) * 0.92))
+    def _update_measurement(
+        self,
+        track: VehicleTrack,
+        same_frame_armor_box: Optional[Box],
+        img_shape: Sequence[int],
+    ) -> None:
+        img_h, img_w = int(img_shape[0]), int(img_shape[1])
+        anchor = select_projection_anchor(
+            track.measurement_box, same_frame_armor_box, self.anchor_config, img_w, img_h
+        )
+        projected = self.project_point(anchor.px)
         if projected is None:
+            track.display_measurement = None
+            track.world_measurement = None
             return
         display, referee = self.convert_map_point(projected)
         track.display_measurement = display
@@ -397,11 +423,13 @@ class TrackedRadarPipeline:
         self.frame_index += 1
         car_detections = self._detect_cars(frame)
         tracks = self.tracker.update(car_detections, timestamp)
+        armor_by_track = self._detect_armor(frame, tracks)
         for track in tracks:
             if track.observed:
-                self._update_measurement(track)
-
-        armor_by_track = self._detect_armor(frame, tracks)
+                same_armor = select_best_same_frame_armor(
+                    [(box, conf) for _, box, conf in armor_by_track.get(track.track_id, ())]
+                )
+                self._update_measurement(track, same_armor, frame.shape)
         confirmed_ids = [
             track.track_id for track in tracks if track.state == TrackState.CONFIRMED
         ]

@@ -1,4 +1,5 @@
 #include "radar/pipeline.hpp"
+#include "radar/projection_anchor.hpp"
 
 #include <opencv2/imgproc.hpp>
 
@@ -177,14 +178,11 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
   std::set<int> queried_track_ids;
   const int refresh_interval = std::max(1, cfg_.armor_roi.refresh_interval);
   for (VehicleTrack* tr : tracks) {
-    if (!tr->observed) continue;
+    if (!tr->observed) {
+      tr->last_armor_box.reset();
+      continue;
+    }
     Box mbox = tr->measurement_box();
-    double px = 0.5 * (mbox.x1 + mbox.x2);
-    double py = mbox.y1 + (mbox.y2 - mbox.y1) * cfg_.car_y_ratio;
-    Point2d projected = projector_.project_image_point(px, py, frame.cols, frame.rows);
-    auto [display, referee] = projector_.convert_map_point(projected);
-    tr->display_measurement = display;
-    tr->world_measurement = referee;
     if (refresh_interval <= 1 ||
         !identity_->has_confirmed_identity(tr->track_id) ||
         ((frame_index_ + tr->track_id) % refresh_interval == 0)) {
@@ -276,6 +274,40 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
     }
     if (top_armor) {
       tr->last_armor_box = top_armor->box;
+    }
+  }
+
+  std::map<int, std::optional<Box>> same_frame_armor_by_tid;
+  for (size_t i = 0; i < transforms.size(); ++i) {
+    int tid = transforms[i].track_id;
+    if (auto best = select_best_same_frame_armor(armor_dets[i]); best.has_value()) {
+      same_frame_armor_by_tid[tid] = best->box;
+    }
+  }
+  {
+    AnchorConfig acfg;
+    acfg.point_source = cfg_.point_source;
+    acfg.car_x_ratio = cfg_.car_x_ratio;
+    acfg.car_y_ratio = cfg_.car_y_ratio;
+    acfg.armor_x_ratio = cfg_.armor_x_ratio;
+    acfg.armor_y_ratio = cfg_.armor_y_ratio;
+    for (VehicleTrack* tr : tracks) {
+      if (!tr->observed) continue;
+      Box mbox = tr->measurement_box();
+      std::optional<Box> same_armor;
+      if (auto ait = same_frame_armor_by_tid.find(tr->track_id); ait != same_frame_armor_by_tid.end()) {
+        same_armor = ait->second;
+      }
+      const auto anchor = select_projection_anchor(mbox, same_armor, acfg, frame.cols, frame.rows);
+      const ProjectionDetail proj = projector_.project_image_point_detailed(
+          anchor.px.x, anchor.px.y, frame.cols, frame.rows);
+      if (proj.valid) {
+        tr->display_measurement = proj.display_xy;
+        tr->world_measurement = proj.referee_xy;
+      } else {
+        tr->display_measurement.reset();
+        tr->world_measurement.reset();
+      }
     }
   }
 

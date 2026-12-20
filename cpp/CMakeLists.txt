@@ -42,6 +42,7 @@ endif()
 
 set(RADAR_SOURCES
   src/config.cpp
+  src/projection_anchor.cpp
   src/npy_loader.cpp
   src/openvino_detector.cpp
   src/vehicle_color.cpp
@@ -112,6 +113,7 @@ enable_testing()
 add_executable(test_main_contract_cpp
   tests/test_main_contract_cpp.cpp
   src/config.cpp
+  src/projection_anchor.cpp
   src/telemetry.cpp
 )
 target_include_directories(test_main_contract_cpp PRIVATE
@@ -149,6 +151,7 @@ if(TARGET nlohmann_json::nlohmann_json)
   add_executable(monocular_replay_cpp
     tests/monocular_replay_cpp.cpp
     src/config.cpp
+    src/projection_anchor.cpp
     src/npy_loader.cpp
     src/projector.cpp
     src/kalman.cpp
@@ -189,4 +192,18 @@ if(TARGET nlohmann_json::nlohmann_json)
     $<$<CONFIG:Release>:-O3>
   )
   add_test(NAME m1_calibration_projector COMMAND test_m1_calibration_projector_cpp)
+
+  add_executable(test_m2_anchor_selection_cpp
+    tests/test_m2_anchor_selection_cpp.cpp
+    src/projection_anchor.cpp
+  )
+  target_include_directories(test_m2_anchor_selection_cpp PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${OpenCV_INCLUDE_DIRS}
+  )
+  target_compile_options(test_m2_anchor_selection_cpp PRIVATE
+    -Wall -Wextra -Wno-unused-parameter
+    $<$<CONFIG:Release>:-O3>
+  )
+  add_test(NAME m2_anchor_selection COMMAND test_m2_anchor_selection_cpp)
 endif()

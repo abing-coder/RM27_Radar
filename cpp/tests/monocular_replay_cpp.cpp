@@ -1,4 +1,5 @@
 #include "radar/config.hpp"
+#include "radar/projection_anchor.hpp"
 #include "radar/projector.hpp"
 #include "radar/tracker.hpp"
 #include "radar/types.hpp"
@@ -6,6 +7,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -56,7 +58,6 @@ int main(int argc, char** argv) {
     return 2;
   }
 
-  // Optional first-line config overrides via JSONL frame fields are applied before creating projector.
   std::vector<json> frames;
   std::string line;
   while (std::getline(ifs, line)) {
@@ -73,10 +74,22 @@ int main(int argc, char** argv) {
     if (ov.contains("calib_blue")) cfg.calib_blue = ov["calib_blue"].get<std::string>();
     if (ov.contains("map_mask")) cfg.map_mask = ov["map_mask"].get<std::string>();
     if (ov.contains("map_backup")) cfg.map_backup = ov["map_backup"].get<std::string>();
-    if (ov.contains("point_source")) cfg.point_source = ov["point_source"].get<std::string>();
+    if (ov.contains("point_source")) {
+      cfg.point_source = radar::normalize_point_source(
+          ov["point_source"].get<std::string>(), /*allow_sim_modes=*/true);
+    }
     if (ov.contains("car_x_ratio")) cfg.car_x_ratio = ov["car_x_ratio"].get<double>();
     if (ov.contains("car_y_ratio")) cfg.car_y_ratio = ov["car_y_ratio"].get<double>();
+    if (ov.contains("armor_x_ratio")) cfg.armor_x_ratio = ov["armor_x_ratio"].get<double>();
+    if (ov.contains("armor_y_ratio")) cfg.armor_y_ratio = ov["armor_y_ratio"].get<double>();
   }
+
+  radar::AnchorConfig acfg;
+  acfg.point_source = cfg.point_source;
+  acfg.car_x_ratio = cfg.car_x_ratio;
+  acfg.car_y_ratio = cfg.car_y_ratio;
+  acfg.armor_x_ratio = cfg.armor_x_ratio;
+  acfg.armor_y_ratio = cfg.armor_y_ratio;
 
   radar::FieldProjector projector(cfg);
   radar::VehicleTracker tracker(
@@ -112,26 +125,15 @@ int main(int argc, char** argv) {
 
     auto tracks = tracker.update(car_dets, timestamp_s);
     std::vector<int> decay_ids;
-    std::map<int, radar::Point2d> world_positions;
-    std::map<int, radar::Point2d> anchor_by_tid;
     for (radar::VehicleTrack* tr : tracks) {
       if (tr->state == radar::TrackState::CONFIRMED) {
         decay_ids.push_back(tr->track_id);
       }
-      if (!tr->observed) continue;
-      radar::Box mbox = tr->measurement_box();
-      // M0 baseline path intentionally reflects existing main/sim pipeline behavior before M2 fix.
-      double px = 0.5 * (mbox.x1 + mbox.x2);
-      double py = mbox.y1 + (mbox.y2 - mbox.y1) * cfg.car_y_ratio;
-      anchor_by_tid[tr->track_id] = radar::Point2d{px, py};
-      radar::Point2d map_xy = projector.project_image_point(px, py, img_w, img_h);
-      auto [disp, ref_xy] = projector.convert_map_point(map_xy);
-      tr->display_measurement = disp;
-      tr->world_measurement = ref_xy;
-      world_positions[tr->track_id] = ref_xy;
     }
 
+    // Collect same-frame armor detections BEFORE projection (never reuse stale last_armor_box).
     identity.begin_frame(decay_ids);
+    std::map<int, std::vector<radar::ArmorDetection>> same_frame_armors_by_tid;
     if (fj.contains("armor_evs")) {
       for (const auto& ej : fj["armor_evs"]) {
         radar::ArmorEvidence ev;
@@ -158,10 +160,42 @@ int main(int argc, char** argv) {
         if (ej.contains("box")) {
           const auto& ab = ej["box"];
           ev.box = radar::Box{ab[0].get<float>(), ab[1].get<float>(), ab[2].get<float>(), ab[3].get<float>()};
+          radar::ArmorDetection ad;
+          ad.class_name = ev.label;
+          ad.box = ev.box;
+          ad.confidence = static_cast<float>(ev.confidence);
+          same_frame_armors_by_tid[tid].push_back(ad);
         }
         if (is_official_2027_role(ev.label)) {
           identity.add_evidence(ev);
         }
+      }
+    }
+
+    // Project once per observed track using same-frame anchor selection and strict validity gate.
+    std::map<int, radar::Point2d> world_positions;
+    std::map<int, radar::AnchorSelection> anchor_by_tid;
+    std::map<int, radar::ProjectionDetail> proj_by_tid;
+    for (radar::VehicleTrack* tr : tracks) {
+      if (!tr->observed) continue;
+      radar::Box mbox = tr->measurement_box();
+      std::optional<radar::Box> same_armor;
+      if (auto ait = same_frame_armors_by_tid.find(tr->track_id); ait != same_frame_armors_by_tid.end()) {
+        if (auto best = radar::select_best_same_frame_armor(ait->second); best.has_value()) {
+          same_armor = best->box;
+        }
+      }
+      auto anchor = radar::select_projection_anchor(mbox, same_armor, acfg, img_w, img_h);
+      auto proj = projector.project_image_point_detailed(anchor.px.x, anchor.px.y, img_w, img_h);
+      anchor_by_tid[tr->track_id] = anchor;
+      proj_by_tid[tr->track_id] = proj;
+      if (proj.valid) {
+        tr->display_measurement = proj.display_xy;
+        tr->world_measurement = proj.referee_xy;
+        world_positions[tr->track_id] = proj.referee_xy;
+      } else {
+        tr->display_measurement.reset();
+        tr->world_measurement.reset();
       }
     }
 
@@ -174,6 +208,24 @@ int main(int argc, char** argv) {
       std::optional<radar::Point2d> filt_pt;
       std::optional<radar::Point2d> pred_pt;
       std::optional<radar::Point2d> pos_pt;
+      std::string layer = "unknown";
+      std::string reject_reason;
+      std::string fallback_reason;
+      std::string source_used = acfg.point_source;
+      json anchor_px_j = nullptr;
+
+      if (tr != nullptr) {
+        if (auto ait = anchor_by_tid.find(tr->track_id); ait != anchor_by_tid.end()) {
+          source_used = ait->second.source_used;
+          fallback_reason = ait->second.fallback_reason;
+          anchor_px_j = json::array({ait->second.px.x, ait->second.px.y});
+        }
+        if (auto pit = proj_by_tid.find(tr->track_id); pit != proj_by_tid.end()) {
+          layer = pit->second.layer;
+          reject_reason = pit->second.reject_reason;
+        }
+      }
+
       if (tr != nullptr && tr->observed && tr->world_measurement.has_value()) {
         raw_pt = *tr->world_measurement;
         filt_pt = slot.world_filter.update(*tr->world_measurement, timestamp_s);
@@ -190,21 +242,17 @@ int main(int argc, char** argv) {
       json tj = {
           {"state", state},
           {"track_id", tr ? json(tr->track_id) : json(nullptr)},
-          {"layer", "ground_or_elevated"},
+          {"layer", layer},
           {"valid", pos_pt.has_value() && state != "missing"},
-          {"reject_reason", ""},
-          {"fallback_reason", ""},
-          {"source_used", "car_bottom"},
+          {"reject_reason", reject_reason},
+          {"fallback_reason", fallback_reason},
+          {"source_used", source_used},
           {"raw_position_cm", point_json(raw_pt)},
           {"filtered_position_cm", point_json(filt_pt)},
           {"predicted_position_cm", point_json(pred_pt)},
           {"position_cm", point_json(pos_pt)},
+          {"anchor_px", anchor_px_j},
       };
-      if (tr && anchor_by_tid.count(tr->track_id)) {
-        tj["anchor_px"] = json::array({anchor_by_tid[tr->track_id].x, anchor_by_tid[tr->track_id].y});
-      } else {
-        tj["anchor_px"] = nullptr;
-      }
       targets_j[name] = std::move(tj);
     }
 
