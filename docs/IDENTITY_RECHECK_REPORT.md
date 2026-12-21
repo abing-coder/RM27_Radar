@@ -1,5 +1,7 @@
 # RMUC 2027 单目雷达站丢失重连与身份纠错交付报告（T0–T5）
 
+> **T5 后续复核**　T2 胜出项只验证固定轨迹。T4/T5 的 overlay 额外启用了低分重连限制与优先查询预算。T5 的 R3 实测为 77 → 22，481 → 426 为全场实测。第 5 节组均值及 P95 为各次统计量的平均，V_car 和 V_armor 含几何近似。新增两项合成反例、实拍分解与复现步骤见[重认任务书](GEMINI_IDENTITY_RECOVERY.md)。
+
 > 执行依据：`docs/GEMINI_IDENTITY_RECHECK.md`（T0 → T5）与 `AGENTS.md` 双分支维护约定。本仓库单目录依次维护 `main`（赛场）与 `sim/gazebo`（仿真），未使用额外 worktree、克隆、整分支互合、`git push` 或真实裁判硬件。
 > 硬件前提：**单台单目工业相机 + Intel NUC（无独立显卡，CPU / Arc iGPU + NPU OpenVINO）**，无双目、激光雷达或深度相机依赖。
 

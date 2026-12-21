@@ -533,7 +533,7 @@ python3 sim/scripts/generate_sim_assets.py
 | `bl_off_R_fus` / `cand_off_R_fus` | 83.4–87.7 | `3021/3217` → `2867/3017` | `0` → `0` | `3.00` → `3.19` | `0.9673` → `0.9669` | 0 / 0 |
 | `bl_off_R_leg` / `cand_off_R_leg` | 83.9–88.5 | `2583/3255` → `2469/3003` | `35` → `31` | `53.56` → `52.15` | `0.9424` → `0.9540` | 0 / 0 |
 
-  *注*：R4 基线单次 `300` 帧、T4 新增单次 `280` 帧（均 `>= 75 s`），跨帧数比较请以比率（`id_rec`/`k_rec`）与误差分布为准。`cand_hd_R_fus` 存在轻微副作用（敌方 `ge160`: `5` → `12`），`bl_hd_B_fus` 三次重复全部复现能量机关底座 `R1` 占槽（`235/243/240`），候选策略将其压至 `12/13/22`（下降 `93.5%`）。
+  *注*：R4 基线单次 `300` 帧、T4 新增单次 `280` 帧（均 `>= 75 s`），跨帧数比较请以比率（`id_rec`/`k_rec`）与误差分布为准。`cand_hd_R_fus` 存在轻微副作用（敌方 `ge160`: `5` → `12`），`bl_hd_B_fus` 三次敌方全体大错为 `235/243/240`，候选降至 `12/13/22`（总数下降 `93.5%`）。其中 R1 单独为 `234/231/240` → `12/12/18`。
 - **未调参盲测**（`sim/scripts/blind_crossing_2027.json` + 新增 `rm27_s98_hd_blind`：横向偏移 `±0.35 m`、偏航 `±2°`，单次 `280` 帧；*注*：`generate_sim_assets.py` 使用 `--scene-file` 时日志固定打印 `scene='rules_2027_8car'`，已核验 `eval.gt.jsonl` 实际起点与 `match_2027` 完全不同）：
   - 蓝方：`blind_B_bl` `K=868/973`、`ge160=6`、`mean=7.37 cm`、`id_rec=0.9435` → `blind_B_cand` `K=854/981`、**`ge160=0`**、**`mean=4.87 cm`**、`id_rec=0.9325`；
   - 红方：`blind_R_bl` `K=927/1024`、`ge160=0`、`mean=4.73 cm`、`id_rec=0.9430` → `blind_R_cand` `K=940/1033`、**`ge160=0`**、**`mean=4.58 cm`**、`id_rec=0.9464`。
@@ -545,6 +545,8 @@ python3 sim/scripts/generate_sim_assets.py
 
 ## 23. T5 Ultra 2025 双端回放一致性与交付报告
 
+**复核说明**　[T5 独立探针与下一轮任务](../docs/GEMINI_IDENTITY_RECOVERY.md)提供两组重认反例、一次持续投票阳性对照和六组视频配置。在仓库根目录用 `python3 docs/review/reacquisition_probe.py --help` 查看用法。加 `--check` 检查 T4/T5 候选，复核时可复现失败，默认运行仅展示结果。T4 组均值和 P95 分别是各次均值和各次 P95 的平均。旧日志 err_cm 已舍入到三位小数。车体可见性按中心射线和近似包围盒判定，装甲以朝向与估算宽度判定，均需另验局部遮挡。
+
 - 完整 T0–T5 双分支配对交付报告见 [IDENTITY_RECHECK_REPORT.md](../docs/IDENTITY_RECHECK_REPORT.md)（已加入 `configs/shared_monocular_manifest.json` 纯共享清单）。
 - 双端无 ROS Release `radar_vision_cpp` 对 `ultra2025_match.mp4` 起点 `0`、`1500`、`3000` 各 `150` 帧 × 默认关（`off`）/候选开（`cand`）× `--debug-delay-ms 0/25` 共 **24/24 组对比 `PARITY OK`**（`tol=0.01 cm`；`0` 为空场 `positive_slots=0`；`1500 off/cand` `positive_slots=569/470`；`3000 off/cand` `350/349`）。
-- 缺独立车心真值且 `1500 cand` 下 `R3` 活跃帧由 `142` 降至 `43`（`meas: 481 → 426`），默认开关继续保持关闭；全部 `configs/sim.yaml` 默认值不变。
+- 缺独立车心真值且 `1500 cand` 下 `R3` 活跃帧由 `142` 降至 `43`（R3 实测 `77 → 22`，全场实测 `481 → 426`），默认开关继续保持关闭；全部 `configs/sim.yaml` 默认值不变。
