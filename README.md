@@ -85,6 +85,10 @@ U4 严格 1-to-1 回放匹配与双端一致性复核（赛场默认开关全部
 - 同步纯共享 `tools/replay_identity_ablation.cpp`：`tracker_replay` 改用带虚列的严格 1-to-1 匈牙利 IoU 匹配，支持可选 `sim_position_cm`/`plate_team` 并输出 `tracker_replay_stats`（`unmatched_src_tracks`/`unmatched_replay_tracks`/`missing_sim_pos_dets`/`missing_plate_team_dets`）。
 - 核验通过：`main` 端 `reacquisition_probe.py --check` 退出 `0`，8 组 R4 离线回放与 `sim/gazebo` 达成 **`128/128 exact`**。`configs/competition.yaml` 默认值不变。
 
+U5 双端三片段实拍一致性与最终交付报告：
+- 双端 Release `ROS2=OFF` `radar_vision_cpp` 对 Ultra 2025 `0/1500/3000` 三片段 × `{off, Cand A, Cand B}` × `{delay=0, 25 ms}` 共 **36/36** 对比（18 组 `main==sim` + 18 组 `d0==d25`）全部 `PARITY OK`（`tol=0.01 cm`；`clip0` 空场 `positive_slots=0`，`clip1500`: `569/465/465`，`clip3000`: `350/258/258`）。
+- 全量校验：`main` Release CTest `ROS2=OFF/ON` 均为 `36/36`、clean conda pytest `144 passed`、ROS pytest `144 passed`、`monocular_probe.py` `6/6 OK`、离线模板预检通过、`configs/competition.yaml` 默认关闭检查通过（比赛配置预检预期触发 R2 缺少现场标定 sidecar 守卫）。完整 U0–U5 报告、反例、回退方案与未验证项见 [IDENTITY_RECOVERY_REPORT.md](docs/IDENTITY_RECOVERY_REPORT.md)。
+
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
 - `tools/dual_branch_sync_check.py`：只读核对 `main` 与 `sim/gazebo` 的纯共享文件 Git blob 一致性，支持 `--compare-replay` 逐帧比对两端回放输出。
