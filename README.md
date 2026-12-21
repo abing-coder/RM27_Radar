@@ -96,6 +96,10 @@ U4 选型去静默开关、评估口径修正与未见盲测（默认开关全�
 - 修正 `visibility_eval.py` 全场单次匹配、严格 `measured_targets.get(tgt)==tid` 及三维 `ArmorMountSpec` 射线遮挡（`mount_3d_raycast`），`sim_eval.py`/`analyze_sim_matrix.py` 保留未舍入 `err_lt_80`/`err_ge_160` 边界与合并加权统计。
 - 新增 0.02 m CAD 审计通过的无碰撞未见盲测 `sim/scripts/blind_holdout_u4_2027.json`（`min_xy=1.3968 m`）并完成 34 组配对动态 Gazebo 验证（全部 `drops=0`）：`rm27_s98_hd` 蓝 `ge160 718→130`、红 `B4 ge160 5→0`（`K/G 0.9381→0.9470`），未见盲测蓝 `ge160 69→24`（`K/G 0.8886→0.9127`），但 `offset`/旧盲测与未见盲测红方仍有小幅权衡（`ho_R ge160 0→2`），故默认保持关闭。
 
+U5 双端三片段实拍一致性与最终交付报告：
+- 双端 Release `ROS2=OFF` `radar_vision_cpp` 对 Ultra 2025 `0/1500/3000` 三片段 × `{off, Cand A, Cand B}` × `{delay=0, 25 ms}` 共 **36/36** 对比（18 组 `main==sim` + 18 组 `d0==d25`）全部 `PARITY OK`（`tol=0.01 cm`；`clip0` 空场 `positive_slots=0`，`clip1500`: `569/465/465`，`clip3000`: `350/258/258`）。
+- 全量校验：`sim/gazebo` Release CTest `ROS2=OFF/ON` 均为 `56/56`、clean conda pytest `323 passed, 1 skipped`、ROS pytest `319 passed, 5 skipped`、`monocular_probe.py` `6/6 OK`、`configs/sim.yaml` 预检通过。完整 U0–U5 报告、反例、回退方案与未验证项见 [IDENTITY_RECOVERY_REPORT.md](docs/IDENTITY_RECOVERY_REPORT.md)。
+
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
 - `tools/dual_branch_sync_check.py`：只读核对 `main` 与 `sim/gazebo` 的纯共享文件 Git blob 一致性，支持 `--compare-replay` 逐帧比对两端回放输出。
