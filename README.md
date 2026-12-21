@@ -63,6 +63,10 @@ T0–T1 丢失重连保护、按标签新鲜度与陈旧占槽释放（默认全
 - 同步纯共享 `cpp/tests/test_t0_identity_reacquisition_cpp.cpp` 与 `tests/test_t0_identity_reacquisition.py`，覆盖低置信度 `LOST` 重连占槽饿死挑战者、错号刷新原身份新鲜度及 `monocular_replay_cpp` 读取 YAML `algorithm.identity.*`。
 - `VehicleTrackerOptions`、`armor_roi.priority_reacq_budget`（默认 `0`）与 `IdentityOptions` 新开关默认全关闭；`docs/review/replay_identity_age.cpp` 基线回放继续与 `docs/review/r4_identity_age.json` 逐字节一致。
 
+T2 单因素与双端离线身份消融：
+- 新增纯共享 `tools/replay_identity_ablation.cpp`（`dual_branch=128/128 exact`），仿真端评估脚本 `sim/scripts/eval_t2_identity_ablation.py` 仅保留在 `sim/gazebo`。
+- 最佳组合 `COMBO_challenger_revoke_lowonly`（`per_label_freshness + release_stale_on_challenger + revoke_unverified_reacq + reset_filter_on_track_switch + suspicious_reacq_lost_seconds=0.0`）通过全部 6 项 T2 离线门槛（`8g E: K=7831, ge160=33, mean=5.100 cm, maxWB=4f, hoB_R1 K=178`，零主机位/己方损失）；默认值维持关闭。
+
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
 - `tools/dual_branch_sync_check.py`：只读核对 `main` 与 `sim/gazebo` 的纯共享文件 Git blob 一致性，支持 `--compare-replay` 逐帧比对两端回放输出。

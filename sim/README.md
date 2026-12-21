@@ -493,3 +493,11 @@ python3 sim/scripts/generate_sim_assets.py
 ## 19. T0–T1 丢失重连保护、按标签新鲜度与陈旧占槽释放
 
 - 同步纯共享 `tracker.{hpp,cpp}`、`monocular_replay_cpp.cpp`、`test_t0_identity_reacquisition_cpp.cpp` 与 `test_t0_identity_reacquisition.py`，并在仿真端 `config.{hpp,cpp}`、`pipeline.cpp`（含 `reset_tracking_state()` 与 `priority_reacq_budget`）及 `cpp/CMakeLists.txt` 对齐接线；全部新开关默认关闭。
+
+---
+
+## 20. T2 单因素与双端离线身份消融
+
+- 新增纯共享 `tools/replay_identity_ablation.cpp`（支持 `identity_only` 与 `tracker_replay` 两种模式，无 GT 输入）及仿真端 `sim/scripts/eval_t2_identity_ablation.py`。
+- 8 组 R4 运行 × 16 组消融行双端字节级一致（`dual_branch=128/128 exact`），基线与三档超时均逐字节对齐 `docs/review/r4_identity_age.json`。
+- **`COMBO_challenger_revoke_lowonly`**（`per_label_freshness + release_stale_on_challenger + revoke_unverified_reacq + reset_filter_on_track_switch + suspicious_reacq_lost_seconds=0.0`）**同时通过全部 6 项 T2 离线门槛**（敌方 8 组 `K=7831` vs `7668`、`ge160=33` vs `239`、`mean=5.100` vs `11.955 cm`、`lost=8`、`newB=0`、`maxWB=4f` vs `234f`、`patB=2915`、`patR=3021`、`hoR=999`、`hoB_R1=178` vs `7`、己方零损失）。默认开关仍保持关闭，待 T4 端到端 Gazebo 与盲测复核。
