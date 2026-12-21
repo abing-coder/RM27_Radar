@@ -8,6 +8,8 @@
 
 ## 单目定位与双分支同步
 
+**T5 独立复核**见 [单目重认测试与 Gemini U0–U5 任务书](docs/GEMINI_IDENTITY_RECOVERY.md)。T4/T5 在 T2 固定轨迹候选上另加低分重连限制。实拍 R3 活跃帧从 142 降至 43，实测从 77 降至 22。旧身份撤销后仍可无新装甲重新确认。T1 增强继续默认关闭。运行 `python3 docs/review/reacquisition_probe.py --help` 查看离线探针，复现和依赖见任务书。无实拍真值，输出数不能代表正确率。
+
 **R4 身份复核**见 [固定轨迹回放与 Gemini 下一轮任务书](docs/GEMINI_IDENTITY_RECHECK.md)。换机位蓝巡的 235 次敌方大误差中，234 次来自 R1 长期错绑。单设 3 s 超时使八组敌方 80 cm 内准确输出从 7668 降至 7542，默认超时保持关闭。旧可见性统计依赖已有检测，不能作为召回率。离线探针仅用于复核，不影响启动和发布。
 
 **M6 独立复核**见 [同视频对照与 Gemini 下一轮任务书](docs/GEMINI_MONOCULAR_RECHECK.md)。使用配套蓝方标定回放 Ultra 2025 第 1500–1649 帧，双端 481 个实测原始坐标一致，滤波结果受处理时间影响。开场 150 帧没有装甲输出。两段均缺独立车心真值。用 `python3 docs/review/monocular_video_audit.py --help` 查看离线复核工具，依赖 Python 3、PyYAML、本地基线和配套录像。此次保留原定位默认值。

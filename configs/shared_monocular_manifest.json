@@ -22,6 +22,8 @@
     "docs/images/ultra2025_operator_view.jpg",
     "docs/GEMINI_MONOCULAR_RECHECK.md",
     "docs/GEMINI_IDENTITY_RECHECK.md",
+    "docs/GEMINI_IDENTITY_RECOVERY.md",
+    "docs/review/reacquisition_probe.py",
     "docs/review/replay_identity_age.cpp",
     "docs/review/monocular_video_audit.py",
     "docs/review/monocular_probe.py",
