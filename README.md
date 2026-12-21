@@ -70,7 +70,12 @@ T5 Ultra 2025 双端回放一致性与交付报告：
 - 双端无 ROS Release `radar_vision_cpp` 对 Ultra 2025 `0/1500/3000` 三片段 × 默认关/候选开 × `delay=0/25` 共 24/24 对比全部 `PARITY OK`（`tol=0.01 cm`；`0` 为空场 `positive_slots=0`，`1500/3000` 强制 `--require-positive`，`1500 off/cand` `positive_slots=569/470`，`3000 off/cand` `350/349`）。因缺独立车心真值且 `1500 cand` 下 `R3` 活跃帧由 `142` 降至 `43`，`configs/competition.yaml` 默认保持关闭；完整 T0–T5 汇总、反例、回退命令与未验证项见 [IDENTITY_RECHECK_REPORT.md](docs/IDENTITY_RECHECK_REPORT.md)。
 
 U0 身份撤销复活与单票抢槽前置行为测试（见 [GEMINI_IDENTITY_RECOVERY.md](docs/GEMINI_IDENTITY_RECOVERY.md)）：
-- 新增纯共享 `cpp/tests/test_u0_identity_recovery_cpp.cpp`（暂仅编译为可执行目标、U1–U2 修复后接入 CTest），参数化覆盖赛场/仿真双门限、红蓝角色互换、同帧重复装甲、跳帧、超时边界、短遮挡、同号交叉、换色、未调度 vs 空查询、第三轨抢列与默认关闭路径。修复前 `reacquisition_probe.py --check` 退出 `1`（`reissued_without_plate: [18, 20, 22, 24]`, `one_vote_takeover: [20, 21, 22, 23, 24]`），`test_u0_identity_recovery_cpp --mode enabled` 退出 `1`。
+- 新增纯共享 `cpp/tests/test_u0_identity_recovery_cpp.cpp`（修复后已接入 CTest `u0_identity_recovery`），参数化覆盖赛场/仿真双门限、红蓝角色互换、同帧重复装甲、跳帧、超时边界、短遮挡、同号交叉、换色、未调度 vs 空查询、第三轨抢列与默认关闭路径。修复前 `reacquisition_probe.py --check` 退出 `1`（`reissued_without_plate: [18, 20, 22, 24]`, `one_vote_takeover: [20, 21, 22, 23, 24]`），`test_u0_identity_recovery_cpp --mode enabled` 退出 `1`。
+
+U1–U2 按标签撤销边界与竞争者五项验证（全部开关默认关闭）：
+- `IdentityTrackState` 维护 `revoked_at_frame`/`post_revoke_*`/`label_recent_frames`，撤销后禁止同帧/空帧/重复帧借旧票或槽位奖励复活，重认须经 `confirm_hits` 个不同新帧。
+- `release_stale_on_challenger` 释放陈旧持有者前须通过颜色一致、新鲜、多帧独立计数（`>= max(challenger_min_frames, confirm_hits)`）、分数/可确认与可达/分配资格五项检查，阻止单票踢走持有者或空帧抢槽。
+- 核验通过：`reacquisition_probe.py --check` 退出 `0`、`test_u0_identity_recovery_cpp` 双模式通过、`r4_identity_age.json` 默认关闭逐字节一致、CTest `35/35`。`configs/competition.yaml` 默认值不变。
 
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。

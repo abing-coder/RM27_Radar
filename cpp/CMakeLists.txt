@@ -365,3 +365,4 @@ target_compile_options(test_u0_identity_recovery_cpp PRIVATE
   -Wall -Wextra -Wno-unused-parameter
   $<$<CONFIG:Release>:-O3>
 )
+add_test(NAME u0_identity_recovery COMMAND test_u0_identity_recovery_cpp --mode enabled)
