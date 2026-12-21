@@ -540,3 +540,11 @@ python3 sim/scripts/generate_sim_assets.py
 - **同权重异车型控变量隔离**（同用仓库默认 OpenVINO 权重、`rm27_s98_hd_offset`、`40` 帧）：`iso_cad_def_{B,R}` `match=0.3725/0.2192`、`id_rec=0.0065/0.0000`（`K=1/140, 0/141`）；`iso_sh26_def_{B,R}` `match=0.4422/0.3067`、`id_rec=0.0068/0.0000`（`K=1/144, 0/132`，`eff_fps=0.19 Hz`）。证明默认权重在两款车体上均严重域差失效（`cad_mat` 匹配率低 `0.07–0.09`）；`neural_v1` 绑定 `shared_2026`，其在 `cad_mat` 上的缺口如实保留。
 - **3×3 规则回放**（`delay ∈ {0, 130, 200} ms × loss ∈ {0, 1%, 3%}`, `seed=42`）：`bl_hd_B_fus_2`、`cand_hd_B_fus_1`、`pat_B_fus_1_60s`、`cand_off_B_fus_1` 及 4 组盲测全部解锁双倍易伤 `1` 次（`30.0 s`），对手并集易伤时长范围 `73.125–82.917 s`（丢包 `0–13` 次）。
 - **同帧序号叠图**：已基于 `bl_hd_B_fus_2`（`243` 次大错）与 `cand_hd_B_fus_1`（`12` 次大错）生成 `compare_seq_{025,040,120}.png`（二者为独立仿真运行，时间戳相差 `0.07–0.84 s`；`seq=40` 基线 `R1=230.8 cm` 卡在底座而真车标 `unmatched_col`，候选恢复至 `1.8 cm`；`seq=120` 基线仍误测 `247.7 cm`，候选保持 `occlusion_hold`）。
+
+---
+
+## 23. T5 Ultra 2025 双端回放一致性与交付报告
+
+- 完整 T0–T5 双分支配对交付报告见 [IDENTITY_RECHECK_REPORT.md](../docs/IDENTITY_RECHECK_REPORT.md)（已加入 `configs/shared_monocular_manifest.json` 纯共享清单）。
+- 双端无 ROS Release `radar_vision_cpp` 对 `ultra2025_match.mp4` 起点 `0`、`1500`、`3000` 各 `150` 帧 × 默认关（`off`）/候选开（`cand`）× `--debug-delay-ms 0/25` 共 **24/24 组对比 `PARITY OK`**（`tol=0.01 cm`；`0` 为空场 `positive_slots=0`；`1500 off/cand` `positive_slots=569/470`；`3000 off/cand` `350/349`）。
+- 缺独立车心真值且 `1500 cand` 下 `R3` 活跃帧由 `142` 降至 `43`（`meas: 481 → 426`），默认开关继续保持关闭；全部 `configs/sim.yaml` 默认值不变。
