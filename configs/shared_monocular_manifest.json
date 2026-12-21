@@ -46,6 +46,7 @@
     "cpp/tests/test_m3_filter_and_blindzone_cpp.cpp",
     "cpp/tests/test_r1_media_time_and_funnel_cpp.cpp",
     "cpp/tests/test_t0_identity_reacquisition_cpp.cpp",
+    "cpp/tests/test_u0_identity_recovery_cpp.cpp",
     "python/calibration_solver.py",
     "python/launch_policy.py",
     "python/preflight_check.py",

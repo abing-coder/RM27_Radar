@@ -346,3 +346,22 @@ target_compile_options(test_t0_identity_reacquisition_cpp PRIVATE
   $<$<CONFIG:Release>:-O3>
 )
 add_test(NAME t0_identity_reacquisition_enabled COMMAND test_t0_identity_reacquisition_cpp --mode enabled)
+
+add_executable(test_u0_identity_recovery_cpp
+  tests/test_u0_identity_recovery_cpp.cpp
+  src/tracker.cpp
+  src/kalman.cpp
+  src/blind_zone.cpp
+)
+target_include_directories(test_u0_identity_recovery_cpp PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${OpenCV_INCLUDE_DIRS}
+)
+target_link_libraries(test_u0_identity_recovery_cpp PRIVATE
+  ${OpenCV_LIBS}
+  Eigen3::Eigen
+)
+target_compile_options(test_u0_identity_recovery_cpp PRIVATE
+  -Wall -Wextra -Wno-unused-parameter
+  $<$<CONFIG:Release>:-O3>
+)
