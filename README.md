@@ -78,6 +78,9 @@ T4 跨机位动态 Gazebo 验收、盲测与异车型隔离（仅仿真端，详
 T5 Ultra 2025 双端回放一致性与交付报告：
 - 双端无 ROS Release `radar_vision_cpp` 对 Ultra 2025 `0/1500/3000` 三片段 × 默认关/候选开 × `delay=0/25` 共 24/24 对比全部 `PARITY OK`（`tol=0.01 cm`；`0` 为空场 `positive_slots=0`，`1500/3000` 强制 `--require-positive`，`1500 off/cand` `positive_slots=569/470`，`3000 off/cand` `350/349`）。因缺独立车心真值且 `1500 cand` 下 `R3` 活跃帧由 `142` 降至 `43`，默认保持关闭；完整 T0–T5 汇总、反例、回退命令与未验证项见 [IDENTITY_RECHECK_REPORT.md](docs/IDENTITY_RECHECK_REPORT.md)。
 
+U0 身份撤销复活与单票抢槽前置行为测试（见 [GEMINI_IDENTITY_RECOVERY.md](docs/GEMINI_IDENTITY_RECOVERY.md)）：
+- 同步纯共享 `cpp/tests/test_u0_identity_recovery_cpp.cpp`（暂仅编译为可执行目标、U1–U2 修复后接入 CTest），修复前 `reacquisition_probe.py --check` 退出 `1`（`reissued_without_plate: [18, 20, 22, 24]`, `one_vote_takeover: [20, 21, 22, 23, 24]`），`test_u0_identity_recovery_cpp --mode enabled` 退出 `1`（`48` 处失败）。
+
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
 - `tools/dual_branch_sync_check.py`：只读核对 `main` 与 `sim/gazebo` 的纯共享文件 Git blob 一致性，支持 `--compare-replay` 逐帧比对两端回放输出。

@@ -550,3 +550,10 @@ python3 sim/scripts/generate_sim_assets.py
 - 完整 T0–T5 双分支配对交付报告见 [IDENTITY_RECHECK_REPORT.md](../docs/IDENTITY_RECHECK_REPORT.md)（已加入 `configs/shared_monocular_manifest.json` 纯共享清单）。
 - 双端无 ROS Release `radar_vision_cpp` 对 `ultra2025_match.mp4` 起点 `0`、`1500`、`3000` 各 `150` 帧 × 默认关（`off`）/候选开（`cand`）× `--debug-delay-ms 0/25` 共 **24/24 组对比 `PARITY OK`**（`tol=0.01 cm`；`0` 为空场 `positive_slots=0`；`1500 off/cand` `positive_slots=569/470`；`3000 off/cand` `350/349`）。
 - 缺独立车心真值且 `1500 cand` 下 `R3` 活跃帧由 `142` 降至 `43`（R3 实测 `77 → 22`，全场实测 `481 → 426`），默认开关继续保持关闭；全部 `configs/sim.yaml` 默认值不变。
+
+---
+
+## 24. U0 身份撤销复活与单票抢槽前置行为测试
+
+- 同步纯共享 `cpp/tests/test_u0_identity_recovery_cpp.cpp` 与 `configs/shared_monocular_manifest.json`（修复前暂未加入 `add_test`，待 U1–U2 完成后接入 CTest）。
+- 修复前 `reacquisition_probe.py --check` 在 `sim/gazebo@a7ae1ac` 退出 `1`（`reissued_without_plate: [18, 20, 22, 24]`, `one_vote_takeover: [20, 21, 22, 23, 24]`），`test_u0_identity_recovery_cpp --mode enabled` 退出 `1`（`48` 处失败，含撤销后旧票复活与单票竞争抢槽），默认关闭模式保持通过。
