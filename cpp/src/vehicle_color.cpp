@@ -274,6 +274,10 @@ VehicleColorMemory::VehicleColorMemory(const RadarConfig& cfg)
       switch_confirmation_count_(std::max(1, cfg.vehicle_color.switch_confirmation_count)),
       single_bar_confirmation_count_(std::max(1, cfg.vehicle_color.single_bar_confirmation_count)),
       compact_pair_confirmation_count_(std::max(1, cfg.vehicle_color.compact_pair_confirmation_count)),
+      compact_pair_window_enabled_(cfg.vehicle_color.compact_pair_window_enabled),
+      compact_pair_window_frames_(std::max(1, cfg.vehicle_color.compact_pair_window_frames)),
+      compact_pair_window_min_hits_(std::max(1, cfg.vehicle_color.compact_pair_window_min_hits)),
+      compact_pair_window_require_model_agreement_(cfg.vehicle_color.compact_pair_window_require_model_agreement),
       model_only_confirmation_count_(std::max(1, cfg.vehicle_color.model_only_confirmation_count)),
       model_only_min_confidence_(std::clamp(cfg.vehicle_color.model_only_min_confidence, 0.0, 1.0)),
       model_only_max_conflicting_light_confidence_(
@@ -285,7 +289,13 @@ VehicleColorMemory::TrackEntry* VehicleColorMemory::find_track(double cx, double
                                                                int current_frame) {
   tracks_.erase(
       std::remove_if(tracks_.begin(), tracks_.end(),
-                     [&](const TrackEntry& t) { return current_frame - t.last_seen_frame > max_missed_frames_; }),
+                     [&](const TrackEntry& t) {
+                       const int keep = (compact_pair_window_enabled_ && t.committed_color == '\0' &&
+                                         !t.compact_window.empty())
+                                            ? std::max(max_missed_frames_, compact_pair_window_frames_)
+                                            : max_missed_frames_;
+                       return current_frame - t.last_seen_frame > keep;
+                     }),
       tracks_.end());
 
   double max_d2 = max_center_distance_ * max_center_distance_;
@@ -297,7 +307,11 @@ VehicleColorMemory::TrackEntry* VehicleColorMemory::find_track(double cx, double
     if (t.updated_frame == current_frame) continue;
     if (t.number != number) continue;
     int gap = current_frame - t.last_seen_frame;
-    if (gap <= 0 || gap > max_missed_frames_) continue;
+    const int keep = (compact_pair_window_enabled_ && t.committed_color == '\0' &&
+                      !t.compact_window.empty())
+                         ? std::max(max_missed_frames_, compact_pair_window_frames_)
+                         : max_missed_frames_;
+    if (gap <= 0 || gap > keep) continue;
     if (t.w <= 1.0 || t.h <= 1.0) continue;
     if (std::abs(w - t.w) / t.w > max_size_change_ratio_) continue;
     if (std::abs(h - t.h) / t.h > max_size_change_ratio_) continue;
@@ -377,11 +391,64 @@ std::tuple<std::string, bool, bool> VehicleColorMemory::resolve(const std::strin
     }
   }
 
-  if (reliable == '\0' || track->committed_color == reliable) {
+  const bool use_compact_window =
+      compact_pair_window_enabled_ && kind == "compact_pair" && track->committed_color == '\0';
+  if (use_compact_window) {
+    // Prune expired votes outside compact_pair_window_frames_.
+    track->compact_window.erase(
+        std::remove_if(track->compact_window.begin(), track->compact_window.end(),
+                       [&](const std::pair<int, char>& e) {
+                         return (current_frame - e.first) > compact_pair_window_frames_;
+                       }),
+        track->compact_window.end());
+    track->candidate_color = '\0';
+    track->candidate_count = 0;
+    track->candidate_required_count = 0;
+    if (raw_light == 'R' || raw_light == 'B') {
+      const bool agree_ok =
+          !compact_pair_window_require_model_agreement_ ||
+          (model_color == '\0') || (raw_light == model_color);
+      if (!agree_ok) {
+        track->compact_window.clear();
+      } else {
+        bool color_conflict = false;
+        for (const auto& [wf, wc] : track->compact_window) {
+          (void)wf;
+          if (wc != raw_light) {
+            color_conflict = true;
+            break;
+          }
+        }
+        if (color_conflict) {
+          track->compact_window.clear();
+        } else {
+          bool already_seen = false;
+          for (const auto& [wf, wc] : track->compact_window) {
+            (void)wc;
+            if (wf == current_frame) {
+              already_seen = true;
+              break;
+            }
+          }
+          if (!already_seen) {
+            track->compact_window.emplace_back(current_frame, raw_light);
+          }
+          if (static_cast<int>(track->compact_window.size()) >= compact_pair_window_min_hits_) {
+            track->committed_color = raw_light;
+            track->compact_window.clear();
+          }
+        }
+      }
+    }
+  } else if (reliable == '\0' || track->committed_color == reliable) {
     track->candidate_color = '\0';
     track->candidate_count = 0;
     track->candidate_required_count = 0;
   } else {
+    if (compact_pair_window_enabled_ && raw_light != '\0' && !track->compact_window.empty() &&
+        track->compact_window.back().second != raw_light) {
+      track->compact_window.clear();
+    }
     int ev_req = confirmation_count_;
     if (kind == "model_only") ev_req = model_only_confirmation_count_;
     else if (kind == "compact_pair") ev_req = compact_pair_confirmation_count_;

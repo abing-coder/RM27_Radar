@@ -101,6 +101,7 @@ int main(int argc, char** argv) {
   vt_opts.max_lost_low_reacq_seconds = cfg.vehicle_tracker.max_lost_low_reacq_seconds;
   vt_opts.lost_low_reacq_max_cost = cfg.vehicle_tracker.lost_low_reacq_max_cost;
   vt_opts.suspicious_reacq_lost_seconds = cfg.vehicle_tracker.suspicious_reacq_lost_seconds;
+  vt_opts.low_conf_position_keep_max_cost = cfg.vehicle_tracker.low_conf_position_keep_max_cost;
 
   if (!frames.empty() && frames.front().contains("config_overrides")) {
     const auto& ov = frames.front()["config_overrides"];
@@ -200,6 +201,10 @@ int main(int argc, char** argv) {
     }
     if (ov.contains("suspicious_reacq_lost_seconds")) {
       vt_opts.suspicious_reacq_lost_seconds = std::max(0.0, ov["suspicious_reacq_lost_seconds"].get<double>());
+    }
+    if (ov.contains("low_conf_position_keep_max_cost")) {
+      vt_opts.low_conf_position_keep_max_cost =
+          std::max(0.0, ov["low_conf_position_keep_max_cost"].get<double>());
     }
   }
 

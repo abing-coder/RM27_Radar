@@ -89,6 +89,8 @@ RadarConfig load_radar_config(const std::string& path) {
           std::max(0.0, read_or(vt, "lost_low_reacq_max_cost", 0.55));
       cfg.vehicle_tracker.suspicious_reacq_lost_seconds =
           std::max(0.0, read_or(vt, "suspicious_reacq_lost_seconds", 0.8));
+      cfg.vehicle_tracker.low_conf_position_keep_max_cost =
+          std::max(0.0, read_or(vt, "low_conf_position_keep_max_cost", 0.0));
     }
     if (auto ar = alg["armor_roi"]) {
       cfg.armor_roi.size = read_or(ar, "size", 320);
@@ -200,6 +202,13 @@ RadarConfig load_radar_config(const std::string& path) {
     cfg.vehicle_color.switch_confirmation_count = read_or(vc, "switch_confirmation_count", 5);
     cfg.vehicle_color.single_bar_confirmation_count = read_or(vc, "single_bar_confirmation_count", 5);
     cfg.vehicle_color.compact_pair_confirmation_count = read_or(vc, "compact_pair_confirmation_count", 5);
+    cfg.vehicle_color.compact_pair_window_enabled = read_or(vc, "compact_pair_window_enabled", false);
+    cfg.vehicle_color.compact_pair_window_frames =
+        std::max(1, read_or(vc, "compact_pair_window_frames", 8));
+    cfg.vehicle_color.compact_pair_window_min_hits =
+        std::max(1, read_or(vc, "compact_pair_window_min_hits", 3));
+    cfg.vehicle_color.compact_pair_window_require_model_agreement =
+        read_or(vc, "compact_pair_window_require_model_agreement", true);
     cfg.vehicle_color.model_only_confirmation_count = read_or(vc, "model_only_confirmation_count", 5);
     cfg.vehicle_color.model_only_min_confidence = read_or(vc, "model_only_min_confidence", 0.75);
     cfg.vehicle_color.model_only_max_conflicting_light_confidence =

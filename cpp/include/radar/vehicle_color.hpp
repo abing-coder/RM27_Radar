@@ -45,6 +45,7 @@ class VehicleColorMemory {
     Box box;
     int last_seen_frame = -1;
     int updated_frame = -1;
+    std::vector<std::pair<int, char>> compact_window;
   };
 
   TrackEntry* find_track(double cx, double cy, double w, double h, const Box& box,
@@ -58,6 +59,10 @@ class VehicleColorMemory {
   int switch_confirmation_count_;
   int single_bar_confirmation_count_;
   int compact_pair_confirmation_count_;
+  bool compact_pair_window_enabled_;
+  int compact_pair_window_frames_;
+  int compact_pair_window_min_hits_;
+  bool compact_pair_window_require_model_agreement_;
   int model_only_confirmation_count_;
   double model_only_min_confidence_;
   double model_only_max_conflicting_light_confidence_;

@@ -36,6 +36,7 @@ struct RadarConfig {
     double max_lost_low_reacq_seconds = 0.6;
     double lost_low_reacq_max_cost = 0.55;
     double suspicious_reacq_lost_seconds = 0.8;
+    double low_conf_position_keep_max_cost = 0.0;
   } vehicle_tracker;
 
   struct {
@@ -129,6 +130,10 @@ struct RadarConfig {
     int switch_confirmation_count = 5;
     int single_bar_confirmation_count = 5;
     int compact_pair_confirmation_count = 5;
+    bool compact_pair_window_enabled = false;
+    int compact_pair_window_frames = 8;
+    int compact_pair_window_min_hits = 3;
+    bool compact_pair_window_require_model_agreement = true;
     int model_only_confirmation_count = 5;
     double model_only_min_confidence = 0.75;
     double model_only_max_conflicting_light_confidence = 0.4;

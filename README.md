@@ -86,6 +86,10 @@ U1–U2 按标签撤销边界与竞争者五项验证（全部开关默认关闭
 - `release_stale_on_challenger` 释放陈旧持有者前须通过颜色一致、新鲜、多帧独立计数（`>= max(challenger_min_frames, confirm_hits)`）、分数/可确认与可达/分配资格五项检查，阻止单票踢走持有者或空帧抢槽。
 - 核验通过：`reacquisition_probe.py --check` 退出 `0`、`test_u0_identity_recovery_cpp` 双模式通过、`r4_identity_age.json` 默认关闭逐字节一致、CTest `55/55`；Ultra 2025 `1500` 消除虚假复活后 `identity`/`full` 同为 `R3: 21/17/112/38`（`off` 维持 `77/65/8/142`，`color3` 为 `52/17/81/69`）。
 
+U3 位置续跟与身份授权解耦及时间窗 `compact_pair` 复核（全部默认关闭）：
+- `VehicleTrackerOptions` 新增 `low_conf_position_keep_max_cost`（默认 `0.0`），超 `max_lost_low_reacq_seconds` 后仅在极紧代价内续跟位置并置 `reacq_unverified=true`；`VehicleColorMemory` 新增 `compact_pair_window_{enabled,frames,min_hits,require_model_agreement}`（默认关闭，错色或模型冲突立即清窗）。
+- 同步纯共享 CTest `u3_color_and_reacq`（`sim/gazebo` CTest `56/56` 通过）。Ultra 2025 `1500–1649` 双端 `pos_keep_cwin` 零差通过（`433` 实测，`R3: 23/17/110/40`，`B4=122`, `R1=147`, `R4=141`）；无独立 GT，禁止以活跃数替代身份正确率。
+
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
 - `tools/dual_branch_sync_check.py`：只读核对 `main` 与 `sim/gazebo` 的纯共享文件 Git blob 一致性，支持 `--compare-replay` 逐帧比对两端回放输出。

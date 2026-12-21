@@ -565,3 +565,10 @@ python3 sim/scripts/generate_sim_assets.py
 - `cpp/include/radar/tracker.hpp` 与 `cpp/src/tracker.cpp` 新增 `revoke_label`、`count_recent_distinct_frames`、`revoked_at_frame`/`post_revoke_*`/`label_recent_frames` 及 `last_confirm_step_frame`，区分首次确认、短遮挡保持、撤销后重认与竞争换绑；`u0_identity_recovery` 已接入 CTest（`ROS2=OFF` `55/55` 通过）。
 - `reacquisition_probe.py --check` 退出 **`0`**（`reissued_without_plate: []`, `one_vote_takeover: []`, `sustained_takeover: [20, 21, 22, 23, 24]`）；`r4_identity_age.json` 默认关闭逐字节一致。
 - 修复后重跑 Ultra 2025 `1500–1649` 七组对照（无独立 GT，仅报状态计数）：`ultra1500`/`challenge` 维持 `all_meas=481, R3=77/65/8/142`；消除第 34 帧虚假复活后 `identity` 与 `full` 均收敛为 `all_meas=425, R3=21/17/112/38`；`restrict` `428, 24/24/102/48`；`fresh` `404, 0/0/150/0`；`color3` `462, 52/17/81/69`。
+
+---
+
+## 26. U3 位置续跟与身份授权解耦及时间窗 `compact_pair` 复核（默认全关闭）
+
+- 同步 `tracker.{hpp,cpp}`（`low_conf_position_keep_max_cost`，默认 `0.0`）、`vehicle_color.{hpp,cpp}`（`compact_pair_window_{enabled,frames,min_hits,require_model_agreement}`，默认关闭）、`config.{hpp,cpp}`、`pipeline.cpp`（含 `reset_tracking_state()`）、`monocular_replay_cpp.cpp`、`replay_identity_ablation.cpp` 与 CTest `u3_color_and_reacq`（`56/56` 通过）。
+- Ultra 2025 `1500–1649` 对照（无独立 GT）：`off`/`challenge` `481 (R3: 77/65/8/142)`，`identity`/`full`/`pos_keep` `425 (R3: 21/17/112/38)`，`restrict` `428 (24/24/102/48)`，`pos_keep_cwin`/`id_only_cwin` **`433 (R3: 23/17/110/40, B4=122, R1=147, R4=141)`**，双端 `pos_keep_cwin` 对比通过。

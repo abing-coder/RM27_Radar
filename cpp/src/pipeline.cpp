@@ -50,7 +50,8 @@ RadarVisionPipeline::RadarVisionPipeline(const RadarConfig& cfg)
                    cfg.vehicle_tracker.restrict_lost_low_conf_reacq,
                    cfg.vehicle_tracker.max_lost_low_reacq_seconds,
                    cfg.vehicle_tracker.lost_low_reacq_max_cost,
-                   cfg.vehicle_tracker.suspicious_reacq_lost_seconds}) {
+                   cfg.vehicle_tracker.suspicious_reacq_lost_seconds,
+                   cfg.vehicle_tracker.low_conf_position_keep_max_cost}) {
   // Official 2027 radar roster (R/B x 1, 3, 4, 7) strictly enforced at IdentityManager layer
   if (!cfg.sim_dotmatrix_dir.empty()) {
     sim_reader_ = std::make_unique<SimDotMatrix>(cfg.sim_dotmatrix_dir);
@@ -90,14 +91,18 @@ RadarVisionPipeline::RadarVisionPipeline(const RadarConfig& cfg)
       cfg.identity.release_stale_on_challenger ||
       cfg.identity.revoke_unverified_reacq ||
       cfg.identity.filter_unconfirmable_confirmed_when_stale ||
-      cfg.armor_roi.priority_reacq_budget > 0) {
+      cfg.armor_roi.priority_reacq_budget > 0 ||
+      cfg.vehicle_tracker.low_conf_position_keep_max_cost > 0.0 ||
+      cfg.vehicle_color.compact_pair_window_enabled) {
     std::cerr << "[IdentityT1] restrict_lost_low=" << cfg.vehicle_tracker.restrict_lost_low_conf_reacq
+              << " pos_keep_cost=" << cfg.vehicle_tracker.low_conf_position_keep_max_cost
               << " per_label=" << cfg.identity.per_label_freshness
               << " challenger=" << cfg.identity.release_stale_on_challenger
               << " revoke_reacq=" << cfg.identity.revoke_unverified_reacq
               << " filter_stale=" << cfg.identity.filter_unconfirmable_confirmed_when_stale
               << " reset_sw=" << cfg.identity.reset_filter_on_track_switch
-              << " prio_budget=" << cfg.armor_roi.priority_reacq_budget << "\n";
+              << " prio_budget=" << cfg.armor_roi.priority_reacq_budget
+              << " cp_win=" << cfg.vehicle_color.compact_pair_window_enabled << "\n";
   }
   identity_ = std::make_unique<IdentityManager>(
       names,
@@ -139,7 +144,8 @@ void RadarVisionPipeline::reset_tracking_state() {
           cfg_.vehicle_tracker.restrict_lost_low_conf_reacq,
           cfg_.vehicle_tracker.max_lost_low_reacq_seconds,
           cfg_.vehicle_tracker.lost_low_reacq_max_cost,
-          cfg_.vehicle_tracker.suspicious_reacq_lost_seconds});
+          cfg_.vehicle_tracker.suspicious_reacq_lost_seconds,
+          cfg_.vehicle_tracker.low_conf_position_keep_max_cost});
   if (identity_) {
     identity_->reset();
   }
