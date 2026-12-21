@@ -487,3 +487,9 @@ python3 sim/scripts/generate_sim_assets.py
 
 - 纯共享操作规程：[MONOCULAR_OPERATOR_SOP.md](../docs/MONOCULAR_OPERATOR_SOP.md)；R0–R5 复核交付报告：[MONOCULAR_RECHECK_REPORT.md](../docs/MONOCULAR_RECHECK_REPORT.md)。
 - 仿真端独立校验包含干净与 ROS 环境 `pytest tests -rs -q`、临时目录 `RADAR_ENABLE_ROS2=OFF/ON` Release 构建与 CTest、`monocular_probe.py`、`bash -n scripts/*.sh`、`git diff --check` 及无残留仿真进程检查。
+
+---
+
+## 19. T0–T1 丢失重连保护、按标签新鲜度与陈旧占槽释放
+
+- 同步纯共享 `tracker.{hpp,cpp}`、`monocular_replay_cpp.cpp`、`test_t0_identity_reacquisition_cpp.cpp` 与 `test_t0_identity_reacquisition.py`，并在仿真端 `config.{hpp,cpp}`、`pipeline.cpp`（含 `reset_tracking_state()` 与 `priority_reacq_budget`）及 `cpp/CMakeLists.txt` 对齐接线；全部新开关默认关闭。

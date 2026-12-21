@@ -59,6 +59,10 @@ R5 整机操作规程与复核交付报告：
 - 完整单目设备预检、标定、配套录像验证、实时地图、诊断导出、异常恢复与回退流程见 [MONOCULAR_OPERATOR_SOP.md](docs/MONOCULAR_OPERATOR_SOP.md)。
 - R0–R5 双分支配对提交、失败基线、Ultra 2025 三片段零差审计、R3 选型对照、R4 仿真验收与未验证项汇总见 [MONOCULAR_RECHECK_REPORT.md](docs/MONOCULAR_RECHECK_REPORT.md)。
 
+T0–T1 丢失重连保护、按标签新鲜度与陈旧占槽释放（默认全关闭，见 [GEMINI_IDENTITY_RECHECK.md](docs/GEMINI_IDENTITY_RECHECK.md)）：
+- 同步纯共享 `cpp/tests/test_t0_identity_reacquisition_cpp.cpp` 与 `tests/test_t0_identity_reacquisition.py`，覆盖低置信度 `LOST` 重连占槽饿死挑战者、错号刷新原身份新鲜度及 `monocular_replay_cpp` 读取 YAML `algorithm.identity.*`。
+- `VehicleTrackerOptions`、`armor_roi.priority_reacq_budget`（默认 `0`）与 `IdentityOptions` 新开关默认全关闭；`docs/review/replay_identity_age.cpp` 基线回放继续与 `docs/review/r4_identity_age.json` 逐字节一致。
+
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
 - `tools/dual_branch_sync_check.py`：只读核对 `main` 与 `sim/gazebo` 的纯共享文件 Git blob 一致性，支持 `--compare-replay` 逐帧比对两端回放输出。

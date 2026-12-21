@@ -528,6 +528,26 @@ target_compile_options(test_r1_media_time_and_funnel_cpp PRIVATE
 )
 add_test(NAME r1_media_time_and_sha256 COMMAND test_r1_media_time_and_funnel_cpp)
 
+add_executable(test_t0_identity_reacquisition_cpp
+  tests/test_t0_identity_reacquisition_cpp.cpp
+  src/tracker.cpp
+  src/kalman.cpp
+  src/blind_zone.cpp
+)
+target_include_directories(test_t0_identity_reacquisition_cpp PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${OpenCV_INCLUDE_DIRS}
+)
+target_link_libraries(test_t0_identity_reacquisition_cpp PRIVATE
+  ${OpenCV_LIBS}
+  Eigen3::Eigen
+)
+target_compile_options(test_t0_identity_reacquisition_cpp PRIVATE
+  -Wall -Wextra -Wno-unused-parameter
+  $<$<CONFIG:Release>:-O3>
+)
+add_test(NAME t0_identity_reacquisition_enabled COMMAND test_t0_identity_reacquisition_cpp --mode enabled)
+
 add_executable(test_sim_dotmatrix tests/test_sim_dotmatrix.cpp src/sim_dotmatrix.cpp)
 target_include_directories(test_sim_dotmatrix PRIVATE include ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(test_sim_dotmatrix PRIVATE ${OpenCV_LIBS})

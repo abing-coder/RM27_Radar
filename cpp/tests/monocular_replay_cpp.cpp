@@ -67,6 +67,41 @@ int main(int argc, char** argv) {
     frames.push_back(json::parse(line));
   }
   radar::IdentityOptions id_opts;
+  id_opts.require_fresh_evidence_for_confirm = cfg.identity.require_fresh_evidence_for_confirm;
+  id_opts.min_total_evidence = cfg.identity.min_total_evidence;
+  id_opts.max_evidence_age_frames = cfg.identity.max_evidence_age_frames;
+  id_opts.gate_color_conflict = cfg.identity.gate_color_conflict;
+  id_opts.gate_motion_unreachable = cfg.identity.gate_motion_unreachable;
+  id_opts.max_rebind_speed_cm_s = cfg.identity.max_rebind_speed_cm_s;
+  id_opts.rebind_margin_cm = cfg.identity.rebind_margin_cm;
+  id_opts.max_motion_gate_age_s = cfg.identity.max_motion_gate_age_s;
+  id_opts.reset_filter_on_track_switch = cfg.identity.reset_filter_on_track_switch;
+  id_opts.filter_reset_gap_s = cfg.identity.filter_reset_gap_s;
+  id_opts.filter_unconfirmable_before_assign = cfg.identity.filter_unconfirmable_before_assign;
+  id_opts.evidence_strength_prior = cfg.identity.evidence_strength_prior;
+  id_opts.min_label_evidence_frames = cfg.identity.min_label_evidence_frames;
+  id_opts.unmatched_cost = cfg.identity.unmatched_cost;
+  id_opts.history_window_frames = cfg.identity.history_window_frames;
+  id_opts.switch_margin = cfg.identity.switch_margin;
+  id_opts.stale_label_timeout_s = cfg.identity.stale_label_timeout_s;
+  id_opts.per_label_freshness = cfg.identity.per_label_freshness;
+  id_opts.release_stale_on_challenger = cfg.identity.release_stale_on_challenger;
+  id_opts.challenger_holder_stale_s = cfg.identity.challenger_holder_stale_s;
+  id_opts.challenger_max_age_s = cfg.identity.challenger_max_age_s;
+  id_opts.challenger_min_frames = cfg.identity.challenger_min_frames;
+  id_opts.challenger_min_score = cfg.identity.challenger_min_score;
+  id_opts.revoke_unverified_reacq = cfg.identity.revoke_unverified_reacq;
+  id_opts.max_unverified_low_conf_frames = cfg.identity.max_unverified_low_conf_frames;
+  id_opts.reacq_stale_evidence_s = cfg.identity.reacq_stale_evidence_s;
+  id_opts.filter_unconfirmable_confirmed_when_stale =
+      cfg.identity.filter_unconfirmable_confirmed_when_stale;
+
+  radar::VehicleTrackerOptions vt_opts;
+  vt_opts.restrict_lost_low_conf_reacq = cfg.vehicle_tracker.restrict_lost_low_conf_reacq;
+  vt_opts.max_lost_low_reacq_seconds = cfg.vehicle_tracker.max_lost_low_reacq_seconds;
+  vt_opts.lost_low_reacq_max_cost = cfg.vehicle_tracker.lost_low_reacq_max_cost;
+  vt_opts.suspicious_reacq_lost_seconds = cfg.vehicle_tracker.suspicious_reacq_lost_seconds;
+
   if (!frames.empty() && frames.front().contains("config_overrides")) {
     const auto& ov = frames.front()["config_overrides"];
     if (ov.contains("side")) {
@@ -118,6 +153,54 @@ int main(int argc, char** argv) {
     if (ov.contains("reset_filter_on_track_switch")) {
       id_opts.reset_filter_on_track_switch = ov["reset_filter_on_track_switch"].get<bool>();
     }
+    if (ov.contains("per_label_freshness")) {
+      id_opts.per_label_freshness = ov["per_label_freshness"].get<bool>();
+    }
+    if (ov.contains("release_stale_on_challenger")) {
+      id_opts.release_stale_on_challenger = ov["release_stale_on_challenger"].get<bool>();
+    }
+    if (ov.contains("challenger_holder_stale_s")) {
+      id_opts.challenger_holder_stale_s = std::max(0.0, ov["challenger_holder_stale_s"].get<double>());
+    }
+    if (ov.contains("challenger_max_age_s")) {
+      id_opts.challenger_max_age_s = std::max(0.0, ov["challenger_max_age_s"].get<double>());
+    }
+    if (ov.contains("challenger_min_frames")) {
+      id_opts.challenger_min_frames = std::max(1, ov["challenger_min_frames"].get<int>());
+    }
+    if (ov.contains("challenger_min_score")) {
+      id_opts.challenger_min_score = std::max(0.0, ov["challenger_min_score"].get<double>());
+    }
+    if (ov.contains("revoke_unverified_reacq")) {
+      id_opts.revoke_unverified_reacq = ov["revoke_unverified_reacq"].get<bool>();
+    }
+    if (ov.contains("max_unverified_low_conf_frames")) {
+      id_opts.max_unverified_low_conf_frames = std::max(0, ov["max_unverified_low_conf_frames"].get<int>());
+    }
+    if (ov.contains("reacq_stale_evidence_s")) {
+      id_opts.reacq_stale_evidence_s = std::max(0.0, ov["reacq_stale_evidence_s"].get<double>());
+    }
+    if (ov.contains("filter_unconfirmable_before_assign")) {
+      id_opts.filter_unconfirmable_before_assign = ov["filter_unconfirmable_before_assign"].get<bool>();
+    }
+    if (ov.contains("filter_unconfirmable_confirmed_when_stale")) {
+      id_opts.filter_unconfirmable_confirmed_when_stale = ov["filter_unconfirmable_confirmed_when_stale"].get<bool>();
+    }
+    if (ov.contains("evidence_strength_prior")) {
+      id_opts.evidence_strength_prior = std::max(0.0, ov["evidence_strength_prior"].get<double>());
+    }
+    if (ov.contains("restrict_lost_low_conf_reacq")) {
+      vt_opts.restrict_lost_low_conf_reacq = ov["restrict_lost_low_conf_reacq"].get<bool>();
+    }
+    if (ov.contains("max_lost_low_reacq_seconds")) {
+      vt_opts.max_lost_low_reacq_seconds = std::max(0.0, ov["max_lost_low_reacq_seconds"].get<double>());
+    }
+    if (ov.contains("lost_low_reacq_max_cost")) {
+      vt_opts.lost_low_reacq_max_cost = std::max(0.0, ov["lost_low_reacq_max_cost"].get<double>());
+    }
+    if (ov.contains("suspicious_reacq_lost_seconds")) {
+      vt_opts.suspicious_reacq_lost_seconds = std::max(0.0, ov["suspicious_reacq_lost_seconds"].get<double>());
+    }
   }
 
   radar::AnchorConfig acfg;
@@ -132,7 +215,8 @@ int main(int argc, char** argv) {
       cfg.vehicle_tracker.high_confidence,
       cfg.vehicle_tracker.low_confidence,
       cfg.vehicle_tracker.confirm_hits,
-      cfg.vehicle_tracker.remove_seconds);
+      cfg.vehicle_tracker.remove_seconds,
+      vt_opts);
   radar::IdentityManager identity(
       default_roster(),
       cfg.identity.decay,

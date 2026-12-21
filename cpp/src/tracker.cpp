@@ -24,11 +24,13 @@ double box_iou(const Box& a, const Box& b) {
 VehicleTracker::VehicleTracker(double high_confidence,
                                double low_confidence,
                                int confirm_hits,
-                               double remove_seconds)
+                               double remove_seconds,
+                               const VehicleTrackerOptions& options)
     : high_confidence_(high_confidence),
       low_confidence_(low_confidence),
       confirm_hits_(std::max(1, confirm_hits)),
-      remove_seconds_(std::max(remove_seconds, 0.1)) {
+      remove_seconds_(std::max(remove_seconds, 0.1)),
+      options_(options) {
   if (low_confidence_ > high_confidence_) {
     throw std::invalid_argument("low_confidence cannot exceed high_confidence");
   }
@@ -114,7 +116,12 @@ void VehicleTracker::associate(const std::vector<VehicleTrack*>& tracks,
 void VehicleTracker::apply_match(VehicleTrack& track,
                                  const CarDetection& det,
                                  double timestamp,
-                                 double assoc_cost) {
+                                 double assoc_cost,
+                                 bool is_high_conf,
+                                 bool was_lost) {
+  const double gap = (was_lost && track.lost_since_time >= 0.0 && timestamp >= track.lost_since_time)
+                         ? (timestamp - track.lost_since_time)
+                         : ((timestamp >= track.last_seen_time) ? (timestamp - track.last_seen_time) : 0.0);
   track.sim_position_cm = det.sim_position_cm;
   track.plate_request = det.plate_request;
   if (det.plate_team) track.plate_team = det.plate_team;
@@ -124,6 +131,27 @@ void VehicleTracker::apply_match(VehicleTrack& track,
   track.last_update_time = timestamp;
   track.confidence = det.confidence;
   track.observed = true;
+  track.last_match_low_conf = !is_high_conf;
+  if (is_high_conf) {
+    track.last_reliable_time = timestamp;
+    track.consecutive_low_conf_matches = 0;
+    if (was_lost) {
+      track.last_reacq_gap_s = gap;
+      if (options_.suspicious_reacq_lost_seconds > 0.0 &&
+          gap > options_.suspicious_reacq_lost_seconds) {
+        track.reacq_unverified = true;
+      } else {
+        track.reacq_unverified = false;
+      }
+    }
+  } else {
+    track.consecutive_low_conf_matches += 1;
+    if (was_lost) {
+      track.last_reacq_gap_s = gap;
+      track.reacq_unverified = true;
+    }
+  }
+  track.lost_since_time = -1.0;
   if (assoc_cost >= 0.0) {
     track.last_assoc_cost = assoc_cost;
     track.has_last_assoc_cost = true;
@@ -144,6 +172,12 @@ void VehicleTracker::create_track(const CarDetection& det, double timestamp) {
   t.hits = 1;
   t.last_seen_time = timestamp;
   t.last_update_time = timestamp;
+  t.last_reliable_time = timestamp;
+  t.lost_since_time = -1.0;
+  t.last_reacq_gap_s = 0.0;
+  t.last_match_low_conf = false;
+  t.consecutive_low_conf_matches = 0;
+  t.reacq_unverified = false;
   t.confidence = det.confidence;
   t.observed = true;
   t.sim_position_cm = det.sim_position_cm;
@@ -180,24 +214,65 @@ std::vector<VehicleTrack*> VehicleTracker::update(const std::vector<CarDetection
   std::vector<int> unmatched_tracks, unmatched_high;
   associate(active, high, 0.85, matches, unmatched_tracks, unmatched_high);
   for (const auto& [ti, di] : matches) {
-    apply_match(*active[ti], high[di], timestamp);
+    const bool was_lost = (active[ti]->state == TrackState::LOST);
+    apply_match(*active[ti], high[di], timestamp, -1.0, /*is_high_conf=*/true, was_lost);
   }
 
-  std::vector<VehicleTrack*> remaining, recoverable;
+  std::vector<VehicleTrack*> remaining, recoverable_confirmed, recoverable_lost;
   for (int idx : unmatched_tracks) {
     remaining.push_back(active[idx]);
-    if (active[idx]->state == TrackState::CONFIRMED || active[idx]->state == TrackState::LOST) {
-      recoverable.push_back(active[idx]);
+    if (active[idx]->state == TrackState::CONFIRMED) {
+      recoverable_confirmed.push_back(active[idx]);
+    } else if (active[idx]->state == TrackState::LOST) {
+      recoverable_lost.push_back(active[idx]);
     }
   }
 
-  std::vector<std::pair<int, int>> low_matches;
-  std::vector<int> unused_r, unused_d;
-  associate(recoverable, low, 0.70, low_matches, unused_r, unused_d);
   std::set<int> recovered_ids;
-  for (const auto& [ti, di] : low_matches) {
-    recovered_ids.insert(recoverable[ti]->track_id);
-    apply_match(*recoverable[ti], low[di], timestamp);
+  if (!options_.restrict_lost_low_conf_reacq) {
+    std::vector<VehicleTrack*> recoverable;
+    for (int idx : unmatched_tracks) {
+      if (active[idx]->state == TrackState::CONFIRMED || active[idx]->state == TrackState::LOST) {
+        recoverable.push_back(active[idx]);
+      }
+    }
+    std::vector<std::pair<int, int>> low_matches;
+    std::vector<int> unused_r, unused_d;
+    associate(recoverable, low, 0.70, low_matches, unused_r, unused_d);
+    for (const auto& [ti, di] : low_matches) {
+      const bool was_lost = (recoverable[ti]->state == TrackState::LOST);
+      recovered_ids.insert(recoverable[ti]->track_id);
+      apply_match(*recoverable[ti], low[di], timestamp, -1.0, /*is_high_conf=*/false, was_lost);
+    }
+  } else {
+    // Stage 2a: newly unmatched CONFIRMED tracks keep standard low-conf threshold (0.70).
+    std::vector<std::pair<int, int>> low_matches_c;
+    std::vector<int> unused_c, unused_low_idx;
+    associate(recoverable_confirmed, low, 0.70, low_matches_c, unused_c, unused_low_idx);
+    for (const auto& [ti, di] : low_matches_c) {
+      recovered_ids.insert(recoverable_confirmed[ti]->track_id);
+      apply_match(*recoverable_confirmed[ti], low[di], timestamp, -1.0, /*is_high_conf=*/false, /*was_lost=*/false);
+    }
+    // Stage 2b: already-LOST tracks may only reacquire low-conf within max_lost_low_reacq_seconds
+    // and under stricter association cost lost_low_reacq_max_cost.
+    std::vector<VehicleTrack*> eligible_lost;
+    for (VehicleTrack* tr : recoverable_lost) {
+      if (tr->lost_since_time >= 0.0 && timestamp >= tr->lost_since_time &&
+          (timestamp - tr->lost_since_time) <= options_.max_lost_low_reacq_seconds) {
+        eligible_lost.push_back(tr);
+      }
+    }
+    std::vector<CarDetection> remaining_low;
+    remaining_low.reserve(unused_low_idx.size());
+    for (int di : unused_low_idx) remaining_low.push_back(low[di]);
+    std::vector<std::pair<int, int>> low_matches_l;
+    std::vector<int> unused_l, unused_ld;
+    associate(eligible_lost, remaining_low, options_.lost_low_reacq_max_cost,
+              low_matches_l, unused_l, unused_ld);
+    for (const auto& [ti, di] : low_matches_l) {
+      recovered_ids.insert(eligible_lost[ti]->track_id);
+      apply_match(*eligible_lost[ti], remaining_low[di], timestamp, -1.0, /*is_high_conf=*/false, /*was_lost=*/true);
+    }
   }
 
   for (VehicleTrack* tr : remaining) {
@@ -206,6 +281,9 @@ std::vector<VehicleTrack*> VehicleTracker::update(const std::vector<CarDetection
     if (tr->state == TrackState::TENTATIVE || (timestamp - tr->last_seen_time > remove_seconds_)) {
       tr->state = TrackState::REMOVED;
     } else {
+      if (tr->state != TrackState::LOST) {
+        tr->lost_since_time = (tr->last_seen_time >= 0.0) ? tr->last_seen_time : timestamp;
+      }
       tr->state = TrackState::LOST;
     }
   }
@@ -332,6 +410,7 @@ void IdentityManager::add_evidence(const ArmorEvidence& evidence, int frame_idx,
   if (timestamp_s >= 0.0 && std::isfinite(timestamp_s)) {
     st.last_evidence_time_s = timestamp_s;
     st.has_last_evidence_time = true;
+    st.label_last_time_s[evidence.label] = timestamp_s;
   }
   if (options_.history_window_frames > 0) {
     // At most one vote per (track, frame, label); retain highest confidence for that frame.
@@ -406,19 +485,43 @@ bool IdentityManager::confirmable_for_label(const IdentityTrackState& st,
   return true;
 }
 
+bool IdentityManager::label_age_exceeds(const IdentityTrackState& st,
+                                        const std::string& label,
+                                        double timestamp_s,
+                                        double max_age_s,
+                                        bool* has_age_out) const {
+  if (has_age_out) *has_age_out = false;
+  if (timestamp_s < 0.0 || !std::isfinite(timestamp_s)) return false;
+  if (options_.per_label_freshness && !label.empty()) {
+    auto it = st.label_last_time_s.find(label);
+    if (it == st.label_last_time_s.end()) return true;
+    if (has_age_out) *has_age_out = true;
+    if (timestamp_s < it->second) return false;  // clock rollback safety
+    return (timestamp_s - it->second) > max_age_s;
+  }
+  if (!st.has_last_evidence_time) return true;
+  if (has_age_out) *has_age_out = true;
+  if (timestamp_s < st.last_evidence_time_s) return false;
+  return (timestamp_s - st.last_evidence_time_s) > max_age_s;
+}
+
 bool IdentityManager::evidence_stale_or_insufficient(const IdentityTrackState& st,
                                                      std::string* reason_out,
-                                                     double timestamp_s) const {
+                                                     double timestamp_s,
+                                                     const std::string& label) const {
   if (options_.max_evidence_age_frames > 0) {
-    if (st.last_evidence_frame < 0 ||
-        (current_frame_idx_ - st.last_evidence_frame) > options_.max_evidence_age_frames) {
+    int last_f = st.last_evidence_frame;
+    if (options_.per_label_freshness && !label.empty()) {
+      auto fit = st.label_last_frame.find(label);
+      last_f = (fit != st.label_last_frame.end()) ? fit->second : -1;
+    }
+    if (last_f < 0 || (current_frame_idx_ - last_f) > options_.max_evidence_age_frames) {
       if (reason_out) *reason_out = "stale_evidence";
       return true;
     }
   }
   if (options_.stale_label_timeout_s > 0.0 && timestamp_s >= 0.0) {
-    if (!st.has_last_evidence_time ||
-        (timestamp_s - st.last_evidence_time_s) > options_.stale_label_timeout_s) {
+    if (label_age_exceeds(st, label, timestamp_s, options_.stale_label_timeout_s)) {
       if (reason_out) *reason_out = "stale_evidence_timeout";
       return true;
     }
@@ -435,10 +538,11 @@ double IdentityManager::assignment_cost(const VehicleTrack& track,
                                         const std::optional<Point2d>& world_position,
                                         char committed_color,
                                         double timestamp,
-                                        std::string* gate_reason) {
+                                        std::string* gate_reason,
+                                        bool ignore_slot_world_distance) {
   auto& st = state_for(track.track_id);
   std::string stale_r;
-  if (evidence_stale_or_insufficient(st, &stale_r, timestamp)) {
+  if (evidence_stale_or_insufficient(st, &stale_r, timestamp, class_name)) {
     if (gate_reason) *gate_reason = stale_r;
     return 1e6;
   }
@@ -466,7 +570,14 @@ double IdentityManager::assignment_cost(const VehicleTrack& track,
     }
   }
 
-  if (options_.filter_unconfirmable_before_assign && st.confirmed_label != class_name) {
+  bool exempt_confirmed = (st.confirmed_label == class_name);
+  if (exempt_confirmed && options_.filter_unconfirmable_confirmed_when_stale) {
+    if (track.reacq_unverified ||
+        label_age_exceeds(st, class_name, timestamp, options_.challenger_holder_stale_s)) {
+      exempt_confirmed = false;
+    }
+  }
+  if (options_.filter_unconfirmable_before_assign && !exempt_confirmed) {
     std::string creason;
     if (!confirmable_for_label(st, class_name, nullptr, nullptr, &creason)) {
       if (gate_reason) *gate_reason = creason;
@@ -479,7 +590,7 @@ double IdentityManager::assignment_cost(const VehicleTrack& track,
   double cost = -std::log(prob);
   if (st.confirmed_label == class_name) cost -= 0.8;
   if (slot.track_id.has_value() && *slot.track_id == track.track_id) cost -= 0.6;
-  if (world_position.has_value() && slot.world_filter.initialized()) {
+  if (!ignore_slot_world_distance && world_position.has_value() && slot.world_filter.initialized()) {
     Point2d sp = slot.world_filter.position();
     double dist = std::hypot(world_position->x - sp.x, world_position->y - sp.y);
     cost += std::min(dist / 500.0, 1.0) * 0.5;
@@ -512,16 +623,123 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
   const int m = static_cast<int>(class_names_.size());
   std::vector<std::vector<double>> costs(n, std::vector<double>(m + n, options_.unmatched_cost));
   std::map<int, std::string> best_gate_reason;
+  std::set<std::string> challenged_labels;
+  std::set<std::pair<int, std::string>> demoted_holder_pairs;
+  std::map<int, VehicleTrack*> elig_by_id;
+  for (VehicleTrack* t : eligible) elig_by_id[t->track_id] = t;
+
+  // Step 1: per-track stale / unverified-reacquisition checks.
+  for (int i = 0; i < n; ++i) {
+    VehicleTrack* tr = eligible[i];
+    const int tid = tr->track_id;
+    auto& st = state_for(tid);
+    const std::string check_lbl = st.confirmed_label;
+    std::string stale_r;
+    if (evidence_stale_or_insufficient(st, &stale_r, timestamp, check_lbl)) {
+      st.confirmed_label.clear();
+      st.candidate_label.clear();
+      st.candidate_count = 0;
+      if (!stale_r.empty()) best_gate_reason[tid] = stale_r;
+    }
+    if (options_.revoke_unverified_reacq && !st.confirmed_label.empty()) {
+      const bool suspicious =
+          tr->reacq_unverified ||
+          (options_.max_unverified_low_conf_frames > 0 &&
+           tr->consecutive_low_conf_matches >= options_.max_unverified_low_conf_frames);
+      const bool has_fresh_cur = (st.fresh_labels.count(st.confirmed_label) > 0);
+      if (has_fresh_cur) {
+        tr->reacq_unverified = false;
+        st.reacq_empty_queries = 0;
+      } else if (suspicious) {
+        const bool age_bad = label_age_exceeds(
+            st, st.confirmed_label, timestamp, options_.reacq_stale_evidence_s);
+        if (age_bad) {
+          st.confirmed_label.clear();
+          st.candidate_label.clear();
+          st.candidate_count = 0;
+          st.reacq_empty_queries = 0;
+          best_gate_reason[tid] = "unverified_low_conf_reacq";
+        }
+      }
+    }
+  }
+
+  // Step 2: release stale holder when a fresh strong confirmable challenger exists.
+  if (options_.release_stale_on_challenger) {
+    for (int j = 0; j < m; ++j) {
+      const std::string& cname = class_names_[j];
+      const auto& slot = slots_[cname];
+      std::set<int> holder_tids;
+      if (slot.track_id.has_value() && elig_by_id.count(*slot.track_id)) {
+        holder_tids.insert(*slot.track_id);
+      }
+      for (VehicleTrack* tr : eligible) {
+        const auto& st = state_for(tr->track_id);
+        if (st.confirmed_label == cname) holder_tids.insert(tr->track_id);
+      }
+      if (holder_tids.empty()) continue;
+
+      bool all_holders_stale = true;
+      for (int htid : holder_tids) {
+        const auto& hst = state_for(htid);
+        VehicleTrack* htr = elig_by_id[htid];
+        const bool h_fresh = (hst.fresh_labels.count(cname) > 0);
+        const bool h_stale =
+            htr->reacq_unverified ||
+            (!h_fresh && label_age_exceeds(hst, cname, timestamp, options_.challenger_holder_stale_s));
+        if (!h_stale) {
+          all_holders_stale = false;
+          break;
+        }
+      }
+      if (!all_holders_stale) continue;
+
+      bool has_strong_challenger = false;
+      for (VehicleTrack* tr : eligible) {
+        if (holder_tids.count(tr->track_id)) continue;
+        const auto& cst = state_for(tr->track_id);
+        char ccol = '\0';
+        if (committed_colors) {
+          if (auto cit = committed_colors->find(tr->track_id); cit != committed_colors->end()) ccol = cit->second;
+        }
+        if (options_.gate_color_conflict &&
+            (ccol == 'R' || ccol == 'B') && !cname.empty() && cname[0] != ccol) {
+          continue;
+        }
+        if (timestamp >= 0.0 && options_.challenger_max_age_s > 0.0) {
+          if (label_age_exceeds(cst, cname, timestamp, options_.challenger_max_age_s)) continue;
+        }
+        int seen_frames = 0;
+        if (auto fit = cst.label_evidence_frames.find(cname); fit != cst.label_evidence_frames.end()) {
+          seen_frames = fit->second;
+        }
+        if (seen_frames < options_.challenger_min_frames) continue;
+        double sc = 0.0;
+        if (auto sit = cst.scores.find(cname); sit != cst.scores.end()) sc = sit->second;
+        if (sc < options_.challenger_min_score) continue;
+        if (!confirmable_for_label(cst, cname)) continue;
+        has_strong_challenger = true;
+        break;
+      }
+      if (has_strong_challenger) {
+        challenged_labels.insert(cname);
+        for (int htid : holder_tids) {
+          auto& hst = state_for(htid);
+          if (hst.confirmed_label == cname) {
+            hst.confirmed_label.clear();
+            hst.candidate_label.clear();
+            hst.candidate_count = 0;
+          }
+          demoted_holder_pairs.emplace(htid, cname);
+          best_gate_reason[htid] = "stale_holder_challenged";
+        }
+      }
+    }
+  }
 
   for (int i = 0; i < n; ++i) {
     const int tid = eligible[i]->track_id;
     auto& st = state_for(tid);
-    std::string stale_r;
-    if (evidence_stale_or_insufficient(st, &stale_r, timestamp)) {
-      st.confirmed_label.clear();
-      st.candidate_label.clear();
-      st.candidate_count = 0;
-    }
 
     std::optional<Point2d> wp;
     if (auto it = world_positions.find(tid); it != world_positions.end()) wp = it->second;
@@ -540,9 +758,15 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
     }
 
     for (int j = 0; j < m; ++j) {
+      const std::string& cname = class_names_[j];
+      if (demoted_holder_pairs.count({tid, cname})) {
+        costs[i][j] = 1e6;
+        continue;
+      }
       std::string greason;
-      costs[i][j] = assignment_cost(*eligible[i], class_names_[j], wp, ccol, timestamp, &greason);
-      if (!greason.empty() && (class_names_[j] == top_cname || stale_r == greason)) {
+      const bool ignore_dist = (challenged_labels.count(cname) > 0);
+      costs[i][j] = assignment_cost(*eligible[i], cname, wp, ccol, timestamp, &greason, ignore_dist);
+      if (!greason.empty() && cname == top_cname) {
         best_gate_reason[tid] = greason;
       }
     }
@@ -630,6 +854,10 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
 
     if (st.confirmed_label == cname) {
       st.confidence = prob;
+      if (has_fresh && by_id.count(tid)) {
+        by_id[tid]->reacq_unverified = false;
+        st.reacq_empty_queries = 0;
+      }
       result[cname] = by_id[tid];
       for (auto& [oname, oslot] : slots_) {
         if (oname != cname && oslot.track_id.has_value() && *oslot.track_id == tid) {
