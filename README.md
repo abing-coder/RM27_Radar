@@ -81,6 +81,10 @@ U3 位置续跟与身份授权解耦及时间窗 `compact_pair` 复核（全部�
 - `VehicleTrackerOptions` 新增 `low_conf_position_keep_max_cost`（默认 `0.0`），超 `max_lost_low_reacq_seconds` 后仅在极紧代价内续跟位置并置 `reacq_unverified=true`（新装甲未核实前不授权身份）；`VehicleColorMemory` 新增 `compact_pair_window_{enabled,frames,min_hits,require_model_agreement}`（默认关闭，错色或模型冲突立即清窗）。
 - 新增纯共享 CTest `u3_color_and_reacq`（`main` CTest `36/36` 通过）。Ultra 2025 `1500–1649` 无独立真值，仅报状态计数（严禁以活跃数替代身份正确率）：`off`/`challenge` `481 (R3: 77/65/8/142)`，`identity`/`full`/`pos_keep` 均为 `425 (R3: 21/17/112/38)`，`restrict` `428 (24/24/102/48)`，`pos_keep_cwin`/`id_only_cwin` 为 `433 (R3: 23/17/110/40, B4=122, R1=147, R4=141)`；已导出 13 张关键帧与待人工标注表。
 
+U4 严格 1-to-1 回放匹配与双端一致性复核（赛场默认开关全部保持关闭）：
+- 同步纯共享 `tools/replay_identity_ablation.cpp`：`tracker_replay` 改用带虚列的严格 1-to-1 匈牙利 IoU 匹配，支持可选 `sim_position_cm`/`plate_team` 并输出 `tracker_replay_stats`（`unmatched_src_tracks`/`unmatched_replay_tracks`/`missing_sim_pos_dets`/`missing_plate_team_dets`）。
+- 核验通过：`main` 端 `reacquisition_probe.py --check` 退出 `0`，8 组 R4 离线回放与 `sim/gazebo` 达成 **`128/128 exact`**。`configs/competition.yaml` 默认值不变。
+
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
 - `tools/dual_branch_sync_check.py`：只读核对 `main` 与 `sim/gazebo` 的纯共享文件 Git blob 一致性，支持 `--compare-replay` 逐帧比对两端回放输出。

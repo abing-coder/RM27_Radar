@@ -4,6 +4,7 @@
 //     strictly from observed track state transitions and matching raw_car_detections.
 //   - mode="tracker_replay": feeds raw_car_detections through VehicleTracker with
 //     VehicleTrackerOptions, matching per-frame armor detections by IoU.
+#include "radar/hungarian.hpp"
 #include "radar/tracker.hpp"
 
 #include <nlohmann/json.hpp>
@@ -115,6 +116,10 @@ int main(int argc, char** argv) try {
   int seq = 0, epoch = -1;
   double prev = -1.0;
   int unknown_conf_matches = 0;
+  int missing_sim_pos_dets = 0;
+  int missing_plate_team_dets = 0;
+  int unmatched_src_tracks = 0;
+  int unmatched_replay_tracks = 0;
 
   while (std::getline(input, line)) {
     if (line.empty()) continue;
@@ -137,6 +142,19 @@ int main(int argc, char** argv) try {
         CarDetection cd;
         cd.box = parse_box(rd["box"]);
         cd.confidence = rd["confidence"].get<float>();
+        if (rd.contains("sim_position_cm") && rd["sim_position_cm"].is_array() &&
+            rd["sim_position_cm"].size() == 2) {
+          cd.sim_position_cm = Point2d{rd["sim_position_cm"].at(0).get<double>(),
+                                       rd["sim_position_cm"].at(1).get<double>()};
+        } else if (mode == "tracker_replay") {
+          ++missing_sim_pos_dets;
+        }
+        if (rd.contains("plate_team") && rd["plate_team"].is_string()) {
+          const std::string pt = rd["plate_team"].get<std::string>();
+          if (!pt.empty()) cd.plate_team = pt[0];
+        } else if (mode == "tracker_replay") {
+          ++missing_plate_team_dets;
+        }
         raw_dets.push_back(cd);
       }
     }
@@ -321,20 +339,39 @@ int main(int argc, char** argv) try {
         src_tracks.push_back(std::move(info));
       }
 
-      std::vector<std::tuple<int, std::string, double>> pending_evs;
+      std::vector<VehicleTrack*> obs_tracks;
       for (VehicleTrack* tr : tracks) {
-        if (!tr->observed) continue;
-        double best_iou = 0.50;
-        int best_idx = -1;
-        for (size_t i = 0; i < src_tracks.size(); ++i) {
-          double iou = box_iou(tr->measurement_box(), src_tracks[i].box);
-          if (iou >= best_iou) {
-            best_iou = iou;
-            best_idx = static_cast<int>(i);
+        if (tr->observed) obs_tracks.push_back(tr);
+      }
+
+      // Strict 1-to-1 Hungarian IoU match (IoU >= 0.50) with unmatched dummy columns.
+      constexpr double kMinReplayIoU = 0.50;
+      constexpr double kUnmatchedCost = 0.5001;
+      constexpr double kInfeasibleCost = 10.0;
+      std::vector<std::tuple<int, std::string, double>> pending_evs;
+      std::set<size_t> matched_src;
+      std::set<size_t> matched_obs;
+      if (!obs_tracks.empty() && !src_tracks.empty()) {
+        const size_t n_obs = obs_tracks.size();
+        const size_t n_src = src_tracks.size();
+        std::vector<std::vector<double>> cost(n_obs, std::vector<double>(n_src + n_obs, kInfeasibleCost));
+        for (size_t i = 0; i < n_obs; ++i) {
+          for (size_t j = 0; j < n_src; ++j) {
+            const double iou = box_iou(obs_tracks[i]->measurement_box(), src_tracks[j].box);
+            if (iou >= kMinReplayIoU) {
+              cost[i][j] = 1.0 - iou;
+            }
           }
+          cost[i][n_src + i] = kUnmatchedCost;
         }
-        if (best_idx >= 0) {
-          const auto& info = src_tracks[best_idx];
+        const auto pairs = solve_linear_sum_assignment(cost);
+        for (const auto& [ri, cj] : pairs) {
+          if (cj < 0 || static_cast<size_t>(cj) >= n_src) continue;
+          if (cost[ri][cj] >= kUnmatchedCost) continue;
+          VehicleTrack* tr = obs_tracks[ri];
+          const auto& info = src_tracks[cj];
+          matched_obs.insert(static_cast<size_t>(ri));
+          matched_src.insert(static_cast<size_t>(cj));
           if (info.has_proj) positions[tr->track_id] = info.proj_xy;
           if (info.armor_queried) armor_queried_tids.insert(tr->track_id);
           for (const auto& [lbl, conf] : info.armors) {
@@ -345,6 +382,8 @@ int main(int argc, char** argv) try {
           }
         }
       }
+      unmatched_replay_tracks += static_cast<int>(obs_tracks.size() - matched_obs.size());
+      unmatched_src_tracks += static_cast<int>(src_tracks.size() - matched_src.size());
       for (VehicleTrack* tr : tracks) {
         if (tr->state == TrackState::CONFIRMED &&
             (!tr->observed || armor_queried_tids.count(tr->track_id) > 0)) {
@@ -381,15 +420,23 @@ int main(int argc, char** argv) try {
       throw std::runtime_error("unknown mode: " + mode);
     }
 
-    std::cout << json{{"run_id", run},
-                      {"sim_epoch", epoch},
-                      {"proc_seq", seq},
-                      {"image_stamp_ns", row.at("image_stamp_ns")},
-                      {"measured", measured},
-                      {"track_xy", track_xy},
-                      {"unknown_conf_matches", unknown_conf_matches},
-                      {"reject_reasons", reject_reasons}}.dump()
-              << '\n';
+    json out_row = {{"run_id", run},
+                    {"sim_epoch", epoch},
+                    {"proc_seq", seq},
+                    {"image_stamp_ns", row.at("image_stamp_ns")},
+                    {"measured", measured},
+                    {"track_xy", track_xy},
+                    {"unknown_conf_matches", unknown_conf_matches},
+                    {"reject_reasons", reject_reasons}};
+    if (mode == "tracker_replay") {
+      out_row["tracker_replay_stats"] = {
+          {"unmatched_src_tracks", unmatched_src_tracks},
+          {"unmatched_replay_tracks", unmatched_replay_tracks},
+          {"missing_sim_pos_dets", missing_sim_pos_dets},
+          {"missing_plate_team_dets", missing_plate_team_dets},
+      };
+    }
+    std::cout << out_row.dump() << '\n';
   }
   if (seq == 0 || input.bad()) throw std::runtime_error("empty or incomplete input");
   return 0;
