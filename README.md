@@ -8,7 +8,9 @@
 
 ## 单目定位与双分支同步
 
-**T5 独立复核**见 [单目重认测试与 Gemini U0–U5 任务书](docs/GEMINI_IDENTITY_RECOVERY.md)。T4/T5 在 T2 固定轨迹候选上另加低分重连限制。实拍 R3 活跃帧从 142 降至 43，实测从 77 降至 22。旧身份撤销后仍可无新装甲重新确认。T1 增强继续默认关闭。运行 `python3 docs/review/reacquisition_probe.py --help` 查看离线探针，复现和依赖见任务书。无实拍真值，输出数不能代表正确率。
+**U5 独立复核**见 [单目换绑、仿真发送延迟及 Gemini H0–H5 任务书](docs/GEMINI_HANDOFF_AND_TIMING.md)。原撤销与单票接管测试已通过，候选 A 仍可在换轨后沿用旧滤波状态。新增离线探针 `docs/review/identity_handoff_probe.cpp` 在 U5 上预期退出 1，编译与复现步骤见任务书。当前保持默认开关，实拍仍缺独立真值。
+
+**T5 独立复核**见 [单目重认测试与 Gemini U0–U5 任务书](docs/GEMINI_IDENTITY_RECOVERY.md)。T4/T5 在 T2 固定轨迹候选上另加低分重连限制。实拍 R3 活跃帧从 142 降至 43，实测从 77 降至 22。当时观察到的无新装甲重确认已在 U1 修复。T1 增强继续默认关闭。运行 `python3 docs/review/reacquisition_probe.py --help` 查看离线探针，复现和依赖见任务书。无实拍真值，输出数不能代表正确率。
 
 **R4 身份复核**见 [固定轨迹回放与 Gemini 下一轮任务书](docs/GEMINI_IDENTITY_RECHECK.md)。换机位蓝巡的 235 次敌方大误差中，234 次来自 R1 长期错绑。单设 3 s 超时使八组敌方 80 cm 内准确输出从 7668 降至 7542，默认超时保持关闭。旧可见性统计依赖已有检测，不能作为召回率。离线探针仅用于复核，不影响启动和发布。
 

@@ -24,6 +24,8 @@
     "docs/GEMINI_MONOCULAR_RECHECK.md",
     "docs/GEMINI_IDENTITY_RECHECK.md",
     "docs/GEMINI_IDENTITY_RECOVERY.md",
+    "docs/GEMINI_HANDOFF_AND_TIMING.md",
+    "docs/review/identity_handoff_probe.cpp",
     "docs/review/reacquisition_probe.py",
     "docs/review/replay_identity_age.cpp",
     "docs/review/monocular_video_audit.py",

@@ -4,6 +4,10 @@
 
 ---
 
+## U5 后续复核
+
+按[换绑与发送延迟复现步骤](../docs/GEMINI_HANDOFF_AND_TIMING.md)编译离线工具后，使用 `python3 sim/scripts/audit_u4_recovery.py "$U_ROOT" "$W/ablate"`。依赖 PyYAML 与原始 U4 归档，仅读取固定轨迹及规则回放数据，不启动 Gazebo。默认按 4.8 Hz、0.5 s 最大帧龄、无附加丢包与延迟运行。实测时钟为主结果，推理耗时近似和零延迟仅作诊断。原始归档未入库，见 [26 组同帧对照与 4 组时钟对照摘要](../docs/review/u4_recovery_controls.json)。仿真默认值保持不变。
+
 ## U4 评估一致性修复与未见盲测（`blind_holdout_u4_2027.json`）
 
 - **`sim/scripts/visibility_eval.py`**：改为单次全场 1-to-1 匈牙利匹配后再按 `all`/`enemy`/`ally` 折叠（避免单框同时匹配敌我双方）；严格校验 `measured_targets.get(tgt) == tid`（缺键不再默认计入 `visible_gt_k`）；装甲可见性读取真实 `ArmorMountSpec`（`cx,cy,cz,yaw,pitch,roll`）+ 车体 RPY 并执行地形/底座/`armor_occluder_boxes`/其他车体 AABB 射线遮挡检测，输出 `armor_visibility_mode: "mount_3d_raycast"`（无挂点时回退 `"approx_pose_px"`）。
