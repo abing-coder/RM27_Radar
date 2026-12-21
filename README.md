@@ -70,6 +70,9 @@ T2 单因素与双端离线身份消融：
 T3 无检测依赖三维可见性 `V` 与身份剥离几何基准（仅仿真端，详表见 [sim/README.md](sim/README.md)）：
 - 新增 `visibility_eval.py`、`run_sim_matrix.sh`、`analyze_sim_matrix.py` 并升级 `eval_r3_real_det_geometry.py`：剥离身份误差后（`n=9314`）`G0` 仅 `4` 次 `>=160 cm`（端到端为 `37`），换机位蓝方真 `V_car=1088` 下车框匹配 `99.26%` 而身份召回 `75.74%`。
 
+T4 跨机位动态 Gazebo 验收、盲测与异车型隔离（仅仿真端，详表见 [sim/README.md](sim/README.md)）：
+- 56 组汇总（全部 `drops=0`, `gt_poll_non_ok=0`）：`rm27_s98_hd` 蓝巡 `fused` 三次重复下敌方 `>=160 cm` 由 `718` 降至 **`47`（`-93.5%`）**、均值 `73.97` → **`12.77 cm`**、`id_rec` `0.7435` → **`0.9274`**（`cand_hd_R_fus` 轻微副作用 `5→12`）；未调参盲测（`blind_crossing_2027` + `rm27_s98_hd_blind`）候选均 `ge160=0`；同用默认权重对比 `cad_mat`/`shared_2026` 证实域差占主导（`id_rec<=0.0068`）；开启候选 overlay 与 `blind_zone` 的 `ultra1500` 评分旁路不变性通过（`positive_slots=470`, `tol=0.01 cm`）。默认开关仍保持关闭。
+
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
 - `tools/dual_branch_sync_check.py`：只读核对 `main` 与 `sim/gazebo` 的纯共享文件 Git blob 一致性，支持 `--compare-replay` 逐帧比对两端回放输出。

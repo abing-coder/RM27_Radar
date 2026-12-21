@@ -152,6 +152,13 @@ BUILTIN_CAMERA_PROFILES: Dict[str, CameraProfile] = {
         poses={side: (x, 0.85 if side == "blue" else -0.85, *rest)
                for side, (x, _, *rest) in RM27_S98_PROFILE.poses.items()},
     ),
+    "rm27_s98_hd_blind": replace(
+        RM27_S98_PROFILE, name="rm27_s98_hd_blind", width=3200, height=2000, fps=10.0,
+        notes="T4 unseen blind-test S98 HD pose shifted +0.35 m laterally and +/-2 deg yaw.",
+        poses={side: (x, (0.35 if side == "blue" else -0.35), z, roll, pitch,
+                      yaw + (math.radians(2.0) if side == "blue" else -math.radians(2.0)))
+               for side, (x, _, z, roll, pitch, yaw) in RM27_S98_PROFILE.poses.items()},
+    ),
     "rm27_s98_nopedestal": RM27_S98_NOPEDESTAL_PROFILE,
     "rm27_s98_railing_positive_test": RM27_S98_RAILING_POSITIVE_TEST_PROFILE,
 }

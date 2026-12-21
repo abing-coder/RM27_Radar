@@ -221,7 +221,7 @@ Options:
   --no-compare-map      Disable the automatic comparison for --shared-neural
   --scene-file PATH     Optional shared scene JSON overriding --scene
   --world-file PATH     Optional .world path overriding default side world
-  --camera-profile P    Camera & pedestal profile: legacy_4p3m (default), rm27_s98, rm27_s98_hd, rm27_s98_hd_offset
+  --camera-profile P    Camera & pedestal profile: legacy_4p3m (default), rm27_s98, rm27_s98_hd, rm27_s98_hd_offset, rm27_s98_hd_blind
   --lighting-profile L  Arena lighting profile: legacy (default) or realistic
   --robot-profile R     Robot geometry/armor profile: basic (default), angle15, dotmatrix, cad, cad_mat, shared_2026
   --asset-cache-dir D   External CAD cache dir (default: ~/.cache/rm27-radar-assets)
