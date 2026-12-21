@@ -273,6 +273,32 @@ std::vector<VehicleTrack*> VehicleTracker::update(const std::vector<CarDetection
       recovered_ids.insert(eligible_lost[ti]->track_id);
       apply_match(*eligible_lost[ti], remaining_low[di], timestamp, -1.0, /*is_high_conf=*/false, /*was_lost=*/true);
     }
+    // Stage 2c (U3 opt-in): allow LOST tracks past max_lost_low_reacq_seconds to continue
+    // position tracking on tight low-conf matches while keeping reacq_unverified=true.
+    if (options_.low_conf_position_keep_max_cost > 0.0) {
+      std::vector<VehicleTrack*> expired_lost;
+      for (VehicleTrack* tr : recoverable_lost) {
+        if (recovered_ids.count(tr->track_id)) continue;
+        if (tr->lost_since_time >= 0.0 && timestamp >= tr->lost_since_time &&
+            (timestamp - tr->lost_since_time) > options_.max_lost_low_reacq_seconds) {
+          expired_lost.push_back(tr);
+        }
+      }
+      if (!expired_lost.empty() && !unused_ld.empty()) {
+        std::vector<CarDetection> remaining_low_2;
+        remaining_low_2.reserve(unused_ld.size());
+        for (int di : unused_ld) remaining_low_2.push_back(remaining_low[di]);
+        std::vector<std::pair<int, int>> low_matches_p;
+        std::vector<int> unused_p, unused_pd;
+        associate(expired_lost, remaining_low_2, options_.low_conf_position_keep_max_cost,
+                  low_matches_p, unused_p, unused_pd);
+        for (const auto& [ti, di] : low_matches_p) {
+          recovered_ids.insert(expired_lost[ti]->track_id);
+          apply_match(*expired_lost[ti], remaining_low_2[di], timestamp, -1.0,
+                      /*is_high_conf=*/false, /*was_lost=*/true);
+        }
+      }
+    }
   }
 
   for (VehicleTrack* tr : remaining) {

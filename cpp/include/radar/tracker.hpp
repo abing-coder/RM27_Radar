@@ -58,6 +58,10 @@ struct VehicleTrackerOptions {
   double max_lost_low_reacq_seconds = 0.6;
   double lost_low_reacq_max_cost = 0.55;
   double suspicious_reacq_lost_seconds = 0.8;
+  // U3 opt-in: allow already-LOST tracks past max_lost_low_reacq_seconds to keep
+  // position tracking ONLY on very tight low-conf matches (cost <= threshold),
+  // always marking reacq_unverified=true so identity stays withheld until fresh armor.
+  double low_conf_position_keep_max_cost = 0.0;
 };
 
 class VehicleTracker {

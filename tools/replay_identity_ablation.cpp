@@ -56,6 +56,7 @@ int main(int argc, char** argv) try {
   vt_opts.max_lost_low_reacq_seconds = jget<double>(ocfg, "max_lost_low_reacq_seconds", 0.6);
   vt_opts.lost_low_reacq_max_cost = jget<double>(ocfg, "lost_low_reacq_max_cost", 0.55);
   vt_opts.suspicious_reacq_lost_seconds = jget<double>(ocfg, "suspicious_reacq_lost_seconds", 0.8);
+  vt_opts.low_conf_position_keep_max_cost = jget<double>(ocfg, "low_conf_position_keep_max_cost", 0.0);
 
   IdentityOptions id_opts;
   id_opts.require_fresh_evidence_for_confirm = jget<bool>(ocfg, "require_fresh_evidence_for_confirm", false);
