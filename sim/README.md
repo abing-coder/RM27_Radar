@@ -501,3 +501,13 @@ python3 sim/scripts/generate_sim_assets.py
 - 新增纯共享 `tools/replay_identity_ablation.cpp`（支持 `identity_only` 与 `tracker_replay` 两种模式，无 GT 输入）及仿真端 `sim/scripts/eval_t2_identity_ablation.py`。
 - 8 组 R4 运行 × 16 组消融行双端字节级一致（`dual_branch=128/128 exact`），基线与三档超时均逐字节对齐 `docs/review/r4_identity_age.json`。
 - **`COMBO_challenger_revoke_lowonly`**（`per_label_freshness + release_stale_on_challenger + revoke_unverified_reacq + reset_filter_on_track_switch + suspicious_reacq_lost_seconds=0.0`）**同时通过全部 6 项 T2 离线门槛**（敌方 8 组 `K=7831` vs `7668`、`ge160=33` vs `239`、`mean=5.100` vs `11.955 cm`、`lost=8`、`newB=0`、`maxWB=4f` vs `234f`、`patB=2915`、`patR=3021`、`hoR=999`、`hoB_R1=178` vs `7`、己方零损失）。默认开关仍保持关闭，待 T4 端到端 Gazebo 与盲测复核。
+
+---
+
+## 21. T3 无检测依赖三维可见性 `V` 与身份剥离几何基准
+
+- 新增 `sim/scripts/visibility_eval.py`、`sim/scripts/run_sim_matrix.sh`、`sim/scripts/analyze_sim_matrix.py` 与 `tests/test_t3_visibility_and_geometry.py`（干净 Python 与 `radar` Open3D 环境均 `3 passed`）；`scripts/sim_radar.sh` 的 `--identity-overlay-yaml` 现同步合并 `vehicle_tracker` 与 `armor_roi`。
+- 删除全部检测后 `V_car`/`V_armor` 严格不变且全部召回率为 `0.0`，所有比值严格落在 `[0, 1]`（零分母返回 `null`）。使用 `open3d_cad_mesh+aabb` 重算 R4 8 组敌方：主机位蓝/红 `V_car=3324/3369`（匹配 `0.9952/0.9976`、正确身份 `0.9594/0.9673`）；换机位蓝方 `V_car=1088`（**车框匹配 `0.9926`，正确身份跌至 `0.7574`**，定量分离检测与身份损失）。
+- 升级 `sim/scripts/eval_r3_real_det_geometry.py` 并行输出 `end_to_end_final_target`（含身份误差）与 `independent_geometry_entity`（独立 3D IoU 匹配，零 `final_target` 污染，新增 `G2_fallback_G0` 与按距离/区域拆分）：
+  - `independent_geometry_entity`（`n=9314`, `common_valid=8757`）：`G0` `mean=32.07 cm` / **`>=160=4`**（端到端因身份错绑曾为 `37`）；`G1` `12.27 / >=160=263`；`G2` `20.53 / >=160=424`（`inv=557`）；`G2_fallback_G0` 全集 `mean=21.30 / p95=74.46 / >=160=424`（`fb=557`）。
+  - 近端 `<15 m` 与高地层上 `G1`/`G2` 达 `5.18–7.13 cm`（`>=160=0`）；`G1`/`G2` 全部 `393/424` 次大错均集中在远端 `>=15 m` 地面层（射线先撞墙/陡坡遮挡或漏命中），维持比赛默认 `car_bottom (0.5, 0.92) + G0`。

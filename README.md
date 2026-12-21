@@ -67,6 +67,9 @@ T2 单因素与双端离线身份消融：
 - 新增纯共享 `tools/replay_identity_ablation.cpp`（`dual_branch=128/128 exact`），仿真端评估脚本 `sim/scripts/eval_t2_identity_ablation.py` 仅保留在 `sim/gazebo`。
 - 最佳组合 `COMBO_challenger_revoke_lowonly`（`per_label_freshness + release_stale_on_challenger + revoke_unverified_reacq + reset_filter_on_track_switch + suspicious_reacq_lost_seconds=0.0`）通过全部 6 项 T2 离线门槛（`8g E: K=7831, ge160=33, mean=5.100 cm, maxWB=4f, hoB_R1 K=178`，零主机位/己方损失）；默认值维持关闭。
 
+T3 无检测依赖三维可见性 `V` 与身份剥离几何基准（仅仿真端，详表见 [sim/README.md](sim/README.md)）：
+- 新增 `visibility_eval.py`、`run_sim_matrix.sh`、`analyze_sim_matrix.py` 并升级 `eval_r3_real_det_geometry.py`：剥离身份误差后（`n=9314`）`G0` 仅 `4` 次 `>=160 cm`（端到端为 `37`），换机位蓝方真 `V_car=1088` 下车框匹配 `99.26%` 而身份召回 `75.74%`。
+
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
 - `tools/dual_branch_sync_check.py`：只读核对 `main` 与 `sim/gazebo` 的纯共享文件 Git blob 一致性，支持 `--compare-replay` 逐帧比对两端回放输出。

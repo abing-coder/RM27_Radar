@@ -387,6 +387,9 @@ alg = cfg.setdefault("algorithm", {})
 id_cfg = alg.setdefault("identity", {})
 if isinstance(ov.get("identity"), dict):
     id_cfg.update(ov["identity"])
+    for sec in ("vehicle_tracker", "armor_roi"):
+        if isinstance(ov.get(sec), dict):
+            alg.setdefault(sec, {}).update(ov[sec])
 elif isinstance(ov, dict):
     id_cfg.update(ov)
 with open(dst_path, "w", encoding="utf-8") as fh:
