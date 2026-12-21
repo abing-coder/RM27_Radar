@@ -80,12 +80,21 @@ RadarConfig load_radar_config(const std::string& path) {
       cfg.vehicle_tracker.remove_seconds = read_or(vt, "remove_seconds", 3.0);
       cfg.vehicle_tracker.draw_tentative = read_or(vt, "draw_tentative", false);
       cfg.vehicle_tracker.draw_lost = read_or(vt, "draw_lost", false);
+      cfg.vehicle_tracker.restrict_lost_low_conf_reacq =
+          read_or(vt, "restrict_lost_low_conf_reacq", false);
+      cfg.vehicle_tracker.max_lost_low_reacq_seconds =
+          std::max(0.0, read_or(vt, "max_lost_low_reacq_seconds", 0.6));
+      cfg.vehicle_tracker.lost_low_reacq_max_cost =
+          std::max(0.0, read_or(vt, "lost_low_reacq_max_cost", 0.55));
+      cfg.vehicle_tracker.suspicious_reacq_lost_seconds =
+          std::max(0.0, read_or(vt, "suspicious_reacq_lost_seconds", 0.8));
     }
     if (auto ar = alg["armor_roi"]) {
       cfg.armor_roi.size = read_or(ar, "size", 320);
       cfg.armor_roi.margin_ratio = read_or(ar, "margin_ratio", 0.08);
       cfg.armor_roi.top_k = read_or(ar, "top_k", 2);
       cfg.armor_roi.refresh_interval = std::max(1, read_or(ar, "refresh_interval", 1));
+      cfg.armor_roi.priority_reacq_budget = std::max(0, read_or(ar, "priority_reacq_budget", 0));
     }
     if (auto id = alg["identity"]) {
       cfg.identity.decay = read_or(id, "decay", 0.85);
@@ -113,6 +122,22 @@ RadarConfig load_radar_config(const std::string& path) {
       cfg.identity.history_window_frames = std::max(0, read_or(id, "history_window_frames", 0));
       cfg.identity.switch_margin = std::max(0.0, read_or(id, "switch_margin", 0.0));
       cfg.identity.stale_label_timeout_s = std::max(0.0, read_or(id, "stale_label_timeout_s", 0.0));
+      cfg.identity.per_label_freshness = read_or(id, "per_label_freshness", false);
+      cfg.identity.release_stale_on_challenger = read_or(id, "release_stale_on_challenger", false);
+      cfg.identity.challenger_holder_stale_s =
+          std::max(0.0, read_or(id, "challenger_holder_stale_s", 1.5));
+      cfg.identity.challenger_max_age_s =
+          std::max(0.0, read_or(id, "challenger_max_age_s", 0.6));
+      cfg.identity.challenger_min_frames = std::max(1, read_or(id, "challenger_min_frames", 1));
+      cfg.identity.challenger_min_score =
+          std::max(0.0, read_or(id, "challenger_min_score", 0.45));
+      cfg.identity.revoke_unverified_reacq = read_or(id, "revoke_unverified_reacq", false);
+      cfg.identity.max_unverified_low_conf_frames =
+          std::max(0, read_or(id, "max_unverified_low_conf_frames", 3));
+      cfg.identity.reacq_stale_evidence_s =
+          std::max(0.0, read_or(id, "reacq_stale_evidence_s", 1.0));
+      cfg.identity.filter_unconfirmable_confirmed_when_stale =
+          read_or(id, "filter_unconfirmable_confirmed_when_stale", false);
     }
     if (auto pf = alg["position_filter"]) {
       cfg.position_filter.type = normalize_filter_type(read_or<std::string>(pf, "type", "kalman"));

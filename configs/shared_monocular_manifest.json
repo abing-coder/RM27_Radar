@@ -41,6 +41,7 @@
     "cpp/tests/test_m2_anchor_selection_cpp.cpp",
     "cpp/tests/test_m3_filter_and_blindzone_cpp.cpp",
     "cpp/tests/test_r1_media_time_and_funnel_cpp.cpp",
+    "cpp/tests/test_t0_identity_reacquisition_cpp.cpp",
     "python/calibration_solver.py",
     "python/launch_policy.py",
     "python/preflight_check.py",
@@ -54,7 +55,8 @@
     "tests/test_r0_video_and_comparator.py",
     "tests/test_r1_video_determinism.py",
     "tests/test_r2_calibration_and_geometry.py",
-    "tests/test_r3_ablation_and_sensitivity.py"
+    "tests/test_r3_ablation_and_sensitivity.py",
+    "tests/test_t0_identity_reacquisition.py"
   ],
   "hybrid_files": [
     "cpp/CMakeLists.txt",

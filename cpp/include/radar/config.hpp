@@ -31,6 +31,11 @@ struct RadarConfig {
     double remove_seconds = 3.0;
     bool draw_tentative = false;
     bool draw_lost = false;
+    // T1 opt-in reacquisition guards (all default OFF -> preserves baseline bit-for-bit)
+    bool restrict_lost_low_conf_reacq = false;
+    double max_lost_low_reacq_seconds = 0.6;
+    double lost_low_reacq_max_cost = 0.55;
+    double suspicious_reacq_lost_seconds = 0.8;
   } vehicle_tracker;
 
   struct {
@@ -38,6 +43,7 @@ struct RadarConfig {
     double margin_ratio = 0.08;
     int top_k = 2;
     int refresh_interval = 1;
+    int priority_reacq_budget = 0;  // T1 opt-in: extra armor checks for unverified reacq (0 = off)
   } armor_roi;
 
   struct {
@@ -65,6 +71,17 @@ struct RadarConfig {
     int history_window_frames = 0;
     double switch_margin = 0.0;
     double stale_label_timeout_s = 0.0;
+    // T1 opt-in reacquisition & challenger slot-release guards (all default OFF)
+    bool per_label_freshness = false;
+    bool release_stale_on_challenger = false;
+    double challenger_holder_stale_s = 1.5;
+    double challenger_max_age_s = 0.6;
+    int challenger_min_frames = 1;
+    double challenger_min_score = 0.45;
+    bool revoke_unverified_reacq = false;
+    int max_unverified_low_conf_frames = 3;
+    double reacq_stale_evidence_s = 1.0;
+    bool filter_unconfirmable_confirmed_when_stale = false;
   } identity;
 
   struct {

@@ -1,5 +1,7 @@
 #pragma once
 
+#define RM27_HAS_T1_IDENTITY_OPTIONS 1
+
 #include "radar/blind_zone.hpp"
 #include "radar/kalman.hpp"
 #include "radar/types.hpp"
@@ -22,6 +24,12 @@ struct VehicleTrack {
   int misses = 0;
   double last_seen_time = 0.0;
   double last_update_time = 0.0;
+  double last_reliable_time = 0.0;
+  double lost_since_time = -1.0;
+  double last_reacq_gap_s = 0.0;
+  bool last_match_low_conf = false;
+  int consecutive_low_conf_matches = 0;
+  bool reacq_unverified = false;
   double confidence = 0.0;
   int plate_request = -1;  // Per-frame index into the pre-association ROI batch.
   char plate_team = 0;     // Zero leaves geometric association unchanged.
@@ -44,13 +52,24 @@ struct VehicleTrack {
   }
 };
 
+struct VehicleTrackerOptions {
+  // T1 opt-in reacquisition guards (all default OFF -> preserves baseline bit-for-bit)
+  bool restrict_lost_low_conf_reacq = false;
+  double max_lost_low_reacq_seconds = 0.6;
+  double lost_low_reacq_max_cost = 0.55;
+  double suspicious_reacq_lost_seconds = 0.8;
+};
+
 class VehicleTracker {
  public:
   VehicleTracker(double high_confidence = 0.30,
                  double low_confidence = 0.10,
                  int confirm_hits = 2,
-                 double remove_seconds = 3.0);
+                 double remove_seconds = 3.0,
+                 const VehicleTrackerOptions& options = VehicleTrackerOptions{});
 
+  void set_options(const VehicleTrackerOptions& options) { options_ = options; }
+  const VehicleTrackerOptions& options() const { return options_; }
   std::vector<VehicleTrack*> update(const std::vector<CarDetection>& detections, double timestamp);
   void reset();
 
@@ -65,13 +84,16 @@ class VehicleTracker {
   void apply_match(VehicleTrack& track,
                    const CarDetection& det,
                    double timestamp,
-                   double assoc_cost = -1.0);
+                   double assoc_cost = -1.0,
+                   bool is_high_conf = true,
+                   bool was_lost = false);
   void create_track(const CarDetection& det, double timestamp);
 
   double high_confidence_;
   double low_confidence_;
   int confirm_hits_;
   double remove_seconds_;
+  VehicleTrackerOptions options_;
   std::map<int, VehicleTrack> tracks_;
   int next_track_id_ = 1;
 };
@@ -95,6 +117,8 @@ struct IdentityTrackState {
   std::set<std::string> fresh_labels;
   std::map<std::string, int> label_evidence_frames;
   std::map<std::string, int> label_last_frame;
+  std::map<std::string, double> label_last_time_s;
+  int reacq_empty_queries = 0;
   std::vector<IdentityVote> history_votes;
 
   std::map<std::string, double> probabilities() const;
@@ -123,6 +147,17 @@ struct IdentityOptions {
   int history_window_frames = 0;
   double switch_margin = 0.0;
   double stale_label_timeout_s = 0.0;
+  // T1 opt-in reacquisition & challenger slot-release guards (all default OFF -> preserves baseline)
+  bool per_label_freshness = false;
+  bool release_stale_on_challenger = false;
+  double challenger_holder_stale_s = 1.5;
+  double challenger_max_age_s = 0.6;
+  int challenger_min_frames = 1;
+  double challenger_min_score = 0.45;
+  bool revoke_unverified_reacq = false;
+  int max_unverified_low_conf_frames = 3;
+  double reacq_stale_evidence_s = 1.0;
+  bool filter_unconfirmable_confirmed_when_stale = false;
 };
 
 struct IdentityAssignDebug {
@@ -204,9 +239,15 @@ class IdentityManager {
 
  private:
   IdentityTrackState& state_for(int track_id);
+  bool label_age_exceeds(const IdentityTrackState& st,
+                         const std::string& label,
+                         double timestamp_s,
+                         double max_age_s,
+                         bool* has_age_out = nullptr) const;
   bool evidence_stale_or_insufficient(const IdentityTrackState& st,
                                       std::string* reason_out = nullptr,
-                                      double timestamp_s = -1.0) const;
+                                      double timestamp_s = -1.0,
+                                      const std::string& label = std::string{}) const;
   void recompute_scores_from_window(IdentityTrackState& st) const;
   bool confirmable_for_label(const IdentityTrackState& st,
                              const std::string& class_name,
@@ -218,7 +259,8 @@ class IdentityManager {
                          const std::optional<Point2d>& world_position,
                          char committed_color = '\0',
                          double timestamp = -1.0,
-                         std::string* gate_reason = nullptr);
+                         std::string* gate_reason = nullptr,
+                         bool ignore_slot_world_distance = false);
 
   std::vector<std::string> class_names_;
   double decay_;

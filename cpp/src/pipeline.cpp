@@ -59,7 +59,12 @@ RadarVisionPipeline::RadarVisionPipeline(const RadarConfig& cfg)
       tracker_(cfg.vehicle_tracker.high_confidence,
                cfg.vehicle_tracker.low_confidence,
                cfg.vehicle_tracker.confirm_hits,
-               cfg.vehicle_tracker.remove_seconds) {
+               cfg.vehicle_tracker.remove_seconds,
+               VehicleTrackerOptions{
+                   cfg.vehicle_tracker.restrict_lost_low_conf_reacq,
+                   cfg.vehicle_tracker.max_lost_low_reacq_seconds,
+                   cfg.vehicle_tracker.lost_low_reacq_max_cost,
+                   cfg.vehicle_tracker.suspicious_reacq_lost_seconds}) {
   auto names = filter_robot_class_names(armor_detector_.class_names());
   IdentityOptions id_opts;
   id_opts.require_fresh_evidence_for_confirm = cfg.identity.require_fresh_evidence_for_confirm;
@@ -79,6 +84,31 @@ RadarVisionPipeline::RadarVisionPipeline(const RadarConfig& cfg)
   id_opts.history_window_frames = cfg.identity.history_window_frames;
   id_opts.switch_margin = cfg.identity.switch_margin;
   id_opts.stale_label_timeout_s = cfg.identity.stale_label_timeout_s;
+  id_opts.per_label_freshness = cfg.identity.per_label_freshness;
+  id_opts.release_stale_on_challenger = cfg.identity.release_stale_on_challenger;
+  id_opts.challenger_holder_stale_s = cfg.identity.challenger_holder_stale_s;
+  id_opts.challenger_max_age_s = cfg.identity.challenger_max_age_s;
+  id_opts.challenger_min_frames = cfg.identity.challenger_min_frames;
+  id_opts.challenger_min_score = cfg.identity.challenger_min_score;
+  id_opts.revoke_unverified_reacq = cfg.identity.revoke_unverified_reacq;
+  id_opts.max_unverified_low_conf_frames = cfg.identity.max_unverified_low_conf_frames;
+  id_opts.reacq_stale_evidence_s = cfg.identity.reacq_stale_evidence_s;
+  id_opts.filter_unconfirmable_confirmed_when_stale =
+      cfg.identity.filter_unconfirmable_confirmed_when_stale;
+  if (cfg.vehicle_tracker.restrict_lost_low_conf_reacq ||
+      cfg.identity.per_label_freshness ||
+      cfg.identity.release_stale_on_challenger ||
+      cfg.identity.revoke_unverified_reacq ||
+      cfg.identity.filter_unconfirmable_confirmed_when_stale ||
+      cfg.armor_roi.priority_reacq_budget > 0) {
+    std::cerr << "[IdentityT1] restrict_lost_low=" << cfg.vehicle_tracker.restrict_lost_low_conf_reacq
+              << " per_label=" << cfg.identity.per_label_freshness
+              << " challenger=" << cfg.identity.release_stale_on_challenger
+              << " revoke_reacq=" << cfg.identity.revoke_unverified_reacq
+              << " filter_stale=" << cfg.identity.filter_unconfirmable_confirmed_when_stale
+              << " reset_sw=" << cfg.identity.reset_filter_on_track_switch
+              << " prio_budget=" << cfg.armor_roi.priority_reacq_budget << "\n";
+  }
   identity_ = std::make_unique<IdentityManager>(
       names,
       cfg.identity.decay,
@@ -201,15 +231,21 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
   std::vector<std::pair<int, Box>> armor_query_boxes;
   std::set<int> queried_track_ids;
   const int refresh_interval = std::max(1, cfg_.armor_roi.refresh_interval);
+  int prio_used = 0;
+  const int prio_budget = std::max(0, cfg_.armor_roi.priority_reacq_budget);
   for (VehicleTrack* tr : tracks) {
     if (!tr->observed) {
       tr->last_armor_box.reset();
       continue;
     }
     Box mbox = tr->measurement_box();
-    if (refresh_interval <= 1 ||
+    const bool regular_query =
+        refresh_interval <= 1 ||
         !identity_->has_confirmed_identity(tr->track_id) ||
-        ((frame_index_ + tr->track_id) % refresh_interval == 0)) {
+        ((frame_index_ + tr->track_id) % refresh_interval == 0);
+    const bool prio_query = !regular_query && tr->reacq_unverified && prio_used < prio_budget;
+    if (regular_query || prio_query) {
+      if (prio_query) ++prio_used;
       armor_query_boxes.emplace_back(tr->track_id, mbox);
       queried_track_ids.insert(tr->track_id);
     }
