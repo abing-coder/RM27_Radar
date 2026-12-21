@@ -64,6 +64,9 @@ T2 单因素与双端离线身份消融：
 - 同步纯共享 `tools/replay_identity_ablation.cpp`（与仿真端 `dual_branch=128/128 exact`）；仿真端评估脚本 `sim/scripts/eval_t2_identity_ablation.py` 仅保留在 `sim/gazebo`。
 - 最佳组合 `COMBO_challenger_revoke_lowonly`（`per_label_freshness + release_stale_on_challenger + revoke_unverified_reacq + reset_filter_on_track_switch + suspicious_reacq_lost_seconds=0.0`）通过全部 6 项 T2 离线门槛（`8g E: K=7831, ge160=33, mean=5.100 cm, maxWB=4f, hoB_R1 K=178`，零主机位/己方损失）；赛场端默认值维持关闭。
 
+T5 Ultra 2025 双端回放一致性与交付报告：
+- 双端无 ROS Release `radar_vision_cpp` 对 Ultra 2025 `0/1500/3000` 三片段 × 默认关/候选开 × `delay=0/25` 共 24/24 对比全部 `PARITY OK`（`tol=0.01 cm`；`0` 为空场 `positive_slots=0`，`1500/3000` 强制 `--require-positive`，`1500 off/cand` `positive_slots=569/470`，`3000 off/cand` `350/349`）。因缺独立车心真值且 `1500 cand` 下 `R3` 活跃帧由 `142` 降至 `43`，`configs/competition.yaml` 默认保持关闭；完整 T0–T5 汇总、反例、回退命令与未验证项见 [IDENTITY_RECHECK_REPORT.md](docs/IDENTITY_RECHECK_REPORT.md)。
+
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
 - `tools/dual_branch_sync_check.py`：只读核对 `main` 与 `sim/gazebo` 的纯共享文件 Git blob 一致性，支持 `--compare-replay` 逐帧比对两端回放输出。
