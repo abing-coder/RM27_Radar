@@ -582,3 +582,48 @@ def test_sim_eval_import_has_no_ros_dependency():
     ) % str(SIM_SCRIPTS)
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
+
+
+def test_u4_unrounded_80cm_160cm_boundary(tmp_path: Path):
+    """Unrounded err_lt_80 / err_ge_160 flags must reflect raw distance, not 3-decimal rounded err_cm."""
+    import analyze_sim_matrix as asm
+    from sim_eval import StageBConfig, StageBEvaluator, StageBFrameResult, StageBRobotEval
+
+    jl = tmp_path / "eval.jsonl"
+    ev = StageBEvaluator(StageBConfig(mode="patrol", expected_side="B", jsonl_path=str(jl)))
+    r_79 = StageBRobotEval(target="R1", gt_status="ok", gt_xy=(1000.0, 500.0), state="measured",
+                           vis_xy=(1079.9996, 500.0), err_cm=79.9996)
+    r_80 = StageBRobotEval(target="R3", gt_status="ok", gt_xy=(1000.0, 500.0), state="measured",
+                           vis_xy=(1080.0000, 500.0), err_cm=80.0000)
+    r_159 = StageBRobotEval(target="R4", gt_status="ok", gt_xy=(1000.0, 500.0), state="measured",
+                            vis_xy=(1159.9996, 500.0), err_cm=159.9996)
+    r_160 = StageBRobotEval(target="R7", gt_status="ok", gt_xy=(1000.0, 500.0), state="measured",
+                            vis_xy=(1160.0000, 500.0), err_cm=160.0000)
+    per = {
+        "R1": r_79, "R3": r_80, "R4": r_159, "R7": r_160,
+        "B1": StageBRobotEval(target="B1", gt_status="no_gt", state="missing"),
+        "B3": StageBRobotEval(target="B3", gt_status="no_gt", state="missing"),
+        "B4": StageBRobotEval(target="B4", gt_status="no_gt", state="missing"),
+        "B7": StageBRobotEval(target="B7", gt_status="no_gt", state="missing"),
+    }
+    fr = StageBFrameResult(
+        run_id="u4", side="B", mode="patrol", status="ok", sim_epoch=1,
+        rx_seq=1, proc_seq=1, image_stamp_ns=1_000_000_000,
+        motion_mode="discrete", motion_source="discrete_set_entity_state",
+        pairing_policy="discrete_strict", received_mono_s=1.0, settled_mono_s=1.0,
+        expected_samples=4, paired_samples=4, unpaired_measured=0, gt_valid_slots=4,
+        gt_pair_rate=1.0, pair_rate=1.0, coverage=1.0,
+        mean_cm=120.0, dt_mean_ms=0.0, per_robot=per,
+    )
+    ev._write_jsonl_frame(fr, 1.0)
+    ev.close()
+    row = json.loads(jl.read_text(encoding="utf-8").splitlines()[0])
+    assert row["robots"]["R1"]["err_cm"] == 80.0
+    assert row["robots"]["R1"]["err_lt_80"] is True
+    assert row["robots"]["R3"]["err_lt_80"] is False
+    assert row["robots"]["R4"]["err_ge_160"] is False
+    assert row["robots"]["R7"]["err_ge_160"] is True
+    res = asm.analyze_run_dir(tmp_path, cam_profile="rm27_s98_hd_offset",
+                              robot_profile="shared_2026", side="B", compute_vis=False)
+    assert res["enemy"]["K_lt80"] == 1
+    assert res["enemy"]["ge_160"] == 1

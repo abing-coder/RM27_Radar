@@ -4,6 +4,20 @@
 
 ---
 
+## U4 评估一致性修复与未见盲测（`blind_holdout_u4_2027.json`）
+
+- **`sim/scripts/visibility_eval.py`**：改为单次全场 1-to-1 匈牙利匹配后再按 `all`/`enemy`/`ally` 折叠（避免单框同时匹配敌我双方）；严格校验 `measured_targets.get(tgt) == tid`（缺键不再默认计入 `visible_gt_k`）；装甲可见性读取真实 `ArmorMountSpec`（`cx,cy,cz,yaw,pitch,roll`）+ 车体 RPY 并执行地形/底座/`armor_occluder_boxes`/其他车体 AABB 射线遮挡检测，输出 `armor_visibility_mode: "mount_3d_raycast"`（无挂点时回退 `"approx_pose_px"`）。
+- **`sim/scripts/sim_eval.py` 与 `sim/scripts/analyze_sim_matrix.py`**：JSONL 额外写入未舍入的 `err_lt_80`/`err_ge_160` 布尔值（保留 `err_cm` 三位小数）；聚合统计新增按有效配对数加权的 `pooled_mean_cm`、`pooled_p95_cm`、重复间 `K_over_G_std`/`mean_cm_std`、`ge160_over_G_pooled`、`reject_rate_total` 与 `V_armor_total`。
+- **`sim/scripts/eval_t2_identity_ablation.py`**：显式区分 `identity_only` 与 `tracker_replay` 家族（禁止混排选优），导出 overlay 不再静默注入 `restrict_lost_low_conf_reacq`/`priority_reacq_budget`，同步输出 `.effective_config.json`。配合 `tools/replay_identity_ablation.cpp` 的 1-to-1 匈牙利回放匹配与 `tracker_replay_stats`，记录 `tracker_replay` 差异来源（`missing_sim_pos_dets=20168`, `missing_plate_team_dets=20168`, `unmatched_src_tracks=279`, `unmatched_replay_tracks=2`）。
+- **未见无碰撞盲测场景 `sim/scripts/blind_holdout_u4_2027.json`**：基于 `blind_crossing_2027.json` 反向、轮转起点并重排成对相位，经 `audit_field_terrain.py --robot-profile shared_2026 --step 0.02` 通过（81 碰撞网格，`0.00 mm` 穿入/悬空，`0/0` 实体占用，最小中心距 `1.3968 m >= 0.90 m`，扫掠净空 `+0.2226 m >= 0.15 m`）。
+- **34 组配对动态 Gazebo 矩阵（`frames=280`, 全部 `drops=0`, `gt_poll_non_ok=0`, `span_s=139.55–208.82 s`, `mount_3d_raycast`）**：
+  - `rm27_s98_hd` 蓝巡 `fused`（`n=3`）：基准 `K/G=2113/3022 (0.6992)`、`ge160=718`、`pmean=73.92 cm`（`R1: 13/750, ge160=705`）→ Cand A `K/G=2471/2913 (0.8483)`、`ge160=130`、`pmean=23.29 cm`（`R1: 540/713, ge160=110`）；Cand B `K/G=2479/2922 (0.8484)`、`ge160=120`、`pmean=22.12 cm`。
+  - `rm27_s98_hd` 红巡 `fused`（`n=3`）：基准 `K/G=2878/3068 (0.9381)`、`ge160=5`（`B4: 5`）→ Cand A **`K/G=2785/2941 (0.9470)`、`ge160=0`（`B4: 0`）**；而加入 `L+pos_keep` 的 Cand B 重新退化至 `K/G=0.9316, ge160=21`（`B4: 11`）。
+  - 未见盲测 `blind_holdout_u4_2027` 蓝巡（`n=3`）：基准 `K/G=2616/2944 (0.8886)`、`ge160=69`、`pmean=14.34 cm` → Cand A **`K/G=2675/2931 (0.9127)`、`ge160=24`、`pmean=7.66 cm`**（`R1: 612/765 ge160=55 → 658/751 ge160=18`）；红巡基准 `K/G=0.8560, ge160=0` → Cand A `K/G=0.8535, ge160=2`（`B4: 2`）。
+  - 另见 `rm27_s98_hd_offset`（`n=3`）Cand A `K/G` 微降（蓝 `0.9286→0.9213`、红 `0.9391→0.9266`，`ge160=0`），`blind_crossing_2027`（`n=1`）蓝 `R1 K: 224→179`（`ge160: 6→1`）、红 `ge160: 0→5`。因未在全部条件保持 `K/G` 不降且 `ge160/G` 不升，且并行 CPU 仿真帧率 `1.34–2.00 Hz` 低于 0.5 s 规则持续阈值（3×3 规则回放 `vuln_s=0`），默认开关继续保持关闭。
+
+---
+
 ## 单目定位回归
 
 **R4 错绑复核**　按[任务书的复现步骤](../docs/GEMINI_IDENTITY_RECHECK.md)编译离线 C++ 探针后，在仓库根目录执行 `python3 sim/scripts/audit_identity_age.py /path/to/probe "$R4_ROOT/ho_cam_pat_B_fus"`。需 Python 3、PyYAML 和原始 R4 运行目录。默认以 0 s 关闭超时复现已记录的实测槽位和误差，再比较 0.5、1.5、3 s，可在末尾加 `--ages 1 2`。仅适用于 R4 八车 shared_fused 固定轨迹。见[八组分项结果](../docs/review/r4_identity_age.json)。原始日志未随仓库分发，未改变在线默认值。

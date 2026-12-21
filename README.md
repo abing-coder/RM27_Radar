@@ -90,6 +90,12 @@ U3 位置续跟与身份授权解耦及时间窗 `compact_pair` 复核（全部�
 - `VehicleTrackerOptions` 新增 `low_conf_position_keep_max_cost`（默认 `0.0`），超 `max_lost_low_reacq_seconds` 后仅在极紧代价内续跟位置并置 `reacq_unverified=true`；`VehicleColorMemory` 新增 `compact_pair_window_{enabled,frames,min_hits,require_model_agreement}`（默认关闭，错色或模型冲突立即清窗）。
 - 同步纯共享 CTest `u3_color_and_reacq`（`sim/gazebo` CTest `56/56` 通过）。Ultra 2025 `1500–1649` 双端 `pos_keep_cwin` 零差通过（`433` 实测，`R3: 23/17/110/40`，`B4=122`, `R1=147`, `R4=141`）；无独立 GT，禁止以活跃数替代身份正确率。
 
+U4 选型去静默开关、评估口径修正与未见盲测（默认开关全部保持关闭，详见 [sim/README.md](sim/README.md)）：
+- 纯共享 `tools/replay_identity_ablation.cpp` 将 `tracker_replay` 升级为带虚列的严格 1-to-1 匈牙利 IoU 匹配，支持可选 `sim_position_cm`/`plate_team` 并输出 `tracker_replay_stats`。
+- `sim/scripts/eval_t2_identity_ablation.py` 分离 `identity_only` 与 `tracker_replay` 家族、移除导出 overlay 的静默追加开关并生成 `.effective_config.json`；U1–U2 下 `COMBO_challenger_revoke_lowonly` 通过全部 6 项 R4 门槛（`K=7841, ge160=20, mean=4.698 cm, hoB_R1 K=188`）。
+- 修正 `visibility_eval.py` 全场单次匹配、严格 `measured_targets.get(tgt)==tid` 及三维 `ArmorMountSpec` 射线遮挡（`mount_3d_raycast`），`sim_eval.py`/`analyze_sim_matrix.py` 保留未舍入 `err_lt_80`/`err_ge_160` 边界与合并加权统计。
+- 新增 0.02 m CAD 审计通过的无碰撞未见盲测 `sim/scripts/blind_holdout_u4_2027.json`（`min_xy=1.3968 m`）并完成 34 组配对动态 Gazebo 验证（全部 `drops=0`）：`rm27_s98_hd` 蓝 `ge160 718→130`、红 `B4 ge160 5→0`（`K/G 0.9381→0.9470`），未见盲测蓝 `ge160 69→24`（`K/G 0.8886→0.9127`），但 `offset`/旧盲测与未见盲测红方仍有小幅权衡（`ho_R ge160 0→2`），故默认保持关闭。
+
 M0 双分支共享清单与离线回放工具（无 ROS 依赖，两端共用）：
 - `configs/shared_monocular_manifest.json`：定义纯共享文件、混合适配文件、必需 README 与单端例外。
 - `tools/dual_branch_sync_check.py`：只读核对 `main` 与 `sim/gazebo` 的纯共享文件 Git blob 一致性，支持 `--compare-replay` 逐帧比对两端回放输出。

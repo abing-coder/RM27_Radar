@@ -2088,6 +2088,8 @@ class StageBEvaluator:
                     "state": r.state,
                     "vis_xy": list(r.vis_xy) if r.vis_xy else None,
                     "err_cm": round(r.err_cm, 3) if r.err_cm is not None else None,
+                    "err_lt_80": (r.err_cm < 80.0) if r.err_cm is not None else None,
+                    "err_ge_160": (r.err_cm >= 160.0) if r.err_cm is not None else None,
                     "dt_ms": round(r.dt_ms, 3) if r.dt_ms is not None else None,
                     "dt_prev_ms": round(r.dt_prev_ms, 3) if r.dt_prev_ms is not None else None,
                     "dt_next_ms": round(r.dt_next_ms, 3) if r.dt_next_ms is not None else None,

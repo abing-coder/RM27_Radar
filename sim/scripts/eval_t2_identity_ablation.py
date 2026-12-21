@@ -240,10 +240,13 @@ def main() -> None:
                     dual_branch_matches += 1
 
                 rrows = [json.loads(l) for l in out_sim.splitlines() if l.strip()]
+                last_rr = rrows[-1] if rrows else {}
                 r_out: Dict[str, Any] = {
                     "sha256": sha_sim,
-                    "unknown_conf_matches": rrows[-1].get("unknown_conf_matches", 0) if rrows else 0,
+                    "unknown_conf_matches": last_rr.get("unknown_conf_matches", 0),
                 }
+                if "tracker_replay_stats" in last_rr:
+                    r_out["tracker_replay_stats"] = last_rr["tracker_replay_stats"]
                 for grp, pref in (("enemy", enemy_p), ("ally", side), ("hero", enemy_p + "1")):
                     ref_e = None if fname == "B0_baseline" else base_errors[rn][grp]
                     sm, errs = score_run(frames, gt, rrows, pref, ref_errors=ref_e)
@@ -263,13 +266,24 @@ def main() -> None:
             overall_8 = {g: fold_summaries([per_run[r][g] for r in R4_RUNS]) for g in ("enemy", "ally", "hero")}
             primary_6 = {g: fold_summaries([per_run[r][g] for r in PRIMARY_B + PRIMARY_R]) for g in ("enemy", "ally", "hero")}
             holdout_2 = {g: fold_summaries([per_run[r][g] for r in ("ho_cam_pat_B_fus", "ho_cam_pat_R_fus")]) for g in ("enemy", "ally", "hero")}
+            mode_name = str(opts.get("mode", "identity_only"))
+            tr_stats_agg: Dict[str, int] = {}
+            if mode_name == "tracker_replay":
+                for k in ("unmatched_src_tracks", "unmatched_replay_tracks", "missing_sim_pos_dets", "missing_plate_team_dets"):
+                    tr_stats_agg[k] = sum(int((per_run[r].get("tracker_replay_stats") or {}).get(k, 0)) for r in R4_RUNS)
             entry = {
+                "family": mode_name,
                 "options": opts,
                 "overall_8": overall_8,
                 "primary_6": primary_6,
                 "holdout_2": holdout_2,
                 "runs": per_run,
             }
+            if tr_stats_agg:
+                entry["tracker_replay_stats"] = tr_stats_agg
+                entry["eligible_for_identity_only_selection"] = False
+            else:
+                entry["eligible_for_identity_only_selection"] = True
             entry["gate"] = check_gate(entry)
             results[fname] = entry
 
@@ -291,33 +305,49 @@ def main() -> None:
     print(f"Wrote {args.out_json} (dual_branch={dual_branch_matches}/{dual_branch_checked} exact)")
 
     if args.write_overlay is not None:
-        # Select best passing identity_only combo (preferring highest K, then lowest ge160, then lowest mean_cm)
+        # Select best passing identity_only combo strictly from identity_only family (never mixing tracker_replay).
+        # Emits ONLY the exact switches evaluated in opts — ZERO silent extra switches!
         passing = [
             (fn, fv) for fn, fv in results.items()
-            if fv["gate"]["passed"] and fn.startswith(("M_", "COMBO_")) and fv["options"].get("mode") == "identity_only"
+            if fv["gate"]["passed"]
+            and fn.startswith(("M_", "COMBO_"))
+            and fv.get("family") == "identity_only"
+            and fv.get("eligible_for_identity_only_selection", False)
         ]
         if passing:
             passing.sort(key=lambda kv: (kv[1]["overall_8"]["enemy"]["K"], -kv[1]["overall_8"]["enemy"]["ge160"], -(kv[1]["overall_8"]["enemy"]["mean_cm"] or 999.0)), reverse=True)
             best_name, best_val = passing[0]
             opts = best_val["options"]
-            overlay = {
+            vt_keys = (
+                "restrict_lost_low_conf_reacq",
+                "max_lost_low_reacq_seconds",
+                "lost_low_reacq_max_cost",
+                "suspicious_reacq_lost_seconds",
+                "low_conf_position_keep_max_cost",
+            )
+            overlay: Dict[str, Any] = {
                 "selected_from_t2": best_name,
+                "family": "identity_only",
                 "identity": {
                     k: v for k, v in opts.items()
-                    if k not in ("mode", "restrict_lost_low_conf_reacq", "max_lost_low_reacq_seconds", "lost_low_reacq_max_cost", "suspicious_reacq_lost_seconds")
-                },
-                "vehicle_tracker": {
-                    "restrict_lost_low_conf_reacq": True,
-                    "max_lost_low_reacq_seconds": 0.6,
-                    "lost_low_reacq_max_cost": 0.55,
-                    "suspicious_reacq_lost_seconds": float(opts.get("suspicious_reacq_lost_seconds", 0.0)),
-                },
-                "armor_roi": {
-                    "priority_reacq_budget": 2,
+                    if k not in ("mode",) + vt_keys
                 },
             }
+            vt_section = {k: opts[k] for k in vt_keys if k in opts}
+            if vt_section:
+                overlay["vehicle_tracker"] = vt_section
             args.write_overlay.write_text(yaml.safe_dump(overlay, sort_keys=False), encoding="utf-8")
-            print(f"Wrote winning candidate overlay ({best_name}) to {args.write_overlay}")
+            eff_path = args.write_overlay.with_suffix(".effective_config.json")
+            eff_payload = {
+                "schema": "rm27.u4_effective_overlay.v1",
+                "selected_from_t2": best_name,
+                "family": "identity_only",
+                "evaluated_options": opts,
+                "emitted_overlay": overlay,
+                "silent_extra_switches_injected": False,
+            }
+            eff_path.write_text(json.dumps(eff_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            print(f"Wrote exact candidate overlay ({best_name}) to {args.write_overlay} and {eff_path}")
         else:
             print("WARNING: No identity_only factor cleared all T2 offline gates; overlay NOT written.")
 

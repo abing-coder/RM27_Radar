@@ -34,7 +34,7 @@ def _pct(vals: Sequence[float], q: float) -> Optional[float]:
     return s[lo] * (1.0 - f) + s[hi] * f
 
 
-def _fold_metrics(errs: List[float], N: int, G: int, M: int, P: int, K: int,
+def _fold_metrics(errs: List[float], N: int, G: int, M: int, P: int, K: int, ge160: int,
                   hold: int, blind: int, miss: int, inv: int, rejects: Counter) -> Dict[str, Any]:
     return {
         "N": N, "G": G, "M": M, "P": P, "K_lt80": K,
@@ -42,11 +42,12 @@ def _fold_metrics(errs: List[float], N: int, G: int, M: int, P: int, K: int,
         "P_over_G": round(P / G, 4) if G else None,
         "K_over_G": round(K / G, 4) if G else None,
         "K_over_N": round(K / N, 4) if N else None,
+        "ge160_over_G": round(ge160 / G, 4) if G else None,
         "mean_cm": round(statistics.mean(errs), 2) if errs else None,
         "p50_cm": round(_pct(errs, 0.50), 2) if errs else None,
         "p95_cm": round(_pct(errs, 0.95), 2) if errs else None,
         "max_cm": round(max(errs), 2) if errs else None,
-        "ge_160": sum(1 for e in errs if e >= 160.0),
+        "ge_160": ge160,
         "rejects": dict(rejects),
     }
 
@@ -66,7 +67,7 @@ def analyze_run_dir(run_dir: Path, *, cam_profile: str, robot_profile: str,
     per_robot: Dict[str, Dict[str, Any]] = {}
     all_r = sorted(rows[0]["robots"].keys())
     for rid in all_r:
-        per_robot[rid] = {"errs": [], "N": 0, "G": 0, "M": 0, "P": 0, "K": 0, "hold": 0, "blind": 0, "miss": 0, "inv": 0, "rej": Counter()}
+        per_robot[rid] = {"errs": [], "N": 0, "G": 0, "M": 0, "P": 0, "K": 0, "ge160": 0, "hold": 0, "blind": 0, "miss": 0, "inv": 0, "rej": Counter()}
     for r in rows:
         for rid, slot in r["robots"].items():
             st = per_robot[rid]
@@ -80,11 +81,20 @@ def analyze_run_dir(run_dir: Path, *, cam_profile: str, robot_profile: str,
             if s == "measured":
                 st["M"] += 1
                 if gt_ok and slot.get("err_cm") is not None:
-                    e = float(slot["err_cm"])
+                    vis_xy = slot.get("vis_xy")
+                    gt_xy = slot.get("gt_xy")
+                    if vis_xy is not None and gt_xy is not None:
+                        e = math.hypot(float(vis_xy[0]) - float(gt_xy[0]), float(vis_xy[1]) - float(gt_xy[1]))
+                    else:
+                        e = float(slot["err_cm"])
                     st["P"] += 1
                     st["errs"].append(e)
-                    if e < 80.0:
+                    lt80 = slot.get("err_lt_80")
+                    if (bool(lt80) if lt80 is not None else (e < 80.0)):
                         st["K"] += 1
+                    ge160 = slot.get("err_ge_160")
+                    if (bool(ge160) if ge160 is not None else (e >= 160.0)):
+                        st["ge160"] += 1
             elif s == "occlusion_hold":
                 st["hold"] += 1
             elif s == "blind_prediction":
@@ -94,17 +104,17 @@ def analyze_run_dir(run_dir: Path, *, cam_profile: str, robot_profile: str,
             else:
                 st["miss"] += 1
 
-    def fold(rids: Sequence[str]) -> Dict[str, Any]:
+    def fold(rids: Sequence[str]) -> tuple[Dict[str, Any], List[float]]:
         errs: List[float] = []
-        N = G = M = P = K = hold = blind = miss = inv = 0
+        N = G = M = P = K = ge160 = hold = blind = miss = inv = 0
         rej: Counter = Counter()
         for rid in rids:
             st = per_robot[rid]
             errs.extend(st["errs"])
-            N += st["N"]; G += st["G"]; M += st["M"]; P += st["P"]; K += st["K"]
+            N += st["N"]; G += st["G"]; M += st["M"]; P += st["P"]; K += st["K"]; ge160 += st["ge160"]
             hold += st["hold"]; blind += st["blind"]; miss += st["miss"]; inv += st["inv"]
             rej.update(st["rej"])
-        return _fold_metrics(errs, N, G, M, P, K, hold, blind, miss, inv, rej)
+        return _fold_metrics(errs, N, G, M, P, K, ge160, hold, blind, miss, inv, rej), errs
 
     enemy_r = [r for r in all_r if r.startswith(enemy_p)]
     ally_r = [r for r in all_r if r.startswith(side_u)]
@@ -124,6 +134,9 @@ def analyze_run_dir(run_dir: Path, *, cam_profile: str, robot_profile: str,
     if log_path is not None and log_path.exists():
         gt_poll_bad = sum(1 for ln in log_path.read_text(errors="ignore").splitlines() if "gt_poll=" in ln and "gt_poll=ok" not in ln)
 
+    all_sm, all_errs = fold(all_r)
+    enemy_sm, enemy_errs = fold(enemy_r)
+    ally_sm, ally_errs = fold(ally_r)
     return {
         "name": run_dir.name,
         "side": side_u,
@@ -136,10 +149,11 @@ def analyze_run_dir(run_dir: Path, *, cam_profile: str, robot_profile: str,
         "gt_poll_non_ok": gt_poll_bad,
         "proc_stats": proc_stats,
         "recompute": {k: recomp[k] for k in ("N", "G", "M", "P_pairs", "mean_cm", "median_cm", "p95_cm", "max_cm", "coverage", "pair_rate")},
-        "all": fold(all_r),
-        "enemy": fold(enemy_r),
-        "ally": fold(ally_r),
-        "per_robot": {rid: _fold_metrics(st["errs"], st["N"], st["G"], st["M"], st["P"], st["K"], st["hold"], st["blind"], st["miss"], st["inv"], st["rej"]) for rid, st in per_robot.items()},
+        "all": all_sm,
+        "enemy": enemy_sm,
+        "ally": ally_sm,
+        "_raw_errs": {"all": all_errs, "enemy": enemy_errs, "ally": ally_errs},
+        "per_robot": {rid: _fold_metrics(st["errs"], st["N"], st["G"], st["M"], st["P"], st["K"], st["ge160"], st["hold"], st["blind"], st["miss"], st["inv"], st["rej"]) for rid, st in per_robot.items()},
         "visibility_true": vis,
     }
 
@@ -177,6 +191,7 @@ def main() -> int:
         def agg(scope: str) -> Dict[str, Any]:
             vs = [it["visibility_true"][scope] for it in items if it.get("visibility_true")]
             v_car = sum(v["V_car"] for v in vs)
+            v_armor = sum(v["V_armor"] for v in vs)
             v_cm = sum(v["visible_car_matched"] for v in vs)
             v_id = sum(v["visible_correct_id"] for v in vs)
             v_gd = sum(v["visible_gt_denom"] for v in vs)
@@ -184,22 +199,41 @@ def main() -> int:
             ks = [it[scope]["K_over_G"] for it in items if it[scope]["K_over_G"] is not None]
             ms = [it[scope]["mean_cm"] for it in items if it[scope]["mean_cm"] is not None]
             p95s = [it[scope]["p95_cm"] for it in items if it[scope]["p95_cm"] is not None]
+            pooled_errs: List[float] = []
+            for it in items:
+                pooled_errs.extend((it.get("_raw_errs") or {}).get(scope) or [])
+            N_tot = sum(it[scope]["N"] for it in items)
+            G_tot = sum(it[scope]["G"] for it in items)
+            P_tot = sum(it[scope]["P"] for it in items)
+            K_tot = sum(it[scope]["K_lt80"] for it in items)
+            ge160_tot = sum(it[scope]["ge_160"] for it in items)
+            rej_tot = sum(sum((it[scope].get("rejects") or {}).values()) for it in items)
             return {
                 "n_runs": len(items),
                 "span_s": [min(it["sim_span_s"] for it in items), max(it["sim_span_s"] for it in items)],
-                "K_total": sum(it[scope]["K_lt80"] for it in items),
-                "P_total": sum(it[scope]["P"] for it in items),
-                "G_total": sum(it[scope]["G"] for it in items),
-                "ge160_total": sum(it[scope]["ge_160"] for it in items),
+                "N_total": N_tot,
+                "K_total": K_tot,
+                "P_total": P_tot,
+                "G_total": G_tot,
+                "ge160_total": ge160_tot,
+                "K_over_G_pooled": round(K_tot / G_tot, 4) if G_tot else None,
+                "ge160_over_G_pooled": round(ge160_tot / G_tot, 4) if G_tot else None,
+                "reject_rate_total": round(rej_tot / N_tot, 4) if N_tot else None,
                 "K_over_G_mean": round(statistics.mean(ks), 4) if ks else None,
+                "K_over_G_std": round(statistics.stdev(ks), 4) if len(ks) >= 2 else 0.0,
+                "pooled_mean_cm": round(statistics.mean(pooled_errs), 2) if pooled_errs else None,
+                "pooled_p95_cm": round(_pct(pooled_errs, 0.95), 2) if pooled_errs else None,
                 "mean_cm": round(statistics.mean(ms), 2) if ms else None,
+                "mean_cm_std": round(statistics.stdev(ms), 2) if len(ms) >= 2 else 0.0,
                 "p95_cm_mean": round(statistics.mean(p95s), 2) if p95s else None,
                 "V_car_total": v_car,
+                "V_armor_total": v_armor,
                 "visible_car_match_rate": round(v_cm / v_car, 4) if v_car else None,
                 "visible_correct_id_rate": round(v_id / v_car, 4) if v_car else None,
                 "visible_gt_k_rate": round(v_gk / v_gd, 4) if v_gd else None,
             }
-        grp_sum[gk] = {"enemy": agg("enemy"), "ally": agg("ally")}
+        a_modes = sorted({it["visibility_true"].get("armor_visibility_mode", "none") for it in items if it.get("visibility_true")})
+        grp_sum[gk] = {"enemy": agg("enemy"), "ally": agg("ally"), "armor_visibility_modes": a_modes}
 
     rr_out: Dict[str, Any] = {}
     for rn in args.rule_replay:
@@ -221,6 +255,8 @@ def main() -> int:
                 })
         rr_out[rn] = rows
 
+    for res in runs.values():
+        res.pop("_raw_errs", None)
     payload = {
         "schema": "rm27.t3_sim_matrix_summary.v1",
         "occlusion_backend": "open3d_cad_mesh+aabb" if scene is not None else "analytical_pedestal+robot_aabb",
