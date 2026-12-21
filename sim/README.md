@@ -557,3 +557,11 @@ python3 sim/scripts/generate_sim_assets.py
 
 - 同步纯共享 `cpp/tests/test_u0_identity_recovery_cpp.cpp` 与 `configs/shared_monocular_manifest.json`（修复前暂未加入 `add_test`，待 U1–U2 完成后接入 CTest）。
 - 修复前 `reacquisition_probe.py --check` 在 `sim/gazebo@a7ae1ac` 退出 `1`（`reissued_without_plate: [18, 20, 22, 24]`, `one_vote_takeover: [20, 21, 22, 23, 24]`），`test_u0_identity_recovery_cpp --mode enabled` 退出 `1`（`48` 处失败，含撤销后旧票复活与单票竞争抢槽），默认关闭模式保持通过。
+
+---
+
+## 25. U1–U2 按标签撤销边界与竞争者五项验证（默认全关闭）
+
+- `cpp/include/radar/tracker.hpp` 与 `cpp/src/tracker.cpp` 新增 `revoke_label`、`count_recent_distinct_frames`、`revoked_at_frame`/`post_revoke_*`/`label_recent_frames` 及 `last_confirm_step_frame`，区分首次确认、短遮挡保持、撤销后重认与竞争换绑；`u0_identity_recovery` 已接入 CTest（`ROS2=OFF` `55/55` 通过）。
+- `reacquisition_probe.py --check` 退出 **`0`**（`reissued_without_plate: []`, `one_vote_takeover: []`, `sustained_takeover: [20, 21, 22, 23, 24]`）；`r4_identity_age.json` 默认关闭逐字节一致。
+- 修复后重跑 Ultra 2025 `1500–1649` 七组对照（无独立 GT，仅报状态计数）：`ultra1500`/`challenge` 维持 `all_meas=481, R3=77/65/8/142`；消除第 34 帧虚假复活后 `identity` 与 `full` 均收敛为 `all_meas=425, R3=21/17/112/38`；`restrict` `428, 24/24/102/48`；`fresh` `404, 0/0/150/0`；`color3` `462, 52/17/81/69`。

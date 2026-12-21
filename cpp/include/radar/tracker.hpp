@@ -118,6 +118,14 @@ struct IdentityTrackState {
   std::map<std::string, int> label_evidence_frames;
   std::map<std::string, int> label_last_frame;
   std::map<std::string, double> label_last_time_s;
+  // U1 per-(track, label) revocation boundary and distinct recent-frame tracking.
+  std::map<std::string, int> revoked_at_frame;
+  std::map<std::string, double> revoked_at_time_s;
+  std::map<std::string, int> post_revoke_evidence_frames;
+  std::map<std::string, int> post_revoke_last_frame;
+  std::map<std::string, double> post_revoke_scores;
+  int last_confirm_step_frame = -1;
+  std::map<std::string, std::vector<std::pair<int, double>>> label_recent_frames;
   int reacq_empty_queries = 0;
   std::vector<IdentityVote> history_votes;
 
@@ -239,6 +247,15 @@ class IdentityManager {
 
  private:
   IdentityTrackState& state_for(int track_id);
+  void revoke_label(int tid,
+                    IdentityTrackState& st,
+                    const std::string& label,
+                    int frame_idx,
+                    double timestamp_s);
+  int count_recent_distinct_frames(const IdentityTrackState& st,
+                                   const std::string& label,
+                                   double timestamp_s,
+                                   double window_s) const;
   bool label_age_exceeds(const IdentityTrackState& st,
                          const std::string& label,
                          double timestamp_s,

@@ -566,6 +566,7 @@ target_compile_options(test_u0_identity_recovery_cpp PRIVATE
   -Wall -Wextra -Wno-unused-parameter
   $<$<CONFIG:Release>:-O3>
 )
+add_test(NAME u0_identity_recovery COMMAND test_u0_identity_recovery_cpp --mode enabled)
 
 add_executable(test_sim_dotmatrix tests/test_sim_dotmatrix.cpp src/sim_dotmatrix.cpp)
 target_include_directories(test_sim_dotmatrix PRIVATE include ${OpenCV_INCLUDE_DIRS})
