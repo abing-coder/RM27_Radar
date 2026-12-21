@@ -2,6 +2,8 @@
 
 本报告对应 [docs/GEMINI_MONOCULAR_RECHECK.md](GEMINI_MONOCULAR_RECHECK.md) 的 R0–R5 全流程核查与闭环交付，沿用单个仓库目录（`main` 赛场端 / `sim/gazebo` 仿真端）、配对本地提交、不整分支互合、不推送与零真实裁判接入的维护约定。所有数据均源自本机实际运行日志与离线校验，缺失实机硬件、2027 实场标定或独立车心真值的条目均显式列为“未验证”。
 
+> **后续复核**　R4 蓝方换机位异常已定位到低分重连后长期继承旧身份，具体误检物体仍待核实。第 6.2 节已更正可见性统计。R3 以最终身份查找真值，仍含身份误差。详见[固定轨迹实测与后续验证](GEMINI_IDENTITY_RECHECK.md)。
+
 > 操作步骤、预检、故障恢复与回退请见 [MONOCULAR_OPERATOR_SOP.md](MONOCULAR_OPERATOR_SOP.md)。
 
 ---
@@ -15,7 +17,7 @@
 | **R1** | `b1721bb` | `732b85e` | 纯共享 `VideoMediaClock` 与 `sha256.hpp`、统一 `armors=armors_in_roster`、完整装甲漏斗与 `anchor_px`/`source_used`/`layer`/`observed_at`/`data_age_s` 字段、`--debug-delay-ms` | `sim/gazebo` 保留 ROS `/clock` 语义 |
 | **R2** | `fff27a7` | `e5398d7` | 标定原子包（`generation_id`/`npy_sha256`/`npz_sha256`、先写载荷后提交元数据并支持回滚）、C++ `FieldProjector` 与 `preflight_check.py` 全量校验、拒收图像越界与先验地面越界 | `sim/gazebo` 保留 `shared_crown`/`shared_fused` |
 | **R3** | `81cbe5b` | `2f709c5` | `eval_m2_anchors_and_geometry.py` 敏感性参数 `--box-foot-ratio-q`、`tools/eval_r3_tracker_ablation.py`（编译态 `monocular_replay_cpp`）、`tests/test_r3_ablation_and_sensitivity.py`、`main` 补齐 `runtime_undistort` 解析 | `sim/scripts/eval_r3_real_det_geometry.py`（依赖 `open3d` 与 CAD 网格）仅限仿真端 |
-| **R4** | 不适用（仅仿真） | `5c83867` | 全状态阳性评分旁路不变性、同权重（`neural_v1`、`[SIM ONLY]`）红蓝各 3 次冻结与 3 次 `83.9–91.5 s` 巡逻、独立机位 `rm27_s98_hd` 与 `cad_mat` 留出、独立 3D 可见性 `V`、3×3 规则回放矩阵 | 场景、真值、规则回放与 `neural_v1` 权重仅限仿真端 |
+| **R4** | 不适用（仅仿真） | `5c83867` | 全状态阳性评分旁路不变性、同权重（`neural_v1`、`[SIM ONLY]`）红蓝各 3 次冻结与 3 次 `83.9–91.5 s` 巡逻、独立机位 `rm27_s98_hd` 与 `cad_mat` 留出、已有轨迹可判匹配数 `V_det`、3×3 规则回放矩阵 | 场景、真值、规则回放与 `neural_v1` 权重仅限仿真端 |
 | **R5** | 本提交（见 `git log`） | 本提交（见 `git log`） | 纯共享 SOP、本报告、manifest 同步、两端全量测试与最终只读核验 | 纯共享文档不内嵌自身提交哈希以保证两端 blob 完全一致 |
 
 ---
@@ -124,7 +126,7 @@
 | 红巡 `fused` | 87.4–87.7 | `0.9403±0.0040` | `0.9391±0.0037` | `0.8391` | `3.00±0.13` | `7.25` | 0 | `2.88` | B1/B1/B4 |
 
 - **预测态单列（敌方合计，不计入实测误差）**：蓝巡 `legacy` `hold=168 / blind=18`、蓝巡 `fused` `hold=156 / blind=0`、红巡 `legacy` `hold=89 / blind=5`、红巡 `fused` `hold=78 / blind=2`。
-- **独立 3D 可见性 `V`**（`label_patrol_tracks_independent.py`）：主巡逻敌方 `V` 为 `951–1014`（部分重叠框不计入 `V` 但可能产生实测，故 `P/V` 在 `0.9772–1.0241`，不做截断）。
+- **可见性勘误**　原统计从已有检测轨迹中计数，改称 `V_det`。主巡逻 12 组敌方 `V_det` 实际范围为 951–1008，`P/V_det` 为 0.9772–1.0362。实测配对可能落在该集合外，该比值不能表示可见目标召回率。原表的 `P/G`、`K/G` 和配对误差不受此更名影响。
 
 ### 6.3 独立机位与异车型留出
 
