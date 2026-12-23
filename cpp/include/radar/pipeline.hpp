@@ -3,13 +3,16 @@
 #include "radar/config.hpp"
 #include "radar/openvino_detector.hpp"
 #include "radar/projector.hpp"
+#include "radar/roi_scheduler.hpp"
 #include "radar/tracker.hpp"
 #include "radar/types.hpp"
 #include "radar/vehicle_color.hpp"
 
+#include <deque>
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace radar {
 
@@ -17,6 +20,12 @@ class RadarVisionPipeline {
  public:
   explicit RadarVisionPipeline(const RadarConfig& cfg);
 
+  std::vector<CarDetection> detect_cars(const cv::Mat& frame, double* out_car_ms = nullptr);
+  AlgorithmFrameResult process_with_cars(const cv::Mat& frame,
+                                         const std::vector<CarDetection>& car_dets,
+                                         double car_ms,
+                                         double timestamp,
+                                         bool render_visuals = true);
   AlgorithmFrameResult process(const cv::Mat& frame, double timestamp, bool render_visuals = true);
   void reset();
   void warmup(int frames);
@@ -26,6 +35,10 @@ class RadarVisionPipeline {
 
   const std::string& car_device() const { return car_detector_.resolved_device(); }
   const std::string& armor_device() const { return armor_detector_.resolved_device(); }
+  const DeviceCompileReport& car_compile_report() const { return car_detector_.compile_report(); }
+  const DeviceCompileReport& armor_compile_report() const { return armor_detector_.compile_report(); }
+  bool same_device_contention() const { return car_device() == armor_device(); }
+  const OpenVinoArmorAsyncDetector& armor_detector() const { return armor_detector_; }
 
  private:
   std::optional<Point2d> blind_point(const std::string& name, double timestamp);
@@ -37,9 +50,11 @@ class RadarVisionPipeline {
   OpenVinoArmorAsyncDetector armor_detector_;
   FieldProjector projector_;
   VehicleTracker tracker_;
+  RoiScheduler roi_scheduler_;
   std::unique_ptr<IdentityManager> identity_;
   std::map<int, VehicleColorMemory> color_memories_;
   std::map<std::string, double> blind_progress_;
+  std::map<std::string, std::deque<cv::Point>> map_trails_;
   int frame_index_ = 0;
 };
 

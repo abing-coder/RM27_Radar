@@ -113,6 +113,14 @@ struct RadarConfig {
   std::string car_openvino_device;
   std::string armor_openvino_device;
   std::string openvino_cache_dir = ".runtime/ov_cache";
+  std::string schedule_mode = "serial";  // "serial" (default) or "pipeline"
+  bool strict_device = false;
+  int armor_pool_size = 0;  // 0 = auto from device optimal_requests clamped to [1,16]
+  int max_inflight_frames = 2;
+  int prefetch_car_frames = 1;
+  int realtime_latest_queue = 1;
+  bool offline_drain_all_rois = true;
+  int realtime_max_rois = 0;
 
   // vehicle_color_hold
   struct {
@@ -185,6 +193,7 @@ struct RadarConfig {
   std::string referee_transport = "radio_ros";
   std::string publish_policy = "fresh_measured_only";  // fresh_measured_only / allow_hold_valid
   double telemetry_rate_hz = 20.0;
+  double referee_publish_rate_hz = 4.8;
   double camera_exposure_us = 11000.0;
   double camera_gain = 17.9;
   std::string camera_serial;

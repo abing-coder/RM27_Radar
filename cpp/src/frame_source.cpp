@@ -27,6 +27,7 @@ FrameSource::FrameSource(const RadarConfig& cfg) : cfg_(cfg) {
         throw std::runtime_error("Failed to open test video: " + cfg_.test_video_path);
       }
       const double total_frames = cap_.get(cv::CAP_PROP_FRAME_COUNT);
+      total_frames_ = (total_frames > 0.0) ? static_cast<int64_t>(total_frames) : 0;
       if (cfg_.test_start_frame < 0 ||
           (total_frames > 0.0 && static_cast<double>(cfg_.test_start_frame) >= total_frames)) {
         cap_.release();
@@ -91,6 +92,39 @@ bool FrameSource::next_frame(cv::Mat& out_frame) {
   return next_frame(out_frame, meta);
 }
 
+bool FrameSource::seek_frame(int64_t target_frame) {
+  if (!is_test_video_ || !cap_.isOpened()) return false;
+  int64_t clamped = std::max<int64_t>(0, target_frame);
+  if (total_frames_ > 0) clamped = std::min<int64_t>(clamped, total_frames_ - 1);
+  const bool ok = cap_.set(cv::CAP_PROP_POS_FRAMES, static_cast<double>(clamped));
+  const double actual_pos = cap_.get(cv::CAP_PROP_POS_FRAMES);
+  if (!ok || std::abs(actual_pos - static_cast<double>(clamped)) > 2.5) return false;
+  next_video_src_idx_ = clamped;
+  video_boundary_reset_ = true;
+  has_last_frame_ = false;
+  return true;
+}
+
+bool FrameSource::reset_stream() {
+  if (is_test_video_) return seek_frame(cfg_.test_start_frame);
+  ++non_video_generation_;
+  has_last_frame_ = false;
+  return true;
+}
+
+void FrameSource::set_playback_speed(double speed) {
+  cfg_.test_playback_speed = std::clamp(speed, 0.1, 16.0);
+  if (is_test_video_) {
+    frame_interval_ms_ = 1000.0 / (media_clock_.effective_fps() * cfg_.test_playback_speed);
+  }
+}
+
+std::string FrameSource::source_type() const {
+  if (is_test_video_) return "video";
+  if (use_static_image_) return "image";
+  return cfg_.camera_mode;
+}
+
 bool FrameSource::next_frame(cv::Mat& out_frame, FrameMetadata& out_meta) {
   auto fill_meta = [&](const std::string& src, const std::string& domain, const std::string& fallback) {
     int64_t mono_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -102,6 +136,7 @@ bool FrameSource::next_frame(cv::Mat& out_frame, FrameMetadata& out_meta) {
     out_meta.clock_domain = domain;
     out_meta.recv_mono_ns = mono_ns;
     out_meta.time_fallback_source = fallback;
+    out_meta.stream_generation = non_video_generation_;
   };
 
   if (use_static_image_) {

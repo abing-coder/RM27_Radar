@@ -1,10 +1,17 @@
+from __future__ import annotations
+
 import argparse
+from datetime import datetime
 import importlib.util
+import json
 import os
+from pathlib import Path
+import subprocess
 import sys
 import time
-from datetime import datetime
-from pathlib import Path
+from typing import Any
+
+import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 for _p in (str(PROJECT_ROOT), str(PROJECT_ROOT / "python")):
@@ -12,7 +19,7 @@ for _p in (str(PROJECT_ROOT), str(PROJECT_ROOT / "python")):
         sys.path.insert(0, _p)
 
 
-def _force_pyqt5_qt_plugin_path():
+def _force_pyqt5_qt_plugin_path() -> None:
     spec = importlib.util.find_spec("PyQt5")
     if not spec or not spec.origin:
         return
@@ -25,22 +32,21 @@ def _force_pyqt5_qt_plugin_path():
 
 _force_pyqt5_qt_plugin_path()
 
-from serial.tools import list_ports
-
-from PyQt5.QtCore import QProcess, QProcessEnvironment, QSize, Qt, QTimer
-from PyQt5.QtGui import QFont
+from PyQt5.QtCore import QProcess, QProcessEnvironment, Qt, QTimer
+from PyQt5.QtGui import QFont, QPixmap
 from PyQt5.QtWidgets import (
     QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
-    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidget,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -48,7 +54,11 @@ from PyQt5.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSpinBox,
-    QStyle,
+    QDoubleSpinBox,
+    QSplitter,
+    QTabWidget,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -59,37 +69,73 @@ from calibration_presets import (
     CalibrationPresetError,
     list_presets,
 )
-from config_editor import load_config, update_config_values
-from launch_policy import build_readiness_status, resolve_vision_launch_command
+from calibration_solver import calibration_meta_path_for
+from launch_policy import (
+    build_readiness_status,
+    default_offline_config_path,
+    find_cpp_binary,
+    resolve_vision_launch_command,
+    write_effective_config,
+)
 from preflight_check import run_preflight_check
-from recording_storage import suggest_recording_storage
-from runtime_status import clear_runtime_status, read_runtime_status
+import protocol_selftest
+import session_report
 
 
-CONFIG_PATH = PROJECT_ROOT / "config.yaml"
-REFEREE_FRESH_SECONDS = 2.0
+ROLES_2027 = ("R1", "R3", "R4", "R7", "B1", "B3", "B4", "B7")
+SESSIONS_ROOT = PROJECT_ROOT / ".runtime" / "sessions"
+PRESETS_ROOT = PROJECT_ROOT / ".runtime" / "user_presets"
+MVS_LIB_PATH = Path("/opt/MVS/lib/64/libMvCameraControl.so")
+
+
+def _detect_git_branch() -> str:
+    try:
+        head = PROJECT_ROOT / ".git" / "HEAD"
+        if head.is_file():
+            txt = head.read_text(encoding="utf-8").strip()
+            if txt.startswith("ref: refs/heads/"):
+                return txt.removeprefix("ref: refs/heads/")
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=str(PROJECT_ROOT),
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        ).strip()
+        return out or "unknown"
+    except Exception:
+        return "unknown"
 
 
 APP_STYLE = """
 QWidget {
     color: #17212b;
     font-family: "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
-    font-size: 14px;
+    font-size: 13px;
 }
 QMainWindow, QWidget#central {
     background: #f2f4f5;
 }
 QFrame#header {
     background: #182129;
-    border: 0;
 }
 QLabel#brand {
     color: #ffffff;
-    font-size: 24px;
+    font-size: 21px;
     font-weight: 700;
 }
 QLabel#subtitle, QLabel#clock {
     color: #aebbc5;
+    font-size: 12px;
+}
+QLabel#branchBadge {
+    color: #e9f5f2;
+    background: #245c50;
+    border: 1px solid #3c8f7d;
+    border-radius: 4px;
+    padding: 3px 9px;
+    font-weight: 600;
+    font-size: 12px;
 }
 QFrame#statusBand {
     background: #ffffff;
@@ -100,11 +146,11 @@ QFrame#statusItem {
 }
 QLabel#statusTitle {
     color: #697781;
-    font-size: 12px;
+    font-size: 11px;
 }
 QLabel#statusValue {
     color: #17212b;
-    font-size: 15px;
+    font-size: 13px;
     font-weight: 600;
 }
 QFrame#section {
@@ -114,31 +160,25 @@ QFrame#section {
 }
 QLabel#sectionTitle {
     color: #34424d;
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 700;
 }
+QLabel#previewBox {
+    background: #11191f;
+    color: #8b9aa5;
+    border: 1px solid #2b3a44;
+    border-radius: 4px;
+}
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
-    min-height: 32px;
-    padding: 0 9px;
+    min-height: 29px;
+    padding: 0 7px;
     background: #ffffff;
     border: 1px solid #bcc6cc;
     border-radius: 4px;
-    selection-background-color: #247f6b;
-}
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {
-    border: 2px solid #247f6b;
-}
-QCheckBox {
-    spacing: 8px;
-    min-height: 26px;
-}
-QCheckBox::indicator {
-    width: 18px;
-    height: 18px;
 }
 QPushButton {
-    min-height: 38px;
-    padding: 0 14px;
+    min-height: 31px;
+    padding: 0 11px;
     border: 1px solid #aeb9bf;
     border-radius: 4px;
     background: #ffffff;
@@ -147,16 +187,9 @@ QPushButton {
 QPushButton:hover {
     background: #edf1f2;
 }
-QPushButton:pressed {
-    background: #dfe5e7;
-}
 QPushButton:disabled {
     color: #9ba5ab;
     background: #eef1f2;
-}
-QPushButton#redSide, QPushButton#blueSide {
-    min-height: 38px;
-    font-size: 15px;
 }
 QPushButton#redSide:checked {
     color: #ffffff;
@@ -168,41 +201,55 @@ QPushButton#blueSide:checked {
     background: #2877bd;
     border-color: #185b94;
 }
-QPushButton#saveButton {
-    color: #185f51;
-    border-color: #41917f;
-}
-QPushButton#calibrateButton {
-    color: #ffffff;
-    background: #9b6618;
-    border-color: #7c4f0e;
-    min-height: 50px;
-    font-size: 16px;
-}
 QPushButton#startButton {
     color: #ffffff;
     background: #247f6b;
     border-color: #185f51;
-    min-height: 50px;
-    font-size: 16px;
+    min-height: 38px;
+    font-size: 14px;
 }
 QPushButton#stopButton {
     color: #a22530;
     border-color: #c85c65;
-    min-height: 46px;
+    min-height: 38px;
 }
 QPlainTextEdit {
     background: #11191f;
     color: #d6e0e5;
     border: 1px solid #26343d;
     border-radius: 4px;
-    padding: 8px;
+    padding: 6px;
     font-family: "JetBrains Mono", "Noto Sans Mono CJK SC", monospace;
     font-size: 12px;
 }
-QScrollArea {
+QTabWidget::pane {
+    border: 1px solid #d7dde1;
+    background: #f2f4f5;
+}
+QTabBar::tab {
+    background: #e4e9ec;
+    border: 1px solid #d0d7dc;
+    border-bottom: 0;
+    padding: 8px 16px;
+    margin-right: 2px;
+    font-weight: 600;
+}
+QTabBar::tab:selected {
+    background: #ffffff;
+    color: #185f51;
+    border-top: 2px solid #247f6b;
+}
+QTableWidget {
+    background: #ffffff;
+    border: 1px solid #d0d7dc;
+    gridline-color: #e4e9ec;
+}
+QHeaderView::section {
+    background: #edf1f3;
     border: 0;
-    background: transparent;
+    border-bottom: 1px solid #d0d7dc;
+    padding: 5px;
+    font-weight: 600;
 }
 """
 
@@ -216,65 +263,86 @@ class StatusIndicator(QFrame):
         "blue": "#2877bd",
     }
 
-    def __init__(self, title, parent=None):
+    def __init__(self, title: str, parent=None):
         super().__init__(parent)
         self.setObjectName("statusItem")
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setMinimumHeight(74)
+        self.setMinimumHeight(58)
 
         self.dot = QLabel()
-        self.dot.setFixedSize(12, 12)
+        self.dot.setFixedSize(11, 11)
         title_label = QLabel(title)
         title_label.setObjectName("statusTitle")
-        self.value_label = QLabel("待检测")
+        self.value_label = QLabel("未就绪")
         self.value_label.setObjectName("statusValue")
 
         text_layout = QVBoxLayout()
         text_layout.setContentsMargins(0, 0, 0, 0)
-        text_layout.setSpacing(2)
+        text_layout.setSpacing(1)
         text_layout.addWidget(title_label)
         text_layout.addWidget(self.value_label)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(18, 10, 18, 10)
-        layout.setSpacing(11)
+        layout.setContentsMargins(14, 6, 14, 6)
+        layout.setSpacing(9)
         layout.addWidget(self.dot)
         layout.addLayout(text_layout)
-        self.set_status("待检测", "neutral")
+        self.set_status("未就绪", "neutral")
 
-    def set_status(self, text, level="neutral"):
+    def set_status(self, text: str, level: str = "neutral") -> None:
         color = self.COLORS.get(level, self.COLORS["neutral"])
-        self.dot.setStyleSheet(f"background: {color}; border-radius: 6px;")
+        self.dot.setStyleSheet(f"background: {color}; border-radius: 5px;")
         self.value_label.setText(text)
 
 
 class MatchLauncher(QMainWindow):
-    def __init__(self):
+    def __init__(self, initial_tab: int = 0):
         super().__init__()
-        self.process = None
-        self.process_kind = None
-        self.serial_devices = set()
-        self.config = load_config(CONFIG_PATH)
+        self.git_branch = _detect_git_branch()
+        self.is_sim_branch = (self.git_branch == "sim/gazebo")
+        self.has_hik_sdk = MVS_LIB_PATH.is_file()
+        self.base_template_path = default_offline_config_path(PROJECT_ROOT)
+        self.base_cfg: dict[str, Any] = yaml.safe_load(
+            self.base_template_path.read_text(encoding="utf-8")
+        ) or {}
 
-        self.setWindowTitle("Uprising 雷达比赛启动台")
-        self.setMinimumSize(1100, 720)
-        self.resize(1440, 900)
+        self.process: QProcess | None = None
+        self.process_kind: str | None = None
+        self.aux_process: QProcess | None = None
+        self.aux_kind: str | None = None
+        self.run_started_mono: float | None = None
+        self.active_session_dir: Path | None = None
+        self.active_control_file: Path | None = None
+        self.active_status_json: Path | None = None
+        self.active_preview_dir: Path | None = None
+        self.active_paused = False
+        self.last_restart_args: tuple[str, list[str], dict[str, str]] | None = None
+
+        self.setWindowTitle("Uprising 雷达站 V1.0 统一控制台")
+        self.setMinimumSize(1180, 740)
+        self.resize(1460, 880)
         self.setStyleSheet(APP_STYLE)
+
         self._build_ui()
-        self._load_settings()
+        self._load_defaults()
         self._connect_signals()
+        self._refresh_sessions_list()
+        self._refresh_calibration_info()
+        self.tabs.setCurrentIndex(max(0, min(self.tabs.count() - 1, initial_tab)))
 
         self.poll_timer = QTimer(self)
         self.poll_timer.timeout.connect(self._poll_status)
-        self.poll_timer.start(800)
+        self.poll_timer.start(250)
         self.clock_timer = QTimer(self)
         self.clock_timer.timeout.connect(self._update_clock)
         self.clock_timer.start(1000)
         self._update_clock()
         self._poll_status()
-        self._append_log("比赛启动台已就绪")
+        self._append_log(
+            f"V1.0 控制台已就绪 | 分支={self.git_branch} | 默认模板={self.base_template_path.name} (受控 YAML 只读)"
+        )
 
-    def _build_ui(self):
+    def _build_ui(self) -> None:
         central = QWidget()
         central.setObjectName("central")
         self.setCentralWidget(central)
@@ -282,854 +350,927 @@ class MatchLauncher(QMainWindow):
         page.setContentsMargins(0, 0, 0, 0)
         page.setSpacing(0)
 
+        # Header
         header = QFrame()
         header.setObjectName("header")
-        header.setFixedHeight(88)
-        header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(30, 14, 30, 14)
-
-        brand_layout = QVBoxLayout()
-        brand_layout.setSpacing(2)
-        brand = QLabel("Uprising 雷达比赛启动台")
+        header.setFixedHeight(66)
+        hl = QHBoxLayout(header)
+        hl.setContentsMargins(20, 8, 20, 8)
+        brand_col = QVBoxLayout()
+        brand_col.setSpacing(1)
+        brand = QLabel("Uprising 雷达站 V1.0 统一控制台")
         brand.setObjectName("brand")
-        subtitle = QLabel("珠海科技学院 征途 Uprising 战队 · RoboMaster 2027")
+        subtitle = QLabel("珠海科技学院 征途 Uprising 战队 · RoboMaster 2027 单目雷达站")
         subtitle.setObjectName("subtitle")
-        brand_layout.addWidget(brand)
-        brand_layout.addWidget(subtitle)
+        brand_col.addWidget(brand)
+        brand_col.addWidget(subtitle)
+        hl.addLayout(brand_col)
+        hl.addStretch()
+        self.branch_badge = QLabel(f"分支: {self.git_branch}")
+        self.branch_badge.setObjectName("branchBadge")
+        hl.addWidget(self.branch_badge)
+        hl.addSpacing(12)
+        self.meta_label = QLabel("模式: offline | 时长: 0s | 丢帧: 0")
+        self.meta_label.setObjectName("subtitle")
+        hl.addWidget(self.meta_label)
+        hl.addSpacing(14)
         self.clock_label = QLabel()
         self.clock_label.setObjectName("clock")
-        self.clock_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.clock_label.setFont(QFont(self.clock_label.font().family(), 15, QFont.DemiBold))
-        header_layout.addLayout(brand_layout)
-        header_layout.addStretch()
-        header_layout.addWidget(self.clock_label)
+        self.clock_label.setFont(QFont(self.clock_label.font().family(), 12, QFont.DemiBold))
+        hl.addWidget(self.clock_label)
         page.addWidget(header)
 
-        status_band = QFrame()
-        status_band.setObjectName("statusBand")
-        status_layout = QHBoxLayout(status_band)
-        status_layout.setContentsMargins(14, 0, 14, 0)
-        status_layout.setSpacing(0)
-        self.program_status = StatusIndicator("运行状态")
-        self.camera_status = StatusIndicator("相机状态")
-        self.referee_status = StatusIndicator("裁判系统")
-        status_layout.addWidget(self.program_status)
-        status_layout.addWidget(self.camera_status)
-        status_layout.addWidget(self.referee_status)
-        page.addWidget(status_band)
+        # 4-state readiness bar
+        band = QFrame()
+        band.setObjectName("statusBand")
+        bl = QHBoxLayout(band)
+        bl.setContentsMargins(6, 0, 6, 0)
+        bl.setSpacing(0)
+        self.ind_process = StatusIndicator("进程运行")
+        self.ind_telemetry = StatusIndicator("遥测就绪")
+        self.ind_bridge = StatusIndicator("外部桥接")
+        self.ind_referee = StatusIndicator("裁判确认")
+        bl.addWidget(self.ind_process)
+        bl.addWidget(self.ind_telemetry)
+        bl.addWidget(self.ind_bridge)
+        bl.addWidget(self.ind_referee)
+        page.addWidget(band)
 
-        body = QHBoxLayout()
-        body.setContentsMargins(22, 18, 22, 20)
-        body.setSpacing(18)
-        page.addLayout(body, 1)
+        # 5-tab workspace
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._build_tab_control(), "1. 运行总控与主视图")
+        self.tabs.addTab(self._build_tab_diag(), "2. 一键自检与设备诊断")
+        self.tabs.addTab(self._build_tab_calib(), "3. 单目标定")
+        self.tabs.addTab(self._build_tab_sim(), "4. 仿真控制台")
+        self.tabs.addTab(self._build_tab_replay(), "5. 会话回放与协议自测")
+        page.addWidget(self.tabs, 1)
 
-        self.settings_scroll = QScrollArea()
-        self.settings_scroll.setWidgetResizable(True)
-        self.settings_scroll.setMinimumWidth(610)
-        self.settings_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        settings_widget = QWidget()
-        settings_layout = QVBoxLayout(settings_widget)
-        settings_layout.setContentsMargins(0, 0, 6, 0)
-        settings_layout.setSpacing(10)
+    def _make_section(self, title: str) -> tuple[QFrame, QVBoxLayout]:
+        sec = QFrame()
+        sec.setObjectName("section")
+        lay = QVBoxLayout(sec)
+        lay.setContentsMargins(12, 9, 12, 10)
+        lay.setSpacing(7)
+        t = QLabel(title)
+        t.setObjectName("sectionTitle")
+        lay.addWidget(t)
+        return sec, lay
 
-        match_section, match_form = self._make_section("比赛设置")
-        self.red_side = QPushButton("己方红方")
+    def _build_tab_control(self) -> QWidget:
+        w = QWidget()
+        outer = QHBoxLayout(w)
+        outer.setContentsMargins(12, 10, 12, 10)
+        outer.setSpacing(12)
+
+        # Left controls
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setMinimumWidth(400)
+        scroll.setMaximumWidth(450)
+        left_inner = QWidget()
+        left_lay = QVBoxLayout(left_inner)
+        left_lay.setContentsMargins(0, 0, 6, 0)
+        left_lay.setSpacing(8)
+
+        cfg_sec, cfg_v = self._make_section("输入与推理配置（仅写入会话 effective_config.yaml）")
+        form = QFormLayout()
+        form.setHorizontalSpacing(10)
+        form.setVerticalSpacing(6)
+        cfg_v.addLayout(form)
+
+        side_row = QWidget()
+        sl = QHBoxLayout(side_row)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(6)
+        self.red_side = QPushButton("己方红方 (R)")
         self.red_side.setObjectName("redSide")
         self.red_side.setCheckable(True)
-        self.blue_side = QPushButton("己方蓝方")
+        self.blue_side = QPushButton("己方蓝方 (B)")
         self.blue_side.setObjectName("blueSide")
         self.blue_side.setCheckable(True)
-        self.side_group = QButtonGroup(self)
-        self.side_group.setExclusive(True)
-        self.side_group.addButton(self.red_side)
-        self.side_group.addButton(self.blue_side)
-        side_row = QWidget()
-        side_layout = QHBoxLayout(side_row)
-        side_layout.setContentsMargins(0, 0, 0, 0)
-        side_layout.setSpacing(8)
-        side_layout.addWidget(self.red_side)
-        side_layout.addWidget(self.blue_side)
-        match_form.addRow("己方阵营", side_row)
+        self.side_grp = QButtonGroup(self)
+        self.side_grp.setExclusive(True)
+        self.side_grp.addButton(self.red_side)
+        self.side_grp.addButton(self.blue_side)
+        sl.addWidget(self.red_side)
+        sl.addWidget(self.blue_side)
+        form.addRow("阵营", side_row)
 
-        self.camera_mode = QComboBox()
-        self.camera_mode.addItem("海康工业相机", "hik")
-        self.camera_mode.addItem("USB 相机", "video")
-        self.camera_mode.addItem("测试视频 / 图片", "test")
-        match_form.addRow("图像输入", self.camera_mode)
-
-        self.algorithm_mode = QComboBox()
-        self.algorithm_mode.addItem("逐帧视觉识别链路（legacy）", "legacy")
-        self.algorithm_mode.addItem("车辆跟踪 + 批量装甲板（推荐）", "tracker")
-        self.algorithm_mode.setToolTip("默认使用多目标车辆跟踪与批量装甲板识别链路")
-        match_form.addRow("识别算法", self.algorithm_mode)
-
-        toggles = QWidget()
-        toggle_layout = QHBoxLayout(toggles)
-        toggle_layout.setContentsMargins(0, 0, 0, 0)
-        self.multi_car = QCheckBox("多车识别")
-        self.record_video_checkbox = QCheckBox("录制视觉画面 + 标定地图")
-        self.record_video_checkbox.setToolTip(
-            "启动比赛后自动录制；优先写入已挂载外接硬盘，未检测到时写入默认目录"
+        self.source_mode = QComboBox()
+        self.source_mode.addItem("离线视频文件 (test)", "video")
+        self.source_mode.addItem("静态测试图 (fallback)", "image")
+        self.source_mode.addItem(
+            "海康工业相机 (hik)" if self.has_hik_sdk else "海康工业相机 (未检测到 MVS SDK)",
+            "hik",
         )
-        self.blind_zone = QCheckBox("盲区预测")
-        toggle_layout.addWidget(self.multi_car)
-        toggle_layout.addWidget(self.record_video_checkbox)
-        toggle_layout.addWidget(self.blind_zone)
-        toggle_layout.addStretch()
-        match_form.addRow("运行选项", toggles)
-
-        self.recording_path = QLineEdit()
-        self.recording_path.setPlaceholderText("请选择录像存储目录")
-        self.recording_path.setToolTip("每场录像会保存到此目录下带统一 match_run_id 的子目录")
-        self.browse_recording_button = QPushButton("选择…")
-        self.browse_recording_button.setIcon(
-            self.style().standardIcon(QStyle.SP_DirOpenIcon)
+        if not self.has_hik_sdk:
+            self.source_mode.model().item(2).setEnabled(False)
+        self.source_mode.addItem(
+            "Gazebo 仿真 (ros2)" if self.is_sim_branch else "Gazebo 仿真 (请切到 sim/gazebo)",
+            "ros2",
         )
-        self.browse_recording_button.setIconSize(QSize(18, 18))
-        self.browse_recording_button.setToolTip("选择录像存储目录")
-        recording_path_row = QWidget()
-        recording_path_layout = QHBoxLayout(recording_path_row)
-        recording_path_layout.setContentsMargins(0, 0, 0, 0)
-        recording_path_layout.setSpacing(6)
-        recording_path_layout.addWidget(self.recording_path, 1)
-        recording_path_layout.addWidget(self.browse_recording_button)
-        match_form.addRow("录像目录", recording_path_row)
+        if not self.is_sim_branch:
+            self.source_mode.model().item(3).setEnabled(False)
+        form.addRow("输入源", self.source_mode)
 
-        self.filter_type = QComboBox()
-        self.filter_type.addItem("滑动窗口", "sliding_window")
-        self.filter_type.addItem("混合门控卡尔曼", "hybrid_gated_kalman")
-        match_form.addRow("位置滤波", self.filter_type)
-        self.vulnerability_mode = QComboBox()
-        self.vulnerability_mode.addItem("视觉端已关闭（无线电负责）", "disabled")
-        self.vulnerability_mode.setEnabled(False)
-        self.vulnerability_mode.setToolTip("视觉端双倍易伤决策已关闭，后续由无线电程序负责")
-        match_form.addRow("双倍易伤", self.vulnerability_mode)
-        settings_layout.addWidget(match_section)
+        self.video_path = QLineEdit()
+        self.btn_browse_video = QPushButton("选…")
+        self.btn_browse_video.setFixedWidth(48)
+        vr = QHBoxLayout()
+        vr.setContentsMargins(0, 0, 0, 0)
+        vr.addWidget(self.video_path, 1)
+        vr.addWidget(self.btn_browse_video)
+        form.addRow("视频/图片", vr)
 
-        serial_section, serial_form = self._make_section("裁判系统与设备")
-        self.referee_mode = QComboBox()
-        self.referee_mode.addItem("无线电 ROS2（比赛默认）", "radio_ros")
-        self.referee_mode.addItem("视觉直连串口（legacy）", "legacy_serial")
-        serial_form.addRow("裁判通信模式", self.referee_mode)
+        self.start_frame = QSpinBox()
+        self.start_frame.setRange(0, 500000)
+        form.addRow("起始帧", self.start_frame)
 
-        self.serial_port = QComboBox()
-        self.serial_port.setEditable(True)
-        self.serial_port.setInsertPolicy(QComboBox.NoInsert)
-        self.refresh_ports_button = QPushButton()
-        self.refresh_ports_button.setIcon(self.style().standardIcon(QStyle.SP_BrowserReload))
-        self.refresh_ports_button.setIconSize(QSize(18, 18))
-        self.refresh_ports_button.setFixedWidth(42)
-        self.refresh_ports_button.setToolTip("刷新串口设备")
-        port_row = QWidget()
-        port_layout = QHBoxLayout(port_row)
-        port_layout.setContentsMargins(0, 0, 0, 0)
-        port_layout.setSpacing(6)
-        port_layout.addWidget(self.serial_port, 1)
-        port_layout.addWidget(self.refresh_ports_button)
-        serial_form.addRow("串口端口", port_row)
-        self.serial_port_row = port_row
-        self.serial_port_label = serial_form.labelForField(port_row)
+        self.schedule_mode = QComboBox()
+        self.schedule_mode.addItem("serial（默认基线）", "serial")
+        self.schedule_mode.addItem("pipeline（跨帧并发）", "pipeline")
+        form.addRow("调度模式", self.schedule_mode)
 
-        self.camera_serial = QLineEdit()
-        self.camera_serial.setPlaceholderText("留空则使用第一台海康相机")
-        serial_form.addRow("相机序列号", self.camera_serial)
+        self.car_device = QComboBox()
+        self.car_device.addItems(["CPU", "GPU", "NPU"])
+        self.armor_device = QComboBox()
+        self.armor_device.addItems(["CPU", "GPU", "NPU"])
+        dr = QHBoxLayout()
+        dr.setContentsMargins(0, 0, 0, 0)
+        dr.addWidget(QLabel("Car:"))
+        dr.addWidget(self.car_device, 1)
+        dr.addWidget(QLabel("Armor:"))
+        dr.addWidget(self.armor_device, 1)
+        form.addRow("推理设备", dr)
 
-        camera_params = QWidget()
-        camera_params_layout = QHBoxLayout(camera_params)
-        camera_params_layout.setContentsMargins(0, 0, 0, 0)
-        camera_params_layout.setSpacing(8)
-        self.exposure = QDoubleSpinBox()
-        self.exposure.setRange(10.0, 1000000.0)
-        self.exposure.setDecimals(1)
-        self.exposure.setSingleStep(500.0)
-        self.exposure.setSuffix(" us")
-        self.gain = QDoubleSpinBox()
-        self.gain.setRange(0.0, 48.0)
-        self.gain.setDecimals(1)
-        self.gain.setSingleStep(0.5)
-        self.gain.setSuffix(" dB")
-        camera_params_layout.addWidget(self.exposure)
-        camera_params_layout.addWidget(self.gain)
-        serial_form.addRow("曝光 / 增益", camera_params)
-        settings_layout.addWidget(serial_section)
+        self.strict_device = QCheckBox("strict_device（禁止静默回退到 CPU）")
+        self.armor_pool_size = QSpinBox()
+        self.armor_pool_size.setRange(0, 32)
+        self.armor_pool_size.setSpecialValueText("0 (自动)")
+        form.addRow("装甲池", self.armor_pool_size)
+        form.addRow("设备策略", self.strict_device)
 
-        calibration_section, calibration_form = self._make_section("标定与测试")
-        self.calibration_preset = QComboBox()
-        self.refresh_presets_button = QPushButton()
-        self.refresh_presets_button.setIcon(
-            self.style().standardIcon(QStyle.SP_BrowserReload)
-        )
-        self.refresh_presets_button.setIconSize(QSize(18, 18))
-        self.refresh_presets_button.setFixedWidth(42)
-        self.refresh_presets_button.setToolTip("刷新地图预制方案")
-        preset_row = QWidget()
-        preset_layout = QHBoxLayout(preset_row)
-        preset_layout.setContentsMargins(0, 0, 0, 0)
-        preset_layout.setSpacing(6)
-        preset_layout.addWidget(self.calibration_preset, 1)
-        preset_layout.addWidget(self.refresh_presets_button)
-        calibration_form.addRow("地图预制", preset_row)
+        rec_row = QHBoxLayout()
+        rec_row.setContentsMargins(0, 0, 0, 0)
+        self.chk_rec_overlay = QCheckBox("录叠加视频")
+        self.chk_rec_raw = QCheckBox("录原图视频")
+        rec_row.addWidget(self.chk_rec_overlay)
+        rec_row.addWidget(self.chk_rec_raw)
+        form.addRow("会话录制", rec_row)
 
-        self.points_per_layer = QSpinBox()
-        self.points_per_layer.setRange(4, 12)
-        self.points_per_layer.setSuffix(" 点 / 层")
-        calibration_form.addRow("标定点数", self.points_per_layer)
-        self.run_after_save = QCheckBox("保存标定后自动进入比赛")
-        calibration_form.addRow("完成后", self.run_after_save)
+        self.session_dir_edit = QLineEdit()
+        self.session_dir_edit.setPlaceholderText("留空自动生成 .runtime/sessions/run_<时间戳>")
+        form.addRow("会话目录", self.session_dir_edit)
 
-        self.test_video = QLineEdit()
-        self.test_video.setPlaceholderText("留空时使用静态测试图片")
-        self.browse_video_button = QPushButton()
-        self.browse_video_button.setIcon(self.style().standardIcon(QStyle.SP_DirOpenIcon))
-        self.browse_video_button.setIconSize(QSize(18, 18))
-        self.browse_video_button.setFixedWidth(42)
-        self.browse_video_button.setToolTip("选择测试视频")
-        video_row = QWidget()
-        video_layout = QHBoxLayout(video_row)
-        video_layout.setContentsMargins(0, 0, 0, 0)
-        video_layout.setSpacing(6)
-        video_layout.addWidget(self.test_video, 1)
-        video_layout.addWidget(self.browse_video_button)
-        calibration_form.addRow("测试视频", video_row)
-        settings_layout.addWidget(calibration_section)
-        settings_layout.addStretch()
-        self.settings_scroll.setWidget(settings_widget)
-        body.addWidget(self.settings_scroll, 5)
+        left_lay.addWidget(cfg_sec)
 
-        operations = QWidget()
-        operations_layout = QVBoxLayout(operations)
-        operations_layout.setContentsMargins(0, 0, 0, 0)
-        operations_layout.setSpacing(10)
+        act_sec, act_v = self._make_section("运行控制")
+        row1 = QHBoxLayout()
+        self.btn_start = QPushButton("启动")
+        self.btn_start.setObjectName("startButton")
+        self.btn_stop = QPushButton("停止")
+        self.btn_stop.setObjectName("stopButton")
+        self.btn_stop.setEnabled(False)
+        self.btn_restart = QPushButton("重启")
+        self.btn_restart.setEnabled(False)
+        row1.addWidget(self.btn_start, 2)
+        row1.addWidget(self.btn_stop, 1)
+        row1.addWidget(self.btn_restart, 1)
+        act_v.addLayout(row1)
 
-        actions_section = QFrame()
-        actions_section.setObjectName("section")
-        actions_layout = QVBoxLayout(actions_section)
-        actions_layout.setContentsMargins(16, 14, 16, 16)
-        actions_layout.setSpacing(9)
-        action_title = QLabel("现场操作")
-        action_title.setObjectName("sectionTitle")
-        actions_layout.addWidget(action_title)
+        row2 = QHBoxLayout()
+        self.btn_restore_defaults = QPushButton("恢复默认")
+        self.btn_save_preset = QPushButton("另存预设")
+        row2.addWidget(self.btn_restore_defaults)
+        row2.addWidget(self.btn_save_preset)
+        act_v.addLayout(row2)
+        left_lay.addWidget(act_sec)
 
-        self.save_button = QPushButton("保存比赛配置")
-        self.save_button.setObjectName("saveButton")
-        self.save_button.setIcon(self.style().standardIcon(QStyle.SP_DialogSaveButton))
-        self.calibrate_button = QPushButton("开始标定")
-        self.calibrate_button.setObjectName("calibrateButton")
-        self.calibrate_button.setIcon(self.style().standardIcon(QStyle.SP_FileDialogDetailedView))
-        self.start_button = QPushButton("启动比赛主程序")
-        self.start_button.setObjectName("startButton")
-        self.start_button.setIcon(self.style().standardIcon(QStyle.SP_MediaPlay))
-        self.stop_button = QPushButton("停止当前程序")
-        self.stop_button.setObjectName("stopButton")
-        self.stop_button.setIcon(self.style().standardIcon(QStyle.SP_MediaStop))
-        self.stop_button.setEnabled(False)
-        actions_layout.addWidget(self.save_button)
-        actions_layout.addWidget(self.calibrate_button)
-        actions_layout.addWidget(self.start_button)
-        actions_layout.addWidget(self.stop_button)
-        operations_layout.addWidget(actions_section)
+        pb_sec, pb_v = self._make_section("回放与控制（暂停期间零重复发布）")
+        pbr1 = QHBoxLayout()
+        self.btn_pause = QPushButton("暂停")
+        self.btn_step = QPushButton("单步")
+        self.btn_snap = QPushButton("快照")
+        self.chk_loop = QCheckBox("循环")
+        pbr1.addWidget(self.btn_pause)
+        pbr1.addWidget(self.btn_step)
+        pbr1.addWidget(self.btn_snap)
+        pbr1.addWidget(self.chk_loop)
+        pb_v.addLayout(pbr1)
 
-        log_title = QLabel("运行日志")
-        log_title.setObjectName("sectionTitle")
-        operations_layout.addWidget(log_title)
+        pbr2 = QHBoxLayout()
+        self.seek_spin = QSpinBox()
+        self.seek_spin.setRange(0, 500000)
+        self.btn_seek = QPushButton("跳转帧")
+        self.speed_spin = QDoubleSpinBox()
+        self.speed_spin.setRange(0.2, 8.0)
+        self.speed_spin.setValue(1.0)
+        self.speed_spin.setSingleStep(0.25)
+        self.speed_spin.setSuffix("x")
+        pbr2.addWidget(self.seek_spin, 1)
+        pbr2.addWidget(self.btn_seek)
+        pbr2.addWidget(self.speed_spin)
+        pb_v.addLayout(pbr2)
+        left_lay.addWidget(pb_sec)
+
+        left_lay.addStretch()
+        scroll.setWidget(left_inner)
+        outer.addWidget(scroll)
+
+        # Right live preview + 8-robot table + log
+        right_split = QSplitter(Qt.Vertical)
+        top_views = QWidget()
+        tv_l = QHBoxLayout(top_views)
+        tv_l.setContentsMargins(0, 0, 0, 0)
+        tv_l.setSpacing(8)
+        self.cam_preview = QLabel("等待相机/视频画面…\n(启动后实时刷新)")
+        self.cam_preview.setObjectName("previewBox")
+        self.cam_preview.setAlignment(Qt.AlignCenter)
+        self.cam_preview.setMinimumSize(420, 260)
+        self.map_preview = QLabel("等待 2D 战术地图…")
+        self.map_preview.setObjectName("previewBox")
+        self.map_preview.setAlignment(Qt.AlignCenter)
+        self.map_preview.setMinimumSize(320, 260)
+        tv_l.addWidget(self.cam_preview, 5)
+        tv_l.addWidget(self.map_preview, 4)
+        right_split.addWidget(top_views)
+
+        mid_tbl = QWidget()
+        mt_l = QVBoxLayout(mid_tbl)
+        mt_l.setContentsMargins(0, 4, 0, 0)
+        self.targets_table = QTableWidget(len(ROLES_2027), 7)
+        self.targets_table.setHorizontalHeaderLabels(["角色", "状态", "X(cm)", "Y(cm)", "置信度", "龄期(s)", "误差"])
+        self.targets_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.targets_table.verticalHeader().setVisible(False)
+        self.targets_table.verticalHeader().setDefaultSectionSize(25)
+        for idx, role in enumerate(ROLES_2027):
+            self.targets_table.setItem(idx, 0, QTableWidgetItem(role))
+            self.targets_table.setItem(idx, 1, QTableWidgetItem("missing"))
+            self.targets_table.setItem(idx, 2, QTableWidgetItem("-"))
+            self.targets_table.setItem(idx, 3, QTableWidgetItem("-"))
+            self.targets_table.setItem(idx, 4, QTableWidgetItem("-"))
+            self.targets_table.setItem(idx, 5, QTableWidgetItem("-"))
+            self.targets_table.setItem(idx, 6, QTableWidgetItem("未提供（无真值）"))
+        self.targets_table.setMinimumHeight(232)
+        self.targets_table.setMaximumHeight(260)
+        mt_l.addWidget(self.targets_table)
+        right_split.addWidget(mid_tbl)
+
+        log_box = QWidget()
+        lb_l = QVBoxLayout(log_box)
+        lb_l.setContentsMargins(0, 4, 0, 0)
+        lbl = QLabel("运行日志")
+        lbl.setObjectName("sectionTitle")
         self.log_output = QPlainTextEdit()
         self.log_output.setReadOnly(True)
         self.log_output.setMaximumBlockCount(1500)
-        operations_layout.addWidget(self.log_output, 1)
-        body.addWidget(operations, 4)
+        self.log_output.setMinimumHeight(110)
+        lb_l.addWidget(lbl)
+        lb_l.addWidget(self.log_output)
+        right_split.addWidget(log_box)
+        right_split.setSizes([310, 250, 140])
 
-    @staticmethod
-    def _make_section(title):
-        section = QFrame()
-        section.setObjectName("section")
-        layout = QVBoxLayout(section)
-        layout.setContentsMargins(14, 10, 14, 12)
-        layout.setSpacing(7)
-        heading = QLabel(title)
-        heading.setObjectName("sectionTitle")
-        layout.addWidget(heading)
-        form = QFormLayout()
-        form.setContentsMargins(0, 0, 0, 0)
-        form.setHorizontalSpacing(18)
-        form.setVerticalSpacing(7)
-        form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
-        layout.addLayout(form)
-        return section, form
+        outer.addWidget(right_split, 1)
+        return w
 
-    def _connect_signals(self):
-        self.save_button.clicked.connect(lambda: self._save_configuration(show_message=True))
-        self.calibrate_button.clicked.connect(lambda: self._start_process("calibration"))
-        self.start_button.clicked.connect(lambda: self._start_process("match"))
-        self.stop_button.clicked.connect(self._stop_process)
-        self.refresh_ports_button.clicked.connect(lambda: self._refresh_serial_ports())
-        self.browse_video_button.clicked.connect(self._browse_test_video)
-        self.browse_recording_button.clicked.connect(self._browse_recording_directory)
-        self.refresh_presets_button.clicked.connect(self._refresh_calibration_presets)
-        self.red_side.toggled.connect(
-            lambda checked: self._refresh_calibration_presets() if checked else None
-        )
-        self.blue_side.toggled.connect(
-            lambda checked: self._refresh_calibration_presets() if checked else None
-        )
-        self.points_per_layer.valueChanged.connect(self._refresh_calibration_presets)
-        self.camera_mode.currentIndexChanged.connect(self._update_mode_fields)
-        self.algorithm_mode.currentIndexChanged.connect(self._update_algorithm_fields)
-        self.referee_mode.currentIndexChanged.connect(self._update_serial_fields)
+    def _build_tab_diag(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(8)
+        bar = QHBoxLayout()
+        self.btn_run_preflight = QPushButton("运行一键只读自检与 OpenVINO 探针")
+        self.btn_run_bench = QPushButton("运行 NUC 基准矩阵 (40帧)")
+        self.btn_copy_fix = QPushButton("复制选中修复命令")
+        bar.addWidget(self.btn_run_preflight)
+        bar.addWidget(self.btn_run_bench)
+        bar.addWidget(self.btn_copy_fix)
+        bar.addStretch()
+        lay.addLayout(bar)
 
-    def _load_settings(self):
-        global_config = self.config.get("global", {})
-        state = global_config.get("state", "B")
-        self.red_side.setChecked(state == "R")
-        self.blue_side.setChecked(state != "R")
-        self._select_combo_data(self.camera_mode, global_config.get("camera_mode", "test"))
-        self._select_combo_data(
-            self.algorithm_mode,
-            self.config.get("algorithm", {}).get("mode", "legacy"),
-        )
-        self.multi_car.setChecked(bool(global_config.get("multi_car_recognition", True)))
-        self.record_video_checkbox.setChecked(bool(global_config.get("save_img", False)))
-        self._initialize_recording_path()
-        self.blind_zone.setChecked(bool(self.config.get("blind_zone", {}).get("enabled", True)))
-        configured_transport = self.config.get("referee", {}).get("transport")
-        if configured_transport not in ("radio_ros", "legacy_serial"):
-            configured_transport = "legacy_serial" if global_config.get("use_serial", False) else "radio_ros"
-        self._select_combo_data(self.referee_mode, configured_transport)
+        self.diag_table = QTableWidget(0, 4)
+        self.diag_table.setHorizontalHeaderLabels(["检查项", "级别", "详情", "修复命令"])
+        self.diag_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        self.diag_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
+        self.diag_table.verticalHeader().setVisible(False)
+        lay.addWidget(self.diag_table, 2)
 
-        filter_type = self.config.get("filter", {}).get("type", "sliding_window")
-        if filter_type == "hybrid":
-            filter_type = "hybrid_gated_kalman"
-        self._select_combo_data(self.filter_type, filter_type)
-        self._select_combo_data(
-            self.vulnerability_mode,
-            "disabled",
-        )
+        self.diag_output = QPlainTextEdit()
+        self.diag_output.setReadOnly(True)
+        self.diag_output.setPlaceholderText("此处显示设备探针 JSON 或基准测试摘要…")
+        lay.addWidget(self.diag_output, 1)
+        return w
 
-        serial_config = self.config.get("serial", {})
-        self._refresh_serial_ports(serial_config.get("port", "/dev/ttyUSB0"))
-        camera_config = self.config.get("camera_params", {})
-        self.camera_serial.setText(str(camera_config.get("device_serial", "") or ""))
-        self.exposure.setValue(float(camera_config.get("exposure_time", 16000.0)))
-        self.gain.setValue(float(camera_config.get("gain", 0.0)))
+    def _build_tab_calib(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(10)
+        sec, v = self._make_section("单目标定与元数据校验")
+        self.calib_info = QPlainTextEdit()
+        self.calib_info.setReadOnly(True)
+        self.calib_info.setMaximumHeight(200)
+        v.addWidget(self.calib_info)
 
-        calibration_config = self.config.get("calibration", {})
-        self.points_per_layer.setValue(int(calibration_config.get("points_per_layer", 4)))
-        self.run_after_save.setChecked(bool(calibration_config.get("run_after_save", True)))
-        self._refresh_calibration_presets()
-        test_config = global_config.get("test", {})
-        self.test_video.setText(str(test_config.get("video_path", "") or ""))
-        self._update_mode_fields()
-        self._update_algorithm_fields()
-        self._update_serial_fields()
+        row = QHBoxLayout()
+        self.calib_preset = QComboBox()
+        self.btn_refresh_calib = QPushButton("刷新标定信息")
+        self.btn_start_calib = QPushButton("启动标定程序 (--config 会话副本)")
+        self.btn_switch_demo = QPushButton("切到离线演示模式")
+        row.addWidget(self.calib_preset, 1)
+        row.addWidget(self.btn_refresh_calib)
+        row.addWidget(self.btn_start_calib)
+        row.addWidget(self.btn_switch_demo)
+        v.addLayout(row)
+        lay.addWidget(sec)
+        lay.addStretch()
+        return w
 
-    @staticmethod
-    def _select_combo_data(combo, value):
-        index = combo.findData(value)
-        if index >= 0:
-            combo.setCurrentIndex(index)
-
-    def _refresh_serial_ports(self, preferred_port=None):
-        current = preferred_port if preferred_port is not None else self.serial_port.currentText().strip()
-        ports = sorted(list_ports.comports(), key=lambda item: item.device)
-        self.serial_devices = {item.device for item in ports}
-        self.serial_port.blockSignals(True)
-        self.serial_port.clear()
-        for item in ports:
-            label = item.device
-            if item.description and item.description != "n/a":
-                label += f" · {item.description}"
-            self.serial_port.addItem(label, item.device)
-        if current and current not in self.serial_devices:
-            self.serial_port.addItem(current, current)
-        target_index = self.serial_port.findData(current)
-        if target_index >= 0:
-            self.serial_port.setCurrentIndex(target_index)
-        elif self.serial_port.count() > 0:
-            self.serial_port.setCurrentIndex(0)
-        else:
-            self.serial_port.setEditText(current or "/dev/ttyUSB0")
-        self.serial_port.blockSignals(False)
-        self._poll_status()
-
-    def _selected_serial_port(self):
-        return self.serial_port.currentText().split(" · ", 1)[0].strip()
-
-    def _refresh_calibration_presets(self):
-        selected_name = self.calibration_preset.currentData()
-        side = "R" if self.red_side.isChecked() else "B"
-        point_count = self.points_per_layer.value()
-        self.calibration_preset.blockSignals(True)
-        self.calibration_preset.clear()
-        self.calibration_preset.addItem("不使用地图预制", "")
-        try:
-            presets = list_presets(
-                DEFAULT_PRESET_PATH,
-                side=side,
-                points_per_layer=point_count,
+    def _build_tab_sim(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(8)
+        sec, v = self._make_section("Gazebo 仿真控制台（仅 sim/gazebo 分支可用）")
+        if not self.is_sim_branch:
+            banner = QLabel(
+                "当前位于赛场分支 main：仿真功能已禁用且不会自动切换分支。\n"
+                "如需运行 Gazebo 仿真，请手动执行：git switch sim/gazebo"
             )
-        except CalibrationPresetError as error:
-            self.calibration_preset.setToolTip(str(error))
-            self.calibration_preset.blockSignals(False)
-            if hasattr(self, "log_output"):
-                self._append_log(f"地图预制方案读取失败: {error}")
-            return
+            banner.setStyleSheet("color: #9f2631; background: #fcecef; padding: 10px; border-radius: 4px;")
+            v.addWidget(banner)
+        row = QHBoxLayout()
+        self.sim_side = QComboBox()
+        self.sim_side.addItems(["B", "R"])
+        self.sim_scene = QComboBox()
+        self.sim_scene.addItems(["match_2027", "legacy"])
+        self.sim_schedule = QComboBox()
+        self.sim_schedule.addItems(["serial", "pipeline"])
+        self.sim_frames = QSpinBox()
+        self.sim_frames.setRange(0, 5000)
+        self.sim_frames.setValue(60)
+        self.sim_nogui = QCheckBox("无 Gazebo 窗口")
+        self.sim_nogui.setChecked(True)
+        self.btn_run_sim = QPushButton("启动仿真脚本")
+        self.btn_run_sim.setEnabled(self.is_sim_branch)
+        row.addWidget(QLabel("阵营:"))
+        row.addWidget(self.sim_side)
+        row.addWidget(QLabel("场景:"))
+        row.addWidget(self.sim_scene)
+        row.addWidget(QLabel("调度:"))
+        row.addWidget(self.sim_schedule)
+        row.addWidget(QLabel("帧数:"))
+        row.addWidget(self.sim_frames)
+        row.addWidget(self.sim_nogui)
+        row.addWidget(self.btn_run_sim)
+        v.addLayout(row)
+        lay.addWidget(sec)
 
-        for preset in presets:
-            self.calibration_preset.addItem(preset["name"], preset["name"])
-        selected_index = self.calibration_preset.findData(selected_name)
-        self.calibration_preset.setCurrentIndex(max(0, selected_index))
-        own_name = "红方" if side == "R" else "蓝方"
-        self.calibration_preset.setToolTip(
-            f"仅显示己方{own_name}、每层 {point_count} 点的地图方案；"
-            "视频/相机图像点仍需手动标定，方案可在标定窗口的“地图预制”菜单中管理"
+        self.sim_output = QPlainTextEdit()
+        self.sim_output.setReadOnly(True)
+        self.sim_output.setPlaceholderText("仿真日志与指标摘要将显示在此处…")
+        lay.addWidget(self.sim_output, 1)
+        return w
+
+    def _build_tab_replay(self) -> QWidget:
+        w = QWidget()
+        lay = QHBoxLayout(w)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(10)
+
+        left = QVBoxLayout()
+        lbl = QLabel("历史会话 (.runtime/sessions/)")
+        lbl.setObjectName("sectionTitle")
+        left.addWidget(lbl)
+        self.session_list = QListWidget()
+        self.session_list.setSelectionMode(QListWidget.ExtendedSelection)
+        left.addWidget(self.session_list, 1)
+        lr = QHBoxLayout()
+        self.btn_refresh_sessions = QPushButton("刷新")
+        self.btn_gen_report = QPushButton("生成并查看报告")
+        self.btn_cmp_sessions = QPushButton("对比两项")
+        lr.addWidget(self.btn_refresh_sessions)
+        lr.addWidget(self.btn_gen_report)
+        lr.addWidget(self.btn_cmp_sessions)
+        left.addLayout(lr)
+        lay.addLayout(left, 2)
+
+        right = QVBoxLayout()
+        pr = QHBoxLayout()
+        self.btn_proto_selftest = QPushButton("运行 2027 协议内存回环自测（不触碰硬件）")
+        pr.addWidget(self.btn_proto_selftest)
+        pr.addStretch()
+        right.addLayout(pr)
+
+        self.proto_table = QTableWidget(0, 3)
+        self.proto_table.setHorizontalHeaderLabels(["协议检查项", "状态", "详情"])
+        self.proto_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        self.proto_table.verticalHeader().setVisible(False)
+        self.proto_table.setMaximumHeight(230)
+        right.addWidget(self.proto_table)
+
+        self.replay_text = QPlainTextEdit()
+        self.replay_text.setReadOnly(True)
+        self.replay_text.setPlaceholderText("此处显示会话报告 (session_report.md) 或对比结果…")
+        right.addWidget(self.replay_text, 1)
+        lay.addLayout(right, 3)
+        return w
+
+    def _load_defaults(self) -> None:
+        g = self.base_cfg.get("global") or {}
+        side = str(g.get("state") or "B").upper()
+        self.red_side.setChecked(side == "R")
+        self.blue_side.setChecked(side != "R")
+        t = g.get("test") or {}
+        self.video_path.setText(str(t.get("video_path") or ""))
+        self.start_frame.setValue(int(t.get("start_frame") or 0))
+        self.chk_loop.setChecked(bool(t.get("loop", False)))
+        self.schedule_mode.setCurrentIndex(0)
+        self.car_device.setCurrentText("CPU")
+        self.armor_device.setCurrentText("CPU")
+        self.strict_device.setChecked(False)
+        self.armor_pool_size.setValue(0)
+        self.chk_rec_overlay.setChecked(False)
+        self.chk_rec_raw.setChecked(False)
+        self.source_mode.setCurrentIndex(0)
+
+    def _connect_signals(self) -> None:
+        self.btn_browse_video.clicked.connect(self._browse_video)
+        self.btn_start.clicked.connect(self._start_vision)
+        self.btn_stop.clicked.connect(self._stop_main_process)
+        self.btn_restart.clicked.connect(self._restart_vision)
+        self.btn_restore_defaults.clicked.connect(self._load_defaults)
+        self.btn_save_preset.clicked.connect(self._save_user_preset)
+        self.btn_pause.clicked.connect(self._toggle_pause)
+        self.btn_step.clicked.connect(lambda: self._send_control({"action": "step"}))
+        self.btn_snap.clicked.connect(lambda: self._send_control({"action": "snapshot", "tag": "gui"}))
+        self.btn_seek.clicked.connect(lambda: self._send_control({"action": "seek", "frame": int(self.seek_spin.value())}))
+        self.chk_loop.toggled.connect(lambda checked: self._send_control({"action": "set_loop", "loop": bool(checked)}))
+        self.speed_spin.valueChanged.connect(lambda v: self._send_control({"action": "set_speed", "speed": float(v)}))
+
+        self.btn_run_preflight.clicked.connect(self._run_preflight_ui)
+        self.btn_run_bench.clicked.connect(self._run_benchmark_ui)
+        self.btn_copy_fix.clicked.connect(self._copy_selected_fix)
+
+        self.btn_refresh_calib.clicked.connect(self._refresh_calibration_info)
+        self.btn_start_calib.clicked.connect(self._start_calibration)
+        self.btn_switch_demo.clicked.connect(lambda: (self._load_defaults(), self.tabs.setCurrentIndex(0)))
+
+        self.btn_run_sim.clicked.connect(self._run_simulation_ui)
+
+        self.btn_refresh_sessions.clicked.connect(self._refresh_sessions_list)
+        self.btn_gen_report.clicked.connect(self._view_selected_session_report)
+        self.btn_cmp_sessions.clicked.connect(self._compare_selected_sessions)
+        self.btn_proto_selftest.clicked.connect(self._run_protocol_selftest_ui)
+
+    def _browse_video(self) -> None:
+        fn, _ = QFileDialog.getOpenFileName(
+            self, "选择测试视频或图片", str(PROJECT_ROOT),
+            "媒体文件 (*.mp4 *.avi *.mkv *.jpg *.png);;所有文件 (*)"
         )
-        self.calibration_preset.blockSignals(False)
-
-    def _update_mode_fields(self):
-        mode = self.camera_mode.currentData()
-        self.camera_serial.setEnabled(mode == "hik")
-        self.exposure.setEnabled(mode == "hik")
-        self.gain.setEnabled(mode == "hik")
-        self.test_video.setEnabled(mode == "test")
-        self.browse_video_button.setEnabled(mode == "test")
-
-    def _update_serial_fields(self):
-        enabled = self.referee_mode.currentData() == "legacy_serial"
-        self.serial_port.setEnabled(enabled)
-        self.refresh_ports_button.setEnabled(enabled)
-        self.serial_port_row.setVisible(enabled)
-        self.serial_port_label.setVisible(enabled)
-        self._poll_status()
-
-    def _update_algorithm_fields(self):
-        legacy = self.algorithm_mode.currentData() == "legacy"
-        self.multi_car.setEnabled(legacy)
-        self.filter_type.setEnabled(legacy)
-        if legacy:
-            self.multi_car.setToolTip("")
-            self.filter_type.setToolTip("")
-        else:
-            hint = "新算法始终按车辆轨迹批量处理，并使用独立的真实 dt 卡尔曼滤波"
-            self.multi_car.setToolTip(hint)
-            self.filter_type.setToolTip(hint)
-
-    def _browse_test_video(self):
-        filename, _ = QFileDialog.getOpenFileName(
-            self,
-            "选择测试视频",
-            str(PROJECT_ROOT / "raw"),
-            "视频文件 (*.mp4 *.avi *.mkv *.mov);;所有文件 (*)",
-        )
-        if not filename:
+        if not fn:
             return
-        selected = Path(filename)
+        p = Path(fn)
         try:
-            selected = selected.relative_to(PROJECT_ROOT)
+            p = p.relative_to(PROJECT_ROOT)
         except ValueError:
             pass
-        self.test_video.setText(str(selected))
+        self.video_path.setText(str(p))
 
-    def _configured_default_recording_root(self):
-        configured = self.config.get("recording", {}).get("default_root", "save_img")
-        default_root = Path(str(configured)).expanduser()
-        if not default_root.is_absolute():
-            default_root = PROJECT_ROOT / default_root
-        return default_root.resolve()
-
-    def _initialize_recording_path(self):
-        recording_config = self.config.get("recording", {})
-        default_root = self._configured_default_recording_root()
-        try:
-            storage = suggest_recording_storage(
-                default_root,
-                prefer_external=True,
-                external_directory=recording_config.get(
-                    "external_directory", "Uprising-radar-recordings"
-                ),
-            )
-        except Exception as error:
-            storage = suggest_recording_storage(default_root, prefer_external=False)
-            self._append_log(f"外接硬盘扫描失败，已使用默认录像目录: {error}")
-
-        self.recording_path.setText(str(storage.root))
-        if storage.is_external:
-            self.recording_path.setToolTip(
-                f"已检测到外接硬盘 {storage.mount_point}；"
-                "每场录像会保存到此目录下带统一 match_run_id 的子目录"
-            )
-            self._append_log(f"录像目录已初始化为外接硬盘: {storage.root}")
-        else:
-            self.recording_path.setToolTip(
-                "未检测到可写外接硬盘，当前为默认目录；"
-                "每场录像会保存到此目录下带统一 match_run_id 的子目录"
-            )
-            self._append_log(f"未检测到可写外接硬盘，录像目录使用默认路径: {storage.root}")
-
-    def _normalized_recording_path(self):
-        text = self.recording_path.text().strip()
-        if not text:
-            return None
-        selected = Path(text).expanduser()
-        if not selected.is_absolute():
-            selected = PROJECT_ROOT / selected
-        return selected.resolve()
-
-    def _browse_recording_directory(self):
-        initial = self._normalized_recording_path() or self._configured_default_recording_root()
-        directory = QFileDialog.getExistingDirectory(
-            self,
-            "选择录像存储目录",
-            str(initial),
-            QFileDialog.ShowDirsOnly,
-        )
-        if directory:
-            self.recording_path.setText(str(Path(directory).resolve()))
-            self.recording_path.setToolTip(
-                "操作者选择的录像目录；每场录像会保存到其下带统一 match_run_id 的子目录"
-            )
-
-    def _save_configuration(self, show_message=False):
-        port = self._selected_serial_port()
-        mode = str(self.referee_mode.currentData())
-        if mode == "legacy_serial" and not port:
-            QMessageBox.warning(self, "配置未保存", "启用裁判系统时必须填写串口端口。")
-            return False
-
-        recording_path = self._normalized_recording_path()
-        if recording_path is None:
-            QMessageBox.warning(self, "配置未保存", "请选择录像存储目录。")
-            return False
-        if recording_path.exists() and not recording_path.is_dir():
-            QMessageBox.warning(
-                self,
-                "配置未保存",
-                f"录像存储路径不是目录：\n{recording_path}",
-            )
-            return False
-
-        updates = {
-            "global.state": "R" if self.red_side.isChecked() else "B",
-            "global.camera_mode": str(self.camera_mode.currentData()),
-            "algorithm.mode": str(self.algorithm_mode.currentData()),
-            "global.multi_car_recognition": self.multi_car.isChecked(),
-            "global.use_serial": mode == "legacy_serial",
-            "referee.transport": mode,
-            "global.save_img": self.record_video_checkbox.isChecked(),
-            "recording.selected_root": str(recording_path),
-            "global.test.video_path": self.test_video.text().strip(),
-            "blind_zone.enabled": self.blind_zone.isChecked(),
-            "double_vulnerability.enabled": False,
-            "double_vulnerability.trigger_mode": str(self.vulnerability_mode.currentData()),
-            "calibration.points_per_layer": self.points_per_layer.value(),
-            "calibration.run_after_save": self.run_after_save.isChecked(),
-            "serial.port": port or "/dev/ttyUSB0",
-            "filter.type": str(self.filter_type.currentData()),
-            "camera_params.exposure_time": float(self.exposure.value()),
-            "camera_params.gain": float(self.gain.value()),
-            "camera_params.device_serial": self.camera_serial.text().strip(),
+    def _build_overrides(self) -> dict[str, Any]:
+        src = str(self.source_mode.currentData())
+        cam_mode = "test" if src in ("video", "image") else src
+        vpath = "" if src == "image" else self.video_path.text().strip()
+        return {
+            "global": {
+                "state": "R" if self.red_side.isChecked() else "B",
+                "camera_mode": cam_mode,
+                "test": {
+                    "video_path": vpath,
+                    "start_frame": int(self.start_frame.value()),
+                    "loop": bool(self.chk_loop.isChecked()),
+                    "playback_speed": float(self.speed_spin.value()),
+                },
+            },
+            "inference": {
+                "schedule_mode": str(self.schedule_mode.currentData()),
+                "car_openvino_device": self.car_device.currentText(),
+                "armor_openvino_device": self.armor_device.currentText(),
+                "strict_device": bool(self.strict_device.isChecked()),
+                "armor_pool_size": int(self.armor_pool_size.value()),
+            },
+            "referee": {"transport": "disabled"},
         }
-        try:
-            self.config = update_config_values(CONFIG_PATH, updates)
-        except Exception as error:
-            self._append_log(f"配置保存失败: {error}")
-            QMessageBox.critical(self, "配置保存失败", str(error))
-            return False
 
-        side_name = "红方" if updates["global.state"] == "R" else "蓝方"
-        communication_name = "无线电 ROS2" if mode == "radio_ros" else f"视觉串口 {port}"
-        self._append_log(
-            f"配置已保存：己方{side_name}，输入={updates['global.camera_mode']}，"
-            f"算法={updates['algorithm.mode']}，"
-            f"录像={'开' if updates['global.save_img'] else '关'}，"
-            f"录像目录={updates['recording.selected_root']}，"
-            f"裁判通信={communication_name}"
+    def _save_user_preset(self) -> None:
+        PRESETS_ROOT.mkdir(parents=True, exist_ok=True)
+        name = f"preset_{datetime.now().strftime('%Y%m%d_%H%M%S')}.yaml"
+        out = write_effective_config(
+            self.base_cfg, PRESETS_ROOT / name, self._build_overrides(), project_root=PROJECT_ROOT
         )
-        if show_message:
-            QMessageBox.information(self, "配置已保存", "比赛配置已写入 config.yaml。")
-        self._poll_status()
-        return True
+        self._append_log(f"已保存用户预设至 {out}（未修改受控 YAML）")
 
-    def _start_process(self, kind):
-        if self._process_is_running():
-            QMessageBox.warning(self, "程序正在运行", "请先停止当前标定或比赛程序。")
+    def _make_session_dir(self) -> Path:
+        raw = self.session_dir_edit.text().strip()
+        if raw:
+            p = Path(raw)
+            return p if p.is_absolute() else (PROJECT_ROOT / p)
+        return SESSIONS_ROOT / f"run_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+
+    def _start_vision(self) -> None:
+        if self._is_running():
+            QMessageBox.warning(self, "正在运行", "请先停止当前程序。")
             return
-        if not self._save_configuration(show_message=False):
+        cpp_bin = find_cpp_binary(PROJECT_ROOT)
+        if cpp_bin is None:
+            QMessageBox.critical(
+                self, "未找到 C++ 可执行文件",
+                "请先编译：bash scripts/build_v1.sh --ros2 off"
+            )
             return
 
-        clear_runtime_status()
-        if kind == "calibration":
-            executable = sys.executable
-            args = ["-u", str(PROJECT_ROOT / "python" / "calibration.py")]
-            extra_env = {}
-            launch_label = "标定程序"
-        else:
-            try:
-                pf_report = run_preflight_check(PROJECT_ROOT / "config.yaml", repo_root=PROJECT_ROOT)
-                if not pf_report["ok"]:
-                    errors = "\n".join(
-                        f"- {c['name']}: {c['detail']}" for c in pf_report["checks"] if c["level"] == "ERROR"
-                    )
-                    QMessageBox.critical(self, "预检未通过", errors)
-                    self._append_log(f"预检失败:\n{errors}")
-                    return
-                for c in pf_report["checks"]:
-                    if c["level"] == "WARN":
-                        self._append_log(f"[预检提示] {c['name']}: {c['detail']}")
-                cfg_data = load_config(PROJECT_ROOT / "config.yaml")
-                spec = resolve_vision_launch_command(
-                    PROJECT_ROOT,
-                    cfg_data,
-                    python_exe=sys.executable,
-                )
-            except Exception as exc:
-                QMessageBox.critical(self, "无法启动视觉主程序", str(exc))
-                return
-            executable = spec.executable
-            args = spec.args
-            extra_env = spec.env
-            launch_label = "C++ 比赛主程序" if spec.is_official_publisher else "Python 参考主程序"
+        sdir = self._make_session_dir()
+        sdir.mkdir(parents=True, exist_ok=True)
+        eff_path = write_effective_config(
+            self.base_cfg, sdir / "effective_config.yaml", self._build_overrides(), project_root=PROJECT_ROOT
+        )
+        pf = run_preflight_check(eff_path, repo_root=PROJECT_ROOT, allow_sim_modes=self.is_sim_branch)
+        if not pf["ok"]:
+            errs = "\n".join(f"- {c['name']}: {c['detail']}" for c in pf["checks"] if c["level"] == "ERROR")
+            QMessageBox.critical(self, "预检失败", errs)
+            self._append_log(f"预检失败:\n{errs}")
+            return
 
+        self.active_session_dir = sdir
+        self.active_control_file = sdir / "control.jsonl"
+        self.active_control_file.write_text("", encoding="utf-8")
+        self.active_status_json = sdir / "status.json"
+        self.active_preview_dir = sdir / "preview"
+        self.active_preview_dir.mkdir(parents=True, exist_ok=True)
+        self.active_paused = False
+        self.btn_pause.setText("暂停")
+
+        args = [
+            "--config", str(eff_path),
+            "--headless",
+            "--schedule", str(self.schedule_mode.currentData()),
+            "--car-device", self.car_device.currentText(),
+            "--armor-device", self.armor_device.currentText(),
+            "--armor-pool-size", str(int(self.armor_pool_size.value())),
+            "--session-dir", str(sdir),
+            "--control-file", str(self.active_control_file),
+            "--status-json", str(self.active_status_json),
+            "--preview-dir", str(self.active_preview_dir),
+            "--timeline-jsonl", str(sdir / "timeline.jsonl"),
+        ]
+        if self.strict_device.isChecked():
+            args.append("--strict-device")
+        if self.chk_rec_overlay.isChecked():
+            args.append("--record-overlay")
+        if self.chk_rec_raw.isChecked():
+            args.append("--record-raw")
+
+        self.last_restart_args = (str(cpp_bin), args, {})
+        self._launch_main(str(cpp_bin), args, {}, "vision")
+
+    def _restart_vision(self) -> None:
+        if self._is_running():
+            self._send_control({"action": "restart"})
+        elif self.last_restart_args:
+            exe, args, env = self.last_restart_args
+            self._launch_main(exe, args, env, "vision")
+
+    def _start_calibration(self) -> None:
+        if self._is_running():
+            QMessageBox.warning(self, "正在运行", "请先停止当前程序。")
+            return
+        sdir = self._make_session_dir()
+        eff_path = write_effective_config(
+            self.base_cfg, sdir / "calib_effective.yaml", self._build_overrides(), project_root=PROJECT_ROOT
+        )
+        args = ["-u", str(PROJECT_ROOT / "python" / "calibration.py"), "--config", str(eff_path)]
+        extra_env: dict[str, str] = {}
+        preset_name = str(self.calib_preset.currentData() or "").strip()
+        if preset_name:
+            extra_env[PRESET_ENVIRONMENT_VARIABLE] = preset_name
+        self._launch_main(sys.executable, args, extra_env, "calibration")
+
+    def _launch_main(self, exe: str, args: list[str], extra_env: dict[str, str], kind: str) -> None:
         self.process = QProcess(self)
         self.process_kind = kind
+        self.run_started_mono = time.monotonic()
         self.process.setWorkingDirectory(str(PROJECT_ROOT))
         self.process.setProcessChannelMode(QProcess.MergedChannels)
-        environment = QProcessEnvironment.systemEnvironment()
-        environment.insert("PYTHONUNBUFFERED", "1")
-        for env_key, env_val in extra_env.items():
-            environment.insert(str(env_key), str(env_val))
-        if kind == "calibration":
-            preset_name = str(self.calibration_preset.currentData() or "").strip()
-            if preset_name:
-                environment.insert(PRESET_ENVIRONMENT_VARIABLE, preset_name)
-        self.process.setProcessEnvironment(environment)
-        self.process.readyReadStandardOutput.connect(self._read_process_output)
-        self.process.started.connect(self._process_started)
-        self.process.finished.connect(self._process_finished)
-        self.process.errorOccurred.connect(self._process_error)
-        self.process.start(executable, args)
-        self._set_action_state(True)
-        self._append_log(f"正在启动{launch_label}: {executable} {' '.join(args)}")
-        self._poll_status()
+        env = QProcessEnvironment.systemEnvironment()
+        env.insert("PYTHONUNBUFFERED", "1")
+        for k, v in extra_env.items():
+            env.insert(str(k), str(v))
+        self.process.setProcessEnvironment(env)
+        self.process.readyReadStandardOutput.connect(self._read_main_out)
+        self.process.finished.connect(self._main_finished)
+        self.process.start(exe, args)
+        self.btn_start.setEnabled(False)
+        self.btn_stop.setEnabled(True)
+        self.btn_restart.setEnabled(True)
+        self._append_log(f"已启动 [{kind}]: {exe} {' '.join(args)}")
 
-    def _process_started(self):
-        action = "标定程序" if self.process_kind == "calibration" else "比赛主程序"
-        self._append_log(f"{action}已启动，PID={int(self.process.processId())}")
-
-    def _read_process_output(self):
+    def _read_main_out(self) -> None:
         if self.process is None:
             return
-        output = bytes(self.process.readAllStandardOutput()).decode("utf-8", errors="replace")
-        for line in output.rstrip().splitlines():
+        text = bytes(self.process.readAllStandardOutput()).decode("utf-8", errors="replace")
+        for line in text.rstrip().splitlines():
             self._append_log(line, include_time=False)
 
-    def _process_finished(self, exit_code, exit_status):
-        action = "标定程序" if self.process_kind == "calibration" else "比赛主程序"
-        self._append_log(f"{action}已结束，退出码={exit_code}")
-        clear_runtime_status()
+    def _main_finished(self, code: int, _status) -> None:
+        self._append_log(f"[{self.process_kind}] 已退出，退出码={code}")
+        if self.active_session_dir and (self.active_session_dir / "frames.jsonl").is_file():
+            try:
+                session_report.generate_session_report(self.active_session_dir)
+                self._refresh_sessions_list()
+            except Exception as exc:
+                self._append_log(f"会话报告生成失败: {exc}")
         if self.process is not None:
             self.process.deleteLater()
         self.process = None
         self.process_kind = None
-        self._set_action_state(False)
-        self._refresh_calibration_presets()
+        self.btn_start.setEnabled(True)
+        self.btn_stop.setEnabled(False)
         self._poll_status()
 
-    def _process_error(self, error):
-        if self.process is not None:
-            self._append_log(f"进程错误: {self.process.errorString()} ({int(error)})")
-        if error == QProcess.FailedToStart:
-            clear_runtime_status()
-            failed_process = self.process
-            self.process = None
-            self.process_kind = None
-            self._set_action_state(False)
-            if failed_process is not None:
-                failed_process.deleteLater()
-            self._poll_status()
-
-    def _stop_process(self):
-        if not self._process_is_running():
+    def _stop_main_process(self) -> None:
+        if not self._is_running():
             return
-        self._append_log("正在停止当前程序...")
+        self._send_control({"action": "stop"})
+        assert self.process is not None
         self.process.terminate()
-        QTimer.singleShot(5000, self._kill_process_if_needed)
+        QTimer.singleShot(3000, lambda: self.process.kill() if self._is_running() else None)
 
-    def _kill_process_if_needed(self):
-        if self._process_is_running():
-            self._append_log("程序未按时退出，执行强制停止")
-            self.process.kill()
+    def _toggle_pause(self) -> None:
+        self.active_paused = not self.active_paused
+        self.btn_pause.setText("继续" if self.active_paused else "暂停")
+        self._send_control({"action": "pause" if self.active_paused else "resume"})
 
-    def _set_action_state(self, running):
-        self.settings_scroll.setEnabled(not running)
-        self.save_button.setEnabled(not running)
-        self.calibrate_button.setEnabled(not running)
-        self.start_button.setEnabled(not running)
-        self.stop_button.setEnabled(running)
+    def _send_control(self, payload: dict[str, Any]) -> None:
+        if self.active_control_file is None or not self._is_running():
+            return
+        try:
+            with open(self.active_control_file, "a", encoding="utf-8") as f:
+                f.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        except Exception as exc:
+            self._append_log(f"发送控制命令失败: {exc}")
 
-    def _process_is_running(self):
+    def _is_running(self) -> bool:
         return self.process is not None and self.process.state() != QProcess.NotRunning
 
-    def _poll_status(self):
-        running = self._process_is_running()
-        status = read_runtime_status()
-        expected_pid = int(self.process.processId()) if running and self.process is not None else None
-        if status and expected_pid and status.get("process_id") not in (None, expected_pid):
-            status = {}
+    def _poll_status(self) -> None:
+        running = self._is_running()
+        st: dict[str, Any] = {}
+        if self.active_status_json and self.active_status_json.is_file():
+            try:
+                st = json.loads(self.active_status_json.read_text(encoding="utf-8"))
+            except Exception:
+                st = {}
 
-        if running:
-            if status.get("phase") == "running":
-                self.program_status.set_status("比赛运行中", "good")
-            elif self.process_kind == "calibration":
-                self.program_status.set_status("标定进行中", "warning")
-            else:
-                self.program_status.set_status("主程序启动中", "blue")
+        telem_ready = bool(running and st.get("telemetry_ready", False))
+        readiness = build_readiness_status(running, {}, telemetry_ready=telem_ready)
+        self.ind_process.set_status("运行中" if readiness["vision_running"] else "未运行", "good" if readiness["vision_running"] else "neutral")
+        self.ind_telemetry.set_status("帧已就绪" if readiness["telemetry_ready"] else ("等待首帧" if running else "未就绪"), "good" if readiness["telemetry_ready"] else ("warning" if running else "neutral"))
+        self.ind_bridge.set_status("在线" if readiness["bridge_online"] else "未连接（离线）", "good" if readiness["bridge_online"] else "neutral")
+        self.ind_referee.set_status("已确认" if readiness["referee_confirmed"] else "未确认（禁外发）", "good" if readiness["referee_confirmed"] else "neutral")
+
+        elapsed = int(time.monotonic() - self.run_started_mono) if (running and self.run_started_mono) else 0
+        fps = st.get("fps")
+        fps_txt = f"{float(fps):.1f}" if isinstance(fps, (int, float)) else "-"
+        drops = int(st.get("drops") or 0)
+        dom = st.get("clock_domain", "offline_replay")
+        self.meta_label.setText(f"时钟: {dom} | FPS: {fps_txt} | 时长: {elapsed}s | 丢帧: {drops}")
+
+        if st.get("targets"):
+            has_gt = bool(st.get("has_ground_truth", False))
+            tmap = st["targets"]
+            for idx, role in enumerate(ROLES_2027):
+                td = tmap.get(role) or {}
+                pos = td.get("position_cm")
+                self.targets_table.setItem(idx, 1, QTableWidgetItem(str(td.get("state") or "missing")))
+                self.targets_table.setItem(idx, 2, QTableWidgetItem(f"{pos[0]:.0f}" if pos else "-"))
+                self.targets_table.setItem(idx, 3, QTableWidgetItem(f"{pos[1]:.0f}" if pos else "-"))
+                conf = td.get("confidence")
+                self.targets_table.setItem(idx, 4, QTableWidgetItem(f"{float(conf):.2f}" if isinstance(conf, (int, float)) else "-"))
+                age = td.get("data_age_s")
+                self.targets_table.setItem(idx, 5, QTableWidgetItem(f"{float(age):.2f}" if isinstance(age, (int, float)) else "-"))
+                self.targets_table.setItem(idx, 6, QTableWidgetItem("有GT" if has_gt else "未提供（无真值）"))
+
+        if self.active_preview_dir:
+            cam_p = self.active_preview_dir / "camera.jpg"
+            map_p = self.active_preview_dir / "map.jpg"
+            if cam_p.is_file():
+                pm = QPixmap(str(cam_p))
+                if not pm.isNull():
+                    self.cam_preview.setPixmap(pm.scaled(self.cam_preview.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            if map_p.is_file():
+                pm = QPixmap(str(map_p))
+                if not pm.isNull():
+                    self.map_preview.setPixmap(pm.scaled(self.map_preview.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+    def _run_preflight_ui(self) -> None:
+        sdir = PROJECT_ROOT / ".runtime"
+        eff = write_effective_config(
+            self.base_cfg, sdir / "diag_effective.yaml", self._build_overrides(), project_root=PROJECT_ROOT
+        )
+        rep = run_preflight_check(eff, repo_root=PROJECT_ROOT, allow_sim_modes=self.is_sim_branch)
+        checks = rep.get("checks") or []
+        self.diag_table.setRowCount(len(checks))
+        probe_payload = None
+        for r, c in enumerate(checks):
+            self.diag_table.setItem(r, 0, QTableWidgetItem(str(c.get("name", ""))))
+            lvl = str(c.get("level", ""))
+            it = QTableWidgetItem(lvl)
+            self.diag_table.setItem(r, 1, it)
+            self.diag_table.setItem(r, 2, QTableWidgetItem(str(c.get("detail", ""))))
+            self.diag_table.setItem(r, 3, QTableWidgetItem(str(c.get("fix_cmd", ""))))
+            if "probe" in c:
+                probe_payload = c["probe"]
+        self.diag_output.setPlainText(
+            json.dumps(probe_payload or rep, indent=2, ensure_ascii=False)
+        )
+
+    def _copy_selected_fix(self) -> None:
+        row = self.diag_table.currentRow()
+        if row < 0:
+            return
+        item = self.diag_table.item(row, 3)
+        if item and item.text().strip():
+            QApplication.clipboard().setText(item.text().strip())
+            self._append_log(f"已复制修复命令: {item.text().strip()}")
+
+    def _run_benchmark_ui(self) -> None:
+        if self.aux_process is not None and self.aux_process.state() != QProcess.NotRunning:
+            QMessageBox.information(self, "任务运行中", "请等待当前诊断/仿真任务完成。")
+            return
+        out_dir = PROJECT_ROOT / ".runtime" / "nuc_benchmark"
+        self.diag_output.setPlainText("正在运行 OpenVINO / NUC 基准矩阵（约 15-40 秒）…")
+        self._start_aux(sys.executable, [str(PROJECT_ROOT / "tools" / "nuc_benchmark.py"), "--out-dir", str(out_dir), "--frames", "40"], "bench")
+
+    def _run_simulation_ui(self) -> None:
+        if not self.is_sim_branch:
+            return
+        if self.aux_process is not None and self.aux_process.state() != QProcess.NotRunning:
+            QMessageBox.information(self, "仿真运行中", "请等待当前仿真任务完成。")
+            return
+        args = [
+            str(PROJECT_ROOT / "scripts" / "sim_radar.sh"),
+            "--side", self.sim_side.currentText(),
+            "--scene", self.sim_scene.currentText(),
+            "--schedule", self.sim_schedule.currentText(),
+            "--frames", str(int(self.sim_frames.value())),
+        ]
+        if self.sim_nogui.isChecked():
+            args.append("--no-gazebo-gui")
+        self.sim_output.clear()
+        self._start_aux("bash", args, "sim")
+
+    def _start_aux(self, exe: str, args: list[str], kind: str) -> None:
+        self.aux_process = QProcess(self)
+        self.aux_kind = kind
+        self.aux_process.setWorkingDirectory(str(PROJECT_ROOT))
+        self.aux_process.setProcessChannelMode(QProcess.MergedChannels)
+        self.aux_process.readyReadStandardOutput.connect(self._read_aux_out)
+        self.aux_process.finished.connect(self._aux_finished)
+        self.aux_process.start(exe, args)
+
+    def _read_aux_out(self) -> None:
+        if self.aux_process is None:
+            return
+        txt = bytes(self.aux_process.readAllStandardOutput()).decode("utf-8", errors="replace")
+        if self.aux_kind == "sim":
+            self.sim_output.appendPlainText(txt.rstrip())
         else:
-            self.program_status.set_status("未运行", "neutral")
+            self.diag_output.appendPlainText(txt.rstrip())
 
-        mode_name = self.camera_mode.currentText()
-        camera_error = status.get("camera_error")
-        if camera_error and running:
-            self.camera_status.set_status(f"相机错误 · {camera_error}", "bad")
-        elif status.get("camera_ready") and running:
-            camera_fps = status.get("camera_fps")
-            processing_fps = status.get("processing_fps", status.get("fps"))
-            if camera_fps is None:
-                text = f"{mode_name} · 采集待测"
-                if processing_fps is not None:
-                    text += f" / 处理 {float(processing_fps):.1f} FPS"
-                self.camera_status.set_status(text, "warning")
+    def _aux_finished(self, code: int, _status) -> None:
+        if self.aux_kind == "bench":
+            md = PROJECT_ROOT / ".runtime" / "nuc_benchmark" / "benchmark_summary.md"
+            if md.is_file():
+                self.diag_output.setPlainText(md.read_text(encoding="utf-8"))
+        elif self.aux_kind == "sim":
+            self.sim_output.appendPlainText(f"\n[仿真结束] exit_code={code}")
+        if self.aux_process is not None:
+            self.aux_process.deleteLater()
+        self.aux_process = None
+        self.aux_kind = None
+
+    def _refresh_calibration_info(self) -> None:
+        side = "R" if self.red_side.isChecked() else "B"
+        calib_cfg = (self.base_cfg.get("paths") or {}).get("calibration") or {}
+        rel = calib_cfg.get("red" if side == "R" else "blue", "")
+        cpath = PROJECT_ROOT / rel if rel else None
+        lines = [f"当前模板: {self.base_template_path.name}", f"阵营: {side}", f"标定文件: {rel}"]
+        if cpath and cpath.is_file():
+            meta_p = calibration_meta_path_for(cpath)
+            if meta_p.is_file():
+                lines.append(f"元数据 sidecar: 存在 ({meta_p.name})")
+                lines.append(meta_p.read_text(encoding="utf-8"))
             else:
-                camera_fps = max(float(camera_fps), 0.0)
-                processing_fps = max(float(processing_fps or 0.0), 0.0)
-                level = "good"
-                if camera_fps < 5.0 or processing_fps < 5.0:
-                    level = "bad"
-                elif camera_fps < 10.0 or processing_fps < 10.0:
-                    level = "warning"
-                self.camera_status.set_status(
-                    f"{mode_name} · 采集 {camera_fps:.1f} / 处理 {processing_fps:.1f} FPS",
-                    level,
-                )
-        elif running:
-            self.camera_status.set_status(f"{mode_name} · 等待画面", "warning")
+                lines.append("元数据 sidecar: 不存在（metadata_known=false；比赛配置将拒绝启动，离线演示允许带警告运行）")
         else:
-            self.camera_status.set_status(f"{mode_name} · 待启动", "neutral")
+            lines.append("标定文件缺失")
+        self.calib_info.setPlainText("\n".join(lines))
 
-        if self.referee_mode.currentData() == "radio_ros":
-            if not running:
-                self.referee_status.set_status("无线电 ROS2 · 待启动", "neutral")
-                return
-            communication = status.get("referee_communication") or {}
-            referee_status = communication.get("referee_status") or {}
-            if referee_status.get("frame_timed_out"):
-                timeout = float(referee_status.get("frame_timeout_sec", REFEREE_FRESH_SECONDS))
-                self.referee_status.set_status(f"裁判错误 · {timeout:g} 秒未收到有效帧", "bad")
-                return
-            communication_error = str(communication.get("last_error") or "").strip()
-            if communication_error:
-                self.referee_status.set_status(f"裁判错误 · {communication_error}", "bad")
-                return
-            readiness = build_readiness_status(running, communication)
-            if status.get("radio_ros_connected") or readiness["bridge_online"]:
-                last_packet = status.get("last_referee_packet_at")
-                tx_note = " · TX已写出" if readiness["tx_written"] else ""
-                if (last_packet and time.time() - float(last_packet) <= REFEREE_FRESH_SECONDS) or readiness["referee_confirmed"]:
-                    self.referee_status.set_status(f"无线电 ROS2 · 裁判已确认{tx_note}", "good")
-                else:
-                    started_at = status.get("started_at")
-                    waiting_age = time.time() - float(started_at) if started_at else 0.0
-                    if waiting_age >= REFEREE_FRESH_SECONDS:
-                        self.referee_status.set_status("裁判错误 · 2 秒未收到有效帧", "bad")
-                    else:
-                        self.referee_status.set_status("无线电 ROS2 · 桥端在线 / 待裁判确认", "warning")
-            else:
-                self.referee_status.set_status("无线电桥接未在线 · 仅视觉运行", "bad")
+        self.calib_preset.clear()
+        self.calib_preset.addItem("不使用地图预制", "")
+        try:
+            for p in list_presets(DEFAULT_PRESET_PATH, side=side, points_per_layer=4):
+                self.calib_preset.addItem(p["name"], p["name"])
+        except CalibrationPresetError:
+            pass
+
+    def _refresh_sessions_list(self) -> None:
+        self.session_list.clear()
+        if not SESSIONS_ROOT.is_dir():
             return
+        for d in sorted(SESSIONS_ROOT.iterdir(), reverse=True):
+            if d.is_dir():
+                self.session_list.addItem(d.name)
 
-        port = self._selected_serial_port()
-        port_present = port in self.serial_devices or (port and Path(port).exists())
-        if not running:
-            if port_present:
-                self.referee_status.set_status("串口设备已发现", "warning")
-            else:
-                self.referee_status.set_status("未发现串口设备", "bad")
+    def _view_selected_session_report(self) -> None:
+        items = self.session_list.selectedItems()
+        if not items:
             return
+        sdir = SESSIONS_ROOT / items[0].text()
+        try:
+            session_report.generate_session_report(sdir)
+            self.replay_text.setPlainText((sdir / "session_report.md").read_text(encoding="utf-8"))
+        except Exception as exc:
+            self.replay_text.setPlainText(f"生成报告失败: {exc}")
 
-        if status and not status.get("serial_open", False):
-            error_text = status.get("serial_error")
-            self.referee_status.set_status("串口打开失败" if error_text else "串口未打开", "bad")
+    def _compare_selected_sessions(self) -> None:
+        items = self.session_list.selectedItems()
+        if len(items) < 2:
+            QMessageBox.information(self, "提示", "请按住 Ctrl 选择两个会话目录进行对比。")
             return
-        if not status:
-            self.referee_status.set_status("等待主程序打开串口", "warning")
-            return
+        da = SESSIONS_ROOT / items[0].text()
+        db = SESSIONS_ROOT / items[1].text()
+        res = session_report.compare_sessions(da, db)
+        self.replay_text.setPlainText(json.dumps(res, indent=2, ensure_ascii=False))
 
-        last_packet = status.get("last_referee_packet_at")
-        if last_packet:
-            age = max(0.0, time.time() - float(last_packet))
-            if age <= REFEREE_FRESH_SECONDS:
-                command = status.get("last_referee_command") or "有效数据"
-                self.referee_status.set_status(f"已接入 · {command}", "good")
-            else:
-                self.referee_status.set_status(f"数据中断 {int(age)} 秒", "bad")
-        else:
-            started_at = status.get("started_at")
-            waiting_age = time.time() - float(started_at) if started_at else 0.0
-            if waiting_age >= REFEREE_FRESH_SECONDS:
-                self.referee_status.set_status("裁判错误 · 2 秒未收到有效帧", "bad")
-            else:
-                self.referee_status.set_status("串口已打开 · 等待裁判数据", "warning")
+    def _run_protocol_selftest_ui(self) -> None:
+        rep = protocol_selftest.run_protocol_selftest()
+        checks = rep.get("checks") or []
+        self.proto_table.setRowCount(len(checks))
+        for r, c in enumerate(checks):
+            self.proto_table.setItem(r, 0, QTableWidgetItem(str(c["name"])))
+            self.proto_table.setItem(r, 1, QTableWidgetItem("PASS" if c["ok"] else "FAIL"))
+            self.proto_table.setItem(r, 2, QTableWidgetItem(str(c["detail"])))
+        self.replay_text.setPlainText(
+            f"[2027 协议回环自测] ok={rep['ok']} | hardware_touched={rep['hardware_touched']}\n"
+            + json.dumps(rep, indent=2, ensure_ascii=False)
+        )
 
-    def _append_log(self, message, include_time=True):
-        if not message:
+    def _append_log(self, msg: str, include_time: bool = True) -> None:
+        if not msg:
             return
         prefix = datetime.now().strftime("[%H:%M:%S] ") if include_time else ""
-        self.log_output.appendPlainText(prefix + message)
+        self.log_output.appendPlainText(prefix + msg)
 
-    def _update_clock(self):
+    def _update_clock(self) -> None:
         self.clock_label.setText(datetime.now().strftime("%Y-%m-%d  %H:%M:%S"))
 
-    def closeEvent(self, event):
-        if self._process_is_running():
-            choice = QMessageBox.question(
-                self,
-                "程序仍在运行",
-                "关闭启动台会停止当前标定或比赛程序，确定关闭吗？",
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
-            )
-            if choice != QMessageBox.Yes:
-                event.ignore()
-                return
+    def closeEvent(self, event) -> None:
+        if self._is_running():
             self.process.kill()
-            self.process.waitForFinished(1500)
+            self.process.waitForFinished(1000)
+        if self.aux_process is not None and self.aux_process.state() != QProcess.NotRunning:
+            self.aux_process.kill()
+            self.aux_process.waitForFinished(1000)
         event.accept()
 
 
-def _save_screenshot(window, output_path, app):
+def _save_screenshot(window: MatchLauncher, output_path: Path, app: QApplication) -> None:
     app.processEvents()
-    screenshot = window.grab()
-    screenshot.save(str(output_path))
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    window.grab().save(str(output_path))
     app.quit()
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Uprising 雷达比赛启动台")
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Uprising 雷达站 V1.0 统一控制台")
     parser.add_argument("--smoke-test", action="store_true", help="启动页面后立即退出")
     parser.add_argument("--screenshot", type=Path, help="保存页面截图后退出")
-    parser.add_argument("--windowed", action="store_true", help="使用普通窗口而不是最大化")
-    arguments = parser.parse_args()
+    parser.add_argument("--windowed", action="store_true", help="使用普通窗口")
+    parser.add_argument("--tab", type=int, default=0, help="默认打开的页签索引 (0..4)")
+    args = parser.parse_args()
 
     app = QApplication(sys.argv[:1])
-    app.setApplicationName("Uprising Radar Match Console")
-    window = MatchLauncher()
-    if arguments.windowed or arguments.smoke_test or arguments.screenshot:
+    app.setApplicationName("Uprising Radar V1 Console")
+    window = MatchLauncher(initial_tab=args.tab)
+    if args.windowed or args.smoke_test or args.screenshot:
         window.show()
     else:
         window.showMaximized()
 
-    if arguments.screenshot:
-        QTimer.singleShot(600, lambda: _save_screenshot(window, arguments.screenshot, app))
-    elif arguments.smoke_test:
+    if args.screenshot:
+        QTimer.singleShot(600, lambda: _save_screenshot(window, args.screenshot, app))
+    elif args.smoke_test:
         QTimer.singleShot(300, app.quit)
     return app.exec_()
 

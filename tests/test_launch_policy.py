@@ -57,6 +57,7 @@ def test_four_level_readiness_separation():
     )
     assert st2 == {
         "vision_running": True,
+        "telemetry_ready": False,
         "bridge_online": True,
         "tx_written": True,
         "referee_confirmed": True,

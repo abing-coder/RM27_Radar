@@ -22,6 +22,16 @@ class FrameSource {
   bool next_frame(cv::Mat& out_frame, FrameMetadata& out_meta);
   bool next_frame(cv::Mat& out_frame);
   void set_headless_no_throttle(bool enabled) { headless_no_throttle_ = enabled; }
+  bool seek_frame(int64_t target_frame);
+  bool reset_stream();
+  void set_loop(bool enabled) { cfg_.test_loop = enabled; }
+  void set_playback_speed(double speed);
+  int64_t total_frames() const { return total_frames_; }
+  double fps() const { return is_test_video_ ? media_clock_.effective_fps() : 0.0; }
+  std::string source_type() const;
+  uint64_t current_stream_generation() const {
+    return is_test_video_ ? media_clock_.generation() : non_video_generation_;
+  }
   const std::string& mode_description() const { return mode_desc_; }
 
  private:
@@ -30,6 +40,7 @@ class FrameSource {
   bool use_static_image_ = false;
   cv::Mat static_image_;
   cv::VideoCapture cap_;
+  int64_t total_frames_ = 0;
   double frame_interval_ms_ = 0.0;
   std::chrono::steady_clock::time_point last_frame_time_;
   bool has_last_frame_ = false;
@@ -37,6 +48,7 @@ class FrameSource {
   bool is_test_video_ = false;
   int64_t next_video_src_idx_ = 0;
   bool video_boundary_reset_ = false;
+  uint64_t non_video_generation_ = 1;
   VideoMediaClock media_clock_;
   uint64_t seq_counter_ = 0;
 

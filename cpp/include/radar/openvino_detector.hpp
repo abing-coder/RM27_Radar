@@ -1,10 +1,14 @@
 #pragma once
 
+#include "radar/ov_runtime.hpp"
 #include "radar/types.hpp"
 
 #include <opencv2/core.hpp>
 #include <openvino/openvino.hpp>
 
+#include <array>
+#include <condition_variable>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -35,7 +39,9 @@ class OpenVinoCarDetector {
                        int input_w,
                        int input_h,
                        const std::string& device = "CPU",
-                       const std::string& fallback_yaml = "configs/car.yaml");
+                       const std::string& fallback_yaml = "configs/car.yaml",
+                       bool strict_device = false,
+                       const std::string& cache_root = "");
 
   std::vector<CarDetection> detect(const cv::Mat& frame,
                                    float conf_thres,
@@ -44,16 +50,23 @@ class OpenVinoCarDetector {
 
   const std::vector<std::string>& class_names() const { return class_names_; }
   const std::string& resolved_device() const { return resolved_device_; }
+  const DeviceCompileReport& compile_report() const { return compile_report_; }
+  void set_same_device_contention(bool v) { compile_report_.same_device_contention = v; }
 
  private:
   ov::Core& core_;
   ov::CompiledModel compiled_;
-  ov::InferRequest request_;
-  ov::Tensor input_tensor_;
+  static constexpr size_t kCarSlots = 2;
+  std::array<ov::InferRequest, kCarSlots> requests_;
+  std::array<ov::Tensor, kCarSlots> input_tensors_;
+  std::array<bool, kCarSlots> slot_busy_{false, false};
+  std::mutex slot_mtx_;
+  std::condition_variable slot_cv_;
   int input_w_ = 640;
   int input_h_ = 640;
   std::string resolved_device_;
   std::vector<std::string> class_names_;
+  DeviceCompileReport compile_report_;
 };
 
 class OpenVinoArmorAsyncDetector {
@@ -63,7 +76,9 @@ class OpenVinoArmorAsyncDetector {
                               int roi_size,
                               const std::string& device = "CPU",
                               size_t pool_size = 16,
-                              const std::string& fallback_yaml = "configs/armor.yaml");
+                              const std::string& fallback_yaml = "configs/armor.yaml",
+                              bool strict_device = false,
+                              const std::string& cache_root = "");
 
   std::vector<std::vector<ArmorDetection>> detect_rois_async(
       const cv::Mat& frame,
@@ -72,10 +87,14 @@ class OpenVinoArmorAsyncDetector {
       float conf_thres,
       float iou_thres,
       int max_det,
-      std::vector<RoiTransform>& out_transforms);
+      std::vector<RoiTransform>& out_transforms,
+      bool drain_all = false);
 
   const std::vector<std::string>& class_names() const { return class_names_; }
   const std::string& resolved_device() const { return resolved_device_; }
+  size_t pool_size() const { return requests_.size(); }
+  const DeviceCompileReport& compile_report() const { return compile_report_; }
+  void set_same_device_contention(bool v) { compile_report_.same_device_contention = v; }
 
  private:
   ov::Core& core_;
@@ -85,6 +104,7 @@ class OpenVinoArmorAsyncDetector {
   int roi_size_ = 320;
   std::string resolved_device_;
   std::vector<std::string> class_names_;
+  DeviceCompileReport compile_report_;
 };
 
 }  // namespace radar

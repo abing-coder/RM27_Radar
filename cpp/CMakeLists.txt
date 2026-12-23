@@ -44,6 +44,11 @@ set(RADAR_SOURCES
   src/config.cpp
   src/projection_anchor.cpp
   src/npy_loader.cpp
+  src/ov_runtime.cpp
+  src/roi_scheduler.cpp
+  src/async_pipeline.cpp
+  src/session_writer.cpp
+  src/runtime_control.cpp
   src/openvino_detector.cpp
   src/vehicle_color.cpp
   src/kalman.cpp
@@ -408,3 +413,45 @@ target_compile_options(test_h0_identity_handoff_cpp PRIVATE
 )
 add_test(NAME h0_identity_handoff_enabled COMMAND test_h0_identity_handoff_cpp --mode enabled)
 add_test(NAME h0_identity_handoff_default_off COMMAND test_h0_identity_handoff_cpp --mode default_off)
+
+if(TARGET nlohmann_json::nlohmann_json)
+  add_executable(test_v1_runtime_and_pipeline_cpp
+    tests/test_v1_runtime_and_pipeline_cpp.cpp
+    src/ov_runtime.cpp
+    src/roi_scheduler.cpp
+    src/async_pipeline.cpp
+    src/session_writer.cpp
+    src/runtime_control.cpp
+    src/tracker.cpp
+    src/kalman.cpp
+    src/blind_zone.cpp
+    src/config.cpp
+    src/projection_anchor.cpp
+  )
+  target_include_directories(test_v1_runtime_and_pipeline_cpp PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${OpenCV_INCLUDE_DIRS}
+  )
+  target_link_libraries(test_v1_runtime_and_pipeline_cpp PRIVATE
+    openvino::runtime
+    ${OpenCV_LIBS}
+    Eigen3::Eigen
+    yaml-cpp
+    nlohmann_json::nlohmann_json
+    pthread
+  )
+  target_compile_definitions(test_v1_runtime_and_pipeline_cpp PRIVATE
+    RADAR_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/.."
+  )
+  target_compile_options(test_v1_runtime_and_pipeline_cpp PRIVATE
+    -Wall -Wextra -Wno-unused-parameter
+    $<$<CONFIG:Release>:-O3>
+  )
+  if(RADAR_RPATHS)
+    set_target_properties(test_v1_runtime_and_pipeline_cpp PROPERTIES
+      BUILD_RPATH "${RADAR_RPATHS}"
+      INSTALL_RPATH "${RADAR_RPATHS}"
+    )
+  endif()
+  add_test(NAME v1_runtime_and_pipeline COMMAND test_v1_runtime_and_pipeline_cpp)
+endif()
