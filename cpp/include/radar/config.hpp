@@ -84,6 +84,10 @@ struct RadarConfig {
     int max_unverified_low_conf_frames = 3;
     double reacq_stale_evidence_s = 1.0;
     bool filter_unconfirmable_confirmed_when_stale = false;
+    // H3 opt-in multi-frame out-of-roster contradiction guard (default OFF)
+    bool revoke_on_out_of_roster_conflict = false;
+    int out_of_roster_conflict_min_frames = 5;
+    double out_of_roster_holder_stale_s = 1.5;
   } identity;
 
   struct {

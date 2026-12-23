@@ -88,6 +88,12 @@ int main(int argc, char** argv) try {
   id_opts.reacq_stale_evidence_s = jget<double>(ocfg, "reacq_stale_evidence_s", 1.0);
   id_opts.filter_unconfirmable_confirmed_when_stale =
       jget<bool>(ocfg, "filter_unconfirmable_confirmed_when_stale", false);
+  id_opts.revoke_on_out_of_roster_conflict =
+      jget<bool>(ocfg, "revoke_on_out_of_roster_conflict", false);
+  id_opts.out_of_roster_conflict_min_frames =
+      jget<int>(ocfg, "out_of_roster_conflict_min_frames", 5);
+  id_opts.out_of_roster_holder_stale_s =
+      jget<double>(ocfg, "out_of_roster_holder_stale_s", 1.5);
 
   IdentityManager ids({"B1", "B3", "B4", "B7", "R1", "R3", "R4", "R7"},
                       jget<double>(ocfg, "decay", 0.85),
@@ -276,10 +282,18 @@ int main(int argc, char** argv) try {
       ids.begin_frame(decay, seq);
       for (const auto& t : row.at("tracks")) {
         for (const auto& a : t.at("armors")) {
-          if (!a.at("in_roster").get<bool>() || !a.at("color_committed").get<bool>()) continue;
+          if (!a.at("color_committed").get<bool>()) continue;
+          const std::string rlbl = a.at("resolved_label").get<std::string>();
+          if (!a.at("in_roster").get<bool>()) {
+            if (!rlbl.empty()) {
+              ids.add_out_of_roster_evidence(
+                  t.at("track_id"), rlbl, rlbl[0], seq, ts);
+            }
+            continue;
+          }
           ArmorEvidence ev{};
           ev.track_id = t.at("track_id");
-          ev.label = a.at("resolved_label").get<std::string>();
+          ev.label = rlbl;
           ev.confidence = a.at("confidence");
           ev.color_committed = true;
           ids.add_evidence(ev, seq, ts);
@@ -330,6 +344,7 @@ int main(int argc, char** argv) try {
         Point2d proj_xy;
         bool armor_queried = false;
         std::vector<std::pair<std::string, double>> armors;
+        std::vector<std::string> oor_armors;
       };
       std::vector<SrcTrackInfo> src_tracks;
       for (const auto& t : row.at("tracks")) {
@@ -344,8 +359,12 @@ int main(int argc, char** argv) try {
         }
         info.armor_queried = t.at("armor_queried").get<bool>();
         for (const auto& a : t.at("armors")) {
-          if (a.at("in_roster").get<bool>() && a.at("color_committed").get<bool>()) {
-            info.armors.emplace_back(a.at("resolved_label").get<std::string>(), a.at("confidence").get<double>());
+          if (!a.at("color_committed").get<bool>()) continue;
+          const std::string rlbl = a.at("resolved_label").get<std::string>();
+          if (a.at("in_roster").get<bool>()) {
+            info.armors.emplace_back(rlbl, a.at("confidence").get<double>());
+          } else if (!rlbl.empty()) {
+            info.oor_armors.push_back(rlbl);
           }
         }
         src_tracks.push_back(std::move(info));
@@ -361,6 +380,7 @@ int main(int argc, char** argv) try {
       constexpr double kUnmatchedCost = 0.5001;
       constexpr double kInfeasibleCost = 10.0;
       std::vector<std::tuple<int, std::string, double>> pending_evs;
+      std::vector<std::pair<int, std::string>> pending_oor;
       std::set<size_t> matched_src;
       std::set<size_t> matched_obs;
       if (!obs_tracks.empty() && !src_tracks.empty()) {
@@ -392,6 +412,9 @@ int main(int argc, char** argv) try {
               committed_colors[tr->track_id] = lbl[0];
             }
           }
+          for (const auto& olbl : info.oor_armors) {
+            pending_oor.emplace_back(tr->track_id, olbl);
+          }
         }
       }
       unmatched_replay_tracks += static_cast<int>(obs_tracks.size() - matched_obs.size());
@@ -410,6 +433,9 @@ int main(int argc, char** argv) try {
         ev.confidence = conf;
         ev.color_committed = true;
         ids.add_evidence(ev, seq, ts);
+      }
+      for (const auto& [tid, olbl] : pending_oor) {
+        if (!olbl.empty()) ids.add_out_of_roster_evidence(tid, olbl, olbl[0], seq, ts);
       }
       std::map<int, IdentityAssignDebug> dbg;
       auto assigned = ids.assign(tracks, positions, &dbg, &committed_colors, ts);

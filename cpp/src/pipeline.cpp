@@ -86,11 +86,18 @@ RadarVisionPipeline::RadarVisionPipeline(const RadarConfig& cfg)
   id_opts.reacq_stale_evidence_s = cfg.identity.reacq_stale_evidence_s;
   id_opts.filter_unconfirmable_confirmed_when_stale =
       cfg.identity.filter_unconfirmable_confirmed_when_stale;
+  id_opts.revoke_on_out_of_roster_conflict =
+      cfg.identity.revoke_on_out_of_roster_conflict;
+  id_opts.out_of_roster_conflict_min_frames =
+      cfg.identity.out_of_roster_conflict_min_frames;
+  id_opts.out_of_roster_holder_stale_s =
+      cfg.identity.out_of_roster_holder_stale_s;
   if (cfg.vehicle_tracker.restrict_lost_low_conf_reacq ||
       cfg.identity.per_label_freshness ||
       cfg.identity.release_stale_on_challenger ||
       cfg.identity.revoke_unverified_reacq ||
       cfg.identity.filter_unconfirmable_confirmed_when_stale ||
+      cfg.identity.revoke_on_out_of_roster_conflict ||
       cfg.armor_roi.priority_reacq_budget > 0 ||
       cfg.vehicle_tracker.low_conf_position_keep_max_cost > 0.0 ||
       cfg.vehicle_color.compact_pair_window_enabled) {
@@ -566,6 +573,10 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
       }
 
       if (dv_suppress || !in_roster) {
+        if (!dv_suppress && !in_roster && committed && !resolved_label.empty()) {
+          identity_->add_out_of_roster_evidence(
+              tid, resolved_label, resolved_label[0], frame_index_, timestamp);
+        }
         continue;
       }
       if (committed) {

@@ -132,6 +132,8 @@ struct IdentityTrackState {
   std::map<std::string, std::vector<std::pair<int, double>>> label_recent_frames;
   int reacq_empty_queries = 0;
   std::vector<IdentityVote> history_votes;
+  // H3 out-of-roster contradiction frames (per raw out-of-roster label -> [(frame_idx, ts)]).
+  std::map<std::string, std::vector<std::pair<int, double>>> oor_recent_frames;
 
   std::map<std::string, double> probabilities() const;
   std::map<std::string, double> effective_probabilities(double prior = 0.0) const;
@@ -170,6 +172,10 @@ struct IdentityOptions {
   int max_unverified_low_conf_frames = 3;
   double reacq_stale_evidence_s = 1.0;
   bool filter_unconfirmable_confirmed_when_stale = false;
+  // H3 opt-in multi-frame out-of-roster contradiction guard (default OFF; never publishes R2/etc.).
+  bool revoke_on_out_of_roster_conflict = false;
+  int out_of_roster_conflict_min_frames = 5;
+  double out_of_roster_holder_stale_s = 1.5;
 };
 
 struct IdentityAssignDebug {
@@ -235,6 +241,11 @@ class IdentityManager {
   const IdentityOptions& options() const { return options_; }
   void begin_frame(const std::vector<int>& track_ids, int frame_idx = -1);
   void add_evidence(const ArmorEvidence& evidence, int frame_idx = -1, double timestamp_s = -1.0);
+  void add_out_of_roster_evidence(int track_id,
+                                  const std::string& raw_label,
+                                  char committed_color,
+                                  int frame_idx = -1,
+                                  double timestamp_s = -1.0);
   bool has_confirmed_identity(int track_id) const {
     auto it = track_states_.find(track_id);
     return it != track_states_.end() && !it->second.confirmed_label.empty();

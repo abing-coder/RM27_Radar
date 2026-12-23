@@ -444,6 +444,7 @@ void IdentityManager::revoke_label(int tid,
       st.history_votes.end());
   st.label_recent_frames.erase(label);
   st.fresh_labels.erase(label);
+  st.oor_recent_frames.clear();
   if (st.confirmed_label == label) {
     st.confirmed_label.clear();
   }
@@ -545,6 +546,35 @@ void IdentityManager::add_evidence(const ArmorEvidence& evidence, int frame_idx,
     st.label_evidence_frames[evidence.label] += 1;
     st.label_last_frame[evidence.label] = ef;
   }
+}
+
+void IdentityManager::add_out_of_roster_evidence(int track_id,
+                                                 const std::string& raw_label,
+                                                 char committed_color,
+                                                 int frame_idx,
+                                                 double timestamp_s) {
+  if (!options_.revoke_on_out_of_roster_conflict) return;
+  if (raw_label.empty()) return;
+  if (committed_color != 'R' && committed_color != 'B') return;
+  if (raw_label[0] != committed_color) return;
+  if (std::find(class_names_.begin(), class_names_.end(), raw_label) != class_names_.end()) {
+    return;
+  }
+  auto& st = state_for(track_id);
+  const int ef = (frame_idx >= 0) ? frame_idx : current_frame_idx_;
+  if (frame_idx >= 0) {
+    current_frame_idx_ = std::max(current_frame_idx_, frame_idx);
+  }
+  const double ts_val = (timestamp_s >= 0.0 && std::isfinite(timestamp_s)) ? timestamp_s : -1.0;
+  auto& recent = st.oor_recent_frames[raw_label];
+  for (auto& [rf, rt] : recent) {
+    if (rf == ef) {
+      if (ts_val >= 0.0) rt = ts_val;
+      return;
+    }
+  }
+  recent.emplace_back(ef, ts_val);
+  if (recent.size() > 32) recent.erase(recent.begin());
 }
 
 bool IdentityManager::confirmable_for_label(const IdentityTrackState& st,
@@ -785,6 +815,50 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
           revoke_label(tid, st, rev_lbl, current_frame_idx_, timestamp);
           st.reacq_empty_queries = 0;
           best_gate_reason[tid] = "unverified_low_conf_reacq";
+        }
+      }
+    }
+    if (options_.revoke_on_out_of_roster_conflict && !st.confirmed_label.empty()) {
+      const std::string& cur_lbl = st.confirmed_label;
+      const bool has_fresh_cur = (st.fresh_labels.count(cur_lbl) > 0);
+      if (!has_fresh_cur && timestamp >= 0.0 && std::isfinite(timestamp)) {
+        bool has_age = false;
+        double last_t = -1.0;
+        if (options_.per_label_freshness) {
+          if (auto lit = st.label_last_time_s.find(cur_lbl); lit != st.label_last_time_s.end()) {
+            last_t = lit->second;
+            has_age = true;
+          }
+        } else if (st.has_last_evidence_time) {
+          last_t = st.last_evidence_time_s;
+          has_age = true;
+        }
+        const bool stale_enough =
+            has_age && (timestamp >= last_t) &&
+            ((timestamp - last_t) + 1e-9 >= options_.out_of_roster_holder_stale_s);
+        if (stale_enough) {
+          int last_in_f = -1;
+          if (auto fit = st.label_last_frame.find(cur_lbl); fit != st.label_last_frame.end()) {
+            last_in_f = fit->second;
+          }
+          int rev_f = -1;
+          if (auto rit = st.revoked_at_frame.find(cur_lbl); rit != st.revoked_at_frame.end()) {
+            rev_f = rit->second;
+          }
+          const int min_f = std::max(last_in_f, rev_f);
+          std::set<int> distinct_oor;
+          for (const auto& [olbl, vec] : st.oor_recent_frames) {
+            if (olbl.empty() || cur_lbl.empty() || olbl[0] != cur_lbl[0]) continue;
+            for (const auto& [of, ot] : vec) {
+              (void)ot;
+              if (of > min_f) distinct_oor.insert(of);
+            }
+          }
+          if (static_cast<int>(distinct_oor.size()) >=
+              std::max(1, options_.out_of_roster_conflict_min_frames)) {
+            revoke_label(tid, st, cur_lbl, current_frame_idx_, timestamp);
+            best_gate_reason[tid] = "out_of_roster_conflict";
+          }
         }
       }
     }
