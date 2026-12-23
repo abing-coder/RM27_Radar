@@ -210,3 +210,31 @@ def test_r0_cpp_rejects_bad_video_seek_corrupt_and_early_eof(tmp_path: Path) -> 
     # 4. Early EOF before requested --frames must fail.
     r_eof = run_case("early_eof", str(tiny), 0, 10)
     assert r_eof.returncode != 0, f"early EOF must fail, got rc=0: {r_eof.stdout}"
+
+
+@pytest.mark.parametrize("change", [
+    {"state": "occlusion_hold"}, {"state": "blind_prediction"},
+    {"valid": False}, {"position_cm": None},
+])
+def test_require_measured_excludes_non_measurements(tmp_path, capsys, change):
+    row = _make_positive_row(1, src_idx=1500, ts_ns=150_000_000_000)
+    row["targets"]["R1"].update(change)
+    path = _write_jsonl(tmp_path / "no_measurement.jsonl", [row])
+    args = [str(path), str(path), "--json"]
+    assert cmp_out.main(args + ["--require-positive"]) == 0
+    legacy = json.loads(capsys.readouterr().out)
+    assert legacy["positive_slots_a"] == 1
+    assert legacy["measured_slots_a"] == 0
+    assert cmp_out.main(args + ["--require-measured"]) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "NO_MEASURED_SAMPLES"
+
+
+def test_require_measured_mixed_states(tmp_path, capsys):
+    row = _make_positive_row(1, src_idx=1500, ts_ns=150_000_000_000)
+    row["targets"]["B1"] = dict(row["targets"]["R1"], state="occlusion_hold")
+    path = _write_jsonl(tmp_path / "mixed.jsonl", [row])
+    assert cmp_out.main([str(path), str(path), "--require-measured", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["positive_slots_a"] == report["positive_slots_b"] == 2
+    assert report["measured_slots_a"] == report["measured_slots_b"] == 1
+    assert report["has_measured_samples"] is True
