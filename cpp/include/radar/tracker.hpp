@@ -185,12 +185,19 @@ struct IdentityAssignDebug {
   double best_prob = 0.0;
   double margin = 0.0;
   std::string reject_reason;
+  int prev_slot_track_id = -1;
+  int prev_filter_track_id = -1;
+  bool filter_reset_triggered = false;
+  std::string handoff_reason;
 };
 
 struct IdentitySlot {
   std::string name;
   WorldKalman world_filter;
   std::optional<int> track_id;
+  // Tracks which vehicle track currently owns world_filter / display / blind state.
+  // Intentionally NOT cleared by revoke_label so a subsequent handoff still detects track switch.
+  std::optional<int> filter_track_id;
   std::optional<double> last_measured_time;
   std::optional<Point2d> last_display_xy;
   double confidence = 0.0;
@@ -202,6 +209,7 @@ struct IdentitySlot {
   void clear() {
     world_filter.reset_keep_config();
     track_id.reset();
+    filter_track_id.reset();
     last_measured_time.reset();
     last_display_xy.reset();
     confidence = 0.0;
@@ -281,7 +289,8 @@ class IdentityManager {
                          char committed_color = '\0',
                          double timestamp = -1.0,
                          std::string* gate_reason = nullptr,
-                         bool ignore_slot_world_distance = false);
+                         bool ignore_slot_world_distance = false,
+                         bool suppress_holder_bonuses = false);
 
   std::vector<std::string> class_names_;
   double decay_;
