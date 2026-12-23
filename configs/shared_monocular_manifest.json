@@ -51,6 +51,7 @@
     "cpp/tests/test_t0_identity_reacquisition_cpp.cpp",
     "cpp/tests/test_u0_identity_recovery_cpp.cpp",
     "cpp/tests/test_u3_color_and_reacq_cpp.cpp",
+    "cpp/tests/test_h0_identity_handoff_cpp.cpp",
     "python/calibration_solver.py",
     "python/launch_policy.py",
     "python/preflight_check.py",
