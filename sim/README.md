@@ -4,6 +4,23 @@
 
 ---
 
+## V1.0 流水调度、逐帧时序日志与控制台集成
+
+- **`scripts/sim_radar.sh` 新增透传参数**：`--schedule {serial|pipeline}`（默认 `serial`）与 `--timeline-jsonl PATH`（记录帧级 `img→avail`、`overlap`、`inflight_peak` 等时序字段）。
+- **控制台第 4 页签（仿真与对照）**：`bash scripts/start_launcher.sh` 默认只读加载 `configs/offline_video_template.yaml`，不改动受控 YAML；在仿真分支第 4 页签可直接选择阵营、`--schedule` 与 `ros2` 源进行仿真启动和结果查看。
+- **Gazebo `pipeline` 4 组实测（开发机 i9-14900HX 纯 CPU，Native GL `RM27_HEADLESS_NATIVE_GL=1 RM27_GZ_CLOCK_RATE=100.0`，`match_2027` + `rm27_s98_hd`，默认 `identity=off`）**：
+
+| 用例 | 帧数 | N / G / M / P / K | `ge160` | 均值 / P95 (cm) | `img→avail_sim` (ms) | `stale` | `overlap` / `peak` | C++ 耗时 (FPS) | 4.8 Hz 规则回放 |
+|---|---:|---|---:|---|---:|---:|---|---:|---|
+| 蓝方冻结 `frz_B` | 60 | 480 / 365 / 172 / 121 / 121 | 0 | 31.86 / 58.31 | 127.67 / 165.0 | 0 | 0/60 / 1 | 79.6 ms (12.57) | — |
+| 红方冻结 `frz_R` | 60 | 480 / 480 / 116 / 116 / 116 | 0 | 37.95 / 45.54 | 139.58 / 165.0 | 0 | 0/60 / 1 | 88.7 ms (11.27) | — |
+| 蓝方巡逻 `pat_B` | 650 | 5200 / 4222 / 1636 / 1350 / 460 | 795 | 293.53 / 581.88 | 130.93 / 155.0 | 2 | 1/650 / 2 | 78.7 ms (12.70) | `tx=652/783, stale=131, drop=0, vuln=82.29 s, unlock=1` |
+| 红方巡逻 `pat_R` | 650 | 5200 / 4219 / 1360 / 1095 / 456 | 612 | 283.88 / 789.64 | 133.43 / 165.0 | 0 | 0/650 / 1 | 83.6 ms (11.96) | `tx=699/860, stale=161, drop=0, vuln=26.75 s, unlock=0` |
+
+- **默认值保留 `serial`**：开发机无独立 `iGPU`/`NPU`，双 OpenVINO 线程共享 CPU 核心发生争用（基准矩阵 `cpu_cpu_serial_p16` 10.07 FPS vs `cpu_cpu_pipeline_p16` 7.47 FPS；Gazebo `img→avail_sim` 由 H4 `serial` 的 55–65 ms 升至 128–140 ms）；同时 Gazebo 相机出帧间隔（100–250 ms）大于推理耗时（79–89 ms），未形成队列重叠（`overlap=0–1/650`）。待 NUC 225H 实机核验独立 `iGPU`/`NPU` 后再决定切换 `pipeline`。详表见 [RM27_V1_DELIVERY_REPORT.md](../docs/RM27_V1_DELIVERY_REPORT.md)。
+
+---
+
 ## H0–H5 仿真时效排查与 36 组在线复测
 
 H4 使用开发机 CPU 推理和 Native GL 渲染，按敌方有效实测配对加权，默认组 9.88 cm，候选组 5.70 cm。约两成预期槽位没有合格真值。红方部分场景退化，增强开关仍默认关闭。统计口径见完整报告 5.4。

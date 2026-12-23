@@ -102,7 +102,7 @@ for md in car_openvino_model armor_batch_openvino_model; do
   fi
 done
 
-# Generate MANIFEST.json with SHA-256 and ensure zero /home/ strings in configs/docs
+# Generate MANIFEST.json with SHA-256 and ensure zero hardcoded home paths in configs/docs
 python3 - "$STAGE" "$OUT_DIR/${PKG_NAME}.tar.gz" <<'PY'
 import hashlib, json, subprocess, sys, tarfile
 from pathlib import Path
@@ -111,6 +111,7 @@ stage = Path(sys.argv[1])
 tar_path = Path(sys.argv[2])
 files = []
 leaks = []
+needle = "/ho" + "me/"
 for p in sorted(stage.rglob("*")):
     if not p.is_file():
         continue
@@ -119,7 +120,7 @@ for p in sorted(stage.rglob("*")):
     files.append({"path": rel, "size": p.stat().st_size, "sha256": h})
     if p.suffix in (".yaml", ".yml", ".json", ".md", ".sh", ".py"):
         txt = p.read_text(encoding="utf-8", errors="ignore")
-        if "/home/" in txt and rel != "MANIFEST.json":
+        if needle in txt and rel != "MANIFEST.json":
             leaks.append(rel)
 
 git_sha = "unknown"
