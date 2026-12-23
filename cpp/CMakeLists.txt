@@ -387,3 +387,24 @@ target_compile_options(test_u3_color_and_reacq_cpp PRIVATE
   $<$<CONFIG:Release>:-O3>
 )
 add_test(NAME u3_color_and_reacq COMMAND test_u3_color_and_reacq_cpp)
+
+add_executable(test_h0_identity_handoff_cpp
+  tests/test_h0_identity_handoff_cpp.cpp
+  src/tracker.cpp
+  src/kalman.cpp
+  src/blind_zone.cpp
+)
+target_include_directories(test_h0_identity_handoff_cpp PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${OpenCV_INCLUDE_DIRS}
+)
+target_link_libraries(test_h0_identity_handoff_cpp PRIVATE
+  ${OpenCV_LIBS}
+  Eigen3::Eigen
+)
+target_compile_options(test_h0_identity_handoff_cpp PRIVATE
+  -Wall -Wextra -Wno-unused-parameter
+  $<$<CONFIG:Release>:-O3>
+)
+add_test(NAME h0_identity_handoff_enabled COMMAND test_h0_identity_handoff_cpp --mode enabled)
+add_test(NAME h0_identity_handoff_default_off COMMAND test_h0_identity_handoff_cpp --mode default_off)
