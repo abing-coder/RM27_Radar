@@ -358,7 +358,7 @@ void test_regression_no_single_vote_or_stale_resurrection(bool enabled_mode) {
 //    no duplicate assignment, and filter resets cleanly once.
 void test_multi_challenger_contention(bool enabled_mode) {
   if (!enabled_mode) return;
-  IdentityManager ids({"R1"}, 0.85, 0.60, 0.15, 2, 5, make_enabled_opts(true));
+  IdentityManager ids({"R1", "R3"}, 0.85, 0.60, 0.15, 2, 5, make_enabled_opts(true));
   VehicleTrack t1{}, t2{}, t3{};
   t1.track_id = 1; t2.track_id = 2; t3.track_id = 3;
   t1.state = t2.state = t3.state = TrackState::CONFIRMED;
@@ -375,7 +375,9 @@ void test_multi_challenger_contention(bool enabled_mode) {
     ids.begin_frame({1, 2, 3}, i);
     if (i <= 2) ids.add_evidence(make_ev(1, "R1", 0.95), i, ts);
     if (i >= 19) {
+      // Give T2 a tiny competing R3 vote so T3 unambiguously has higher normalized R1 probability.
       ids.add_evidence(make_ev(2, "R1", 0.90), i, ts);
+      ids.add_evidence(make_ev(2, "R3", 0.08), i, ts);
       ids.add_evidence(make_ev(3, "R1", 0.98), i, ts);
     }
     auto a = ids.assign(tracks, xy, nullptr, nullptr, ts);

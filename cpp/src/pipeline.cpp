@@ -704,6 +704,7 @@ AlgorithmFrameResult RadarVisionPipeline::process(const cv::Mat& frame,
     if (measured) {
       const Point2d raw_pos = *tr->world_measurement;
       Point2d pos = slot.world_filter.update(raw_pos, timestamp);
+      slot.filter_track_id = tr->track_id;
       slot.last_measured_time = timestamp;
       tout.observed_at = timestamp;
       tout.data_age_s = 0.0;

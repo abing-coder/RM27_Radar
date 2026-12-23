@@ -162,7 +162,9 @@ int main(int argc, char** argv) try {
     json measured = json::object();
     json track_boxes = json::object();
     json track_xy = json::object();
+    json filtered_xy = json::object();
     json reject_reasons = json::object();
+    json handoff_events = json::array();
 
     if (mode == "identity_only") {
       std::map<int, VehicleTrack> storage;
@@ -293,16 +295,26 @@ int main(int argc, char** argv) try {
         auto it = assigned.find(name);
         if (it != assigned.end() && positions.count(it->second->track_id)) {
           int tid = it->second->track_id;
-          slot.world_filter.update(positions.at(tid), ts);
+          const Point2d fpos = slot.world_filter.update(positions.at(tid), ts);
+          slot.filter_track_id = tid;
           slot.last_measured_time = ts;
           measured[name] = tid;
           track_xy[name] = json::array({positions.at(tid).x, positions.at(tid).y});
+          filtered_xy[name] = json::array({fpos.x, fpos.y});
         } else if (slot.world_filter.initialized()) {
           slot.world_filter.predict(ts);
         }
       }
       for (const auto& [tid, d] : dbg) {
         if (!d.reject_reason.empty()) reject_reasons[std::to_string(tid)] = d.reject_reason;
+        if (d.filter_reset_triggered || !d.handoff_reason.empty()) {
+          handoff_events.push_back({{"track_id", tid},
+                                    {"prev_slot_track_id", d.prev_slot_track_id},
+                                    {"prev_filter_track_id", d.prev_filter_track_id},
+                                    {"filter_reset_triggered", d.filter_reset_triggered},
+                                    {"handoff_reason", d.handoff_reason},
+                                    {"confirmed_after", d.confirmed_after}});
+        }
       }
     } else if (mode == "tracker_replay") {
       auto tracks = tracker.update(raw_dets, ts);
@@ -405,16 +417,26 @@ int main(int argc, char** argv) try {
         auto it = assigned.find(name);
         if (it != assigned.end() && positions.count(it->second->track_id)) {
           int tid = it->second->track_id;
-          slot.world_filter.update(positions.at(tid), ts);
+          const Point2d fpos = slot.world_filter.update(positions.at(tid), ts);
+          slot.filter_track_id = tid;
           slot.last_measured_time = ts;
           measured[name] = tid;
           track_xy[name] = json::array({positions.at(tid).x, positions.at(tid).y});
+          filtered_xy[name] = json::array({fpos.x, fpos.y});
         } else if (slot.world_filter.initialized()) {
           slot.world_filter.predict(ts);
         }
       }
       for (const auto& [tid, d] : dbg) {
         if (!d.reject_reason.empty()) reject_reasons[std::to_string(tid)] = d.reject_reason;
+        if (d.filter_reset_triggered || !d.handoff_reason.empty()) {
+          handoff_events.push_back({{"track_id", tid},
+                                    {"prev_slot_track_id", d.prev_slot_track_id},
+                                    {"prev_filter_track_id", d.prev_filter_track_id},
+                                    {"filter_reset_triggered", d.filter_reset_triggered},
+                                    {"handoff_reason", d.handoff_reason},
+                                    {"confirmed_after", d.confirmed_after}});
+        }
       }
     } else {
       throw std::runtime_error("unknown mode: " + mode);
@@ -426,6 +448,8 @@ int main(int argc, char** argv) try {
                     {"image_stamp_ns", row.at("image_stamp_ns")},
                     {"measured", measured},
                     {"track_xy", track_xy},
+                    {"filtered_xy", filtered_xy},
+                    {"handoff_events", handoff_events},
                     {"unknown_conf_matches", unknown_conf_matches},
                     {"reject_reasons", reject_reasons}};
     if (mode == "tracker_replay") {

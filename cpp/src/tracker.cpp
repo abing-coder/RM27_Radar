@@ -649,7 +649,8 @@ double IdentityManager::assignment_cost(const VehicleTrack& track,
                                         char committed_color,
                                         double timestamp,
                                         std::string* gate_reason,
-                                        bool ignore_slot_world_distance) {
+                                        bool ignore_slot_world_distance,
+                                        bool suppress_holder_bonuses) {
   auto& st = state_for(track.track_id);
   if ((options_.revoke_unverified_reacq || options_.per_label_freshness) &&
       st.revoked_at_frame.count(class_name)) {
@@ -706,8 +707,10 @@ double IdentityManager::assignment_cost(const VehicleTrack& track,
   const double prior = std::max(0.0, options_.evidence_strength_prior);
   double prob = std::max(st.effective_probability(class_name, prior), 1e-6);
   double cost = -std::log(prob);
-  if (st.confirmed_label == class_name) cost -= 0.8;
-  if (slot.track_id.has_value() && *slot.track_id == track.track_id) cost -= 0.6;
+  if (!suppress_holder_bonuses) {
+    if (st.confirmed_label == class_name) cost -= 0.8;
+    if (slot.track_id.has_value() && *slot.track_id == track.track_id) cost -= 0.6;
+  }
   if (!ignore_slot_world_distance && world_position.has_value() && slot.world_filter.initialized()) {
     Point2d sp = slot.world_filter.position();
     double dist = std::hypot(world_position->x - sp.x, world_position->y - sp.y);
@@ -742,8 +745,8 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
   std::vector<std::vector<double>> costs(n, std::vector<double>(m + n, options_.unmatched_cost));
   std::map<int, std::string> best_gate_reason;
   std::set<std::string> challenged_labels;
+  std::map<std::string, std::set<int>> challenged_holders;
   std::map<std::string, std::set<int>> verified_challengers;
-  std::set<std::pair<int, std::string>> demoted_holder_pairs;
   std::map<int, VehicleTrack*> elig_by_id;
   for (VehicleTrack* t : eligible) elig_by_id[t->track_id] = t;
 
@@ -855,6 +858,10 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
         if (!confirmable_for_label(cst, cname)) continue;
         std::optional<Point2d> cwp;
         if (auto wit = world_positions.find(ctid); wit != world_positions.end()) cwp = wit->second;
+        if (!tr->observed || !cwp.has_value()) {
+          if (!best_gate_reason.count(ctid)) best_gate_reason[ctid] = "challenger_no_projection";
+          continue;
+        }
         std::string greason;
         if (assignment_cost(*tr, cname, cwp, ccol, timestamp, &greason,
                             /*ignore_slot_world_distance=*/true) >= 1e5) {
@@ -864,14 +871,10 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
         verified_c.insert(ctid);
       }
       if (!verified_c.empty()) {
+        // H1: defer revoke_label until AFTER Hungarian assignment confirms a winner takes cname.
         challenged_labels.insert(cname);
+        challenged_holders[cname] = holder_tids;
         verified_challengers[cname] = std::move(verified_c);
-        for (int htid : holder_tids) {
-          auto& hst = state_for(htid);
-          revoke_label(htid, hst, cname, current_frame_idx_, timestamp);
-          demoted_holder_pairs.emplace(htid, cname);
-          best_gate_reason[htid] = "stale_holder_challenged";
-        }
       }
     }
   }
@@ -898,13 +901,17 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
 
     for (int j = 0; j < m; ++j) {
       const std::string& cname = class_names_[j];
-      if (demoted_holder_pairs.count({tid, cname})) {
-        costs[i][j] = 1e6;
-        continue;
-      }
+      const bool is_challenged_holder =
+          (challenged_holders.count(cname) > 0 && challenged_holders.at(cname).count(tid) > 0);
       std::string greason;
       const bool ignore_dist = (challenged_labels.count(cname) > 0);
-      costs[i][j] = assignment_cost(*eligible[i], cname, wp, ccol, timestamp, &greason, ignore_dist);
+      costs[i][j] = assignment_cost(*eligible[i], cname, wp, ccol, timestamp, &greason,
+                                    ignore_dist, /*suppress_holder_bonuses=*/is_challenged_holder);
+      if (is_challenged_holder && costs[i][j] < 1e5) {
+        // Modest penalty (< unmatched_cost=1.4) so verified challenger wins cname,
+        // while stale holder stays eligible if challenger is pulled to another class.
+        costs[i][j] += 0.65;
+      }
       if (!greason.empty() && cname == top_cname) {
         best_gate_reason[tid] = greason;
       }
@@ -961,14 +968,25 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
         (verified_challengers.count(cname) > 0 && verified_challengers.at(cname).count(tid) > 0);
     const bool slot_owned_by_other =
         (slots_[cname].track_id.has_value() && *slots_[cname].track_id != tid);
+    const bool has_valid_proj = (world_positions.count(tid) > 0);
+    const bool owner_still_measurable =
+        slot_owned_by_other &&
+        elig_by_id.count(*slots_[cname].track_id) > 0 &&
+        world_positions.count(*slots_[cname].track_id) > 0;
 
     std::string dbg_reject;
+    std::string handoff_reason;
+    bool filter_reset_triggered = false;
+    const int prev_slot_tid = slots_[cname].track_id.has_value() ? *slots_[cname].track_id : -1;
+    const int prev_filter_tid = slots_[cname].filter_track_id.has_value() ? *slots_[cname].filter_track_id : -1;
+
     if (st.confirmed_label == cname) {
       st.candidate_label.clear();
       st.candidate_count = 0;
-    } else if (is_verified_challenger && valid_ev) {
-      // U2: challenger already accumulated >= max(challenger_min_frames, confirm_hits_)
-      // distinct recent fresh capture frames and passed all 5 verification checks.
+    } else if (options_.release_stale_on_challenger && !has_valid_proj && owner_still_measurable) {
+      dbg_reject = "challenger_no_projection";
+    } else if (is_verified_challenger && valid_ev && has_valid_proj) {
+      // U2/H1: challenger passed all checks + projection + final 1-to-1 Hungarian assignment.
       st.confirmed_label = cname;
       st.candidate_label.clear();
       st.candidate_count = 0;
@@ -979,6 +997,7 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
       st.post_revoke_last_frame.erase(cname);
       st.post_revoke_scores.erase(cname);
       dbg_reject = "challenger_takeover";
+      handoff_reason = "challenger_takeover";
     } else if (is_revoked && valid_ev) {
       // U1: post-revocation reconfirmation requires confirm_hits_ DISTINCT capture frames
       // strictly after the revocation boundary; empty/duplicate frames cannot advance.
@@ -1042,6 +1061,20 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
     }
 
     if (st.confirmed_label == cname) {
+      // H1: revoke stale challenged holders ONLY NOW that tid actually won cname.
+      if (is_verified_challenger && challenged_holders.count(cname) > 0) {
+        for (int htid : challenged_holders.at(cname)) {
+          if (htid == tid) continue;
+          auto& hst = state_for(htid);
+          revoke_label(htid, hst, cname, current_frame_idx_, timestamp);
+          if (out_debug) {
+            auto& hdbg = (*out_debug)[htid];
+            hdbg.confirmed_after = hst.confirmed_label;
+            hdbg.reject_reason = "stale_holder_challenged";
+            hdbg.handoff_reason = "evicted_by_challenger";
+          }
+        }
+      }
       st.confidence = prob;
       if (has_fresh && by_id.count(tid)) {
         by_id[tid]->reacq_unverified = false;
@@ -1055,21 +1088,32 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
       }
       auto& slot = slots_[cname];
       if (options_.reset_filter_on_track_switch) {
-        bool switched_track = slot.track_id.has_value() && (*slot.track_id != tid);
-        bool expired_gap = (timestamp >= 0.0 && slot.last_measured_time.has_value() &&
-                            (timestamp - *slot.last_measured_time) > options_.filter_reset_gap_s);
+        const bool switched_track =
+            (slot.track_id.has_value() && (*slot.track_id != tid)) ||
+            (slot.filter_track_id.has_value() && (*slot.filter_track_id != tid));
+        const bool expired_gap =
+            (timestamp >= 0.0 && slot.last_measured_time.has_value() &&
+             (timestamp - *slot.last_measured_time) > options_.filter_reset_gap_s);
         if (switched_track || expired_gap) {
           slot.world_filter.reset_keep_config();
+          slot.filter_track_id.reset();
           slot.last_measured_time.reset();
           slot.last_display_xy.reset();
           slot.guess_index.reset();
           slot.guess_started_at.reset();
           slot.blind_last_progress = 0.0;
           slot.blind_cache.clear();
+          filter_reset_triggered = true;
+          if (handoff_reason.empty()) {
+            handoff_reason = switched_track ? "track_switch_reset" : "expired_gap_reset";
+          }
         }
       }
       slot.track_id = tid;
       slot.confidence = prob;
+      if (has_valid_proj) {
+        slot.filter_track_id = tid;
+      }
     } else if (dbg_reject.empty()) {
       dbg_reject = "mismatch_kept_old_label";
     }
@@ -1083,6 +1127,10 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
       dbg.best_prob = prob;
       dbg.margin = margin;
       dbg.reject_reason = dbg_reject;
+      dbg.prev_slot_track_id = prev_slot_tid;
+      dbg.prev_filter_track_id = prev_filter_tid;
+      dbg.filter_reset_triggered = filter_reset_triggered;
+      dbg.handoff_reason = handoff_reason;
     }
   }
   return result;
