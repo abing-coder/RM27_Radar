@@ -38,6 +38,8 @@ SAVE_DIR=""
 MAX_FRAMES=""
 SIM_DIAG_SAVE_CROPS=false
 SIM_DIAG_NO_JPG=false
+SCHEDULE_MODE=""
+TIMELINE_JSONL=""
 RUN_DIR=""
 KEEP_RUN_DIR=false
 ROS_DOMAIN_ID_OVERRIDE=""
@@ -184,6 +186,14 @@ while [[ $# -gt 0 ]]; do
     --sim-diag-no-jpg)
       SIM_DIAG_NO_JPG=true
       shift
+      ;;
+    --schedule)
+      SCHEDULE_MODE="${2:-}"
+      shift 2
+      ;;
+    --timeline-jsonl)
+      TIMELINE_JSONL="${2:-}"
+      shift 2
       ;;
     --run-dir)
       RUN_DIR="${2:-}"
@@ -630,6 +640,8 @@ else
   fi
   if [[ -n "$SAVE_DIR" ]]; then VISION_ARGS+=(--save-dir "$SAVE_DIR"); fi
   if [[ -n "$MAX_FRAMES" ]]; then VISION_ARGS+=(--frames "$MAX_FRAMES"); fi
+  if [[ -n "$SCHEDULE_MODE" ]]; then VISION_ARGS+=(--schedule "$SCHEDULE_MODE"); fi
+  if [[ -n "$TIMELINE_JSONL" ]]; then VISION_ARGS+=(--timeline-jsonl "$TIMELINE_JSONL"); fi
   if [[ -n "$SIM_DIAG_DIR" ]]; then
     VISION_ARGS+=(--sim-diag-dir "$SIM_DIAG_DIR")
     if [[ "$SIM_DIAG_SAVE_CROPS" == true ]]; then
