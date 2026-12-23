@@ -41,8 +41,12 @@ struct FrameSource::Ros2Impl {
   uint64_t frame_seq = 0;
   uint64_t consumed_seq = 0;
   double latest_rx_mono_sec = 0.0;
+  int64_t latest_rx_sim_ns = -1;
   std::vector<int64_t> pending_clock_ns;
   std::atomic<int64_t> latest_clock_ns_atomic{-1};
+  std::atomic<uint64_t> clock_msg_count{0};
+  double first_clock_mono_sec = -1.0;
+  double last_clock_mono_sec = -1.0;
 #endif
 };
 
@@ -173,6 +177,7 @@ FrameSource::FrameSource(const RadarConfig& cfg) : cfg_(cfg) {
             impl->latest_msg = msg;
             impl->latest_rx_mono_sec = std::chrono::duration<double>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
+            impl->latest_rx_sim_ns = impl->latest_clock_ns_atomic.load(std::memory_order_relaxed);
             ++impl->frame_seq;
           }
           impl->cv.notify_one();
@@ -186,8 +191,13 @@ FrameSource::FrameSource(const RadarConfig& cfg) : cfg_(cfg) {
             if (!msg) return;
             const int64_t ns = ros_stamp_to_ns(msg->clock.sec, msg->clock.nanosec);
             if (ns < 0) return;
+            const double now_c = std::chrono::duration<double>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
             impl->latest_clock_ns_atomic.store(ns, std::memory_order_relaxed);
+            impl->clock_msg_count.fetch_add(1, std::memory_order_relaxed);
             std::lock_guard<std::mutex> lk(impl->mtx);
+            if (impl->first_clock_mono_sec < 0.0) impl->first_clock_mono_sec = now_c;
+            impl->last_clock_mono_sec = now_c;
             if (impl->pending_clock_ns.size() >= 128) {
               impl->pending_clock_ns.erase(impl->pending_clock_ns.begin());
             }
@@ -299,6 +309,9 @@ bool FrameSource::next_frame(cv::Mat& out_frame, FrameMeta* out_meta) {
       sensor_msgs::msg::Image::ConstSharedPtr msg;
       uint64_t rx_seq = 0;
       double rx_mono = 0.0;
+      int64_t rx_sim_ns = -1;
+      uint64_t c_count = 0;
+      double c_hz = 0.0;
       {
         std::unique_lock<std::mutex> lk(ros2_->mtx);
         if (!ros2_->cv.wait_for(lk, std::chrono::seconds(5), [this]() {
@@ -311,13 +324,25 @@ bool FrameSource::next_frame(cv::Mat& out_frame, FrameMeta* out_meta) {
         msg = ros2_->latest_msg;
         rx_seq = ros2_->frame_seq;
         rx_mono = ros2_->latest_rx_mono_sec;
+        rx_sim_ns = ros2_->latest_rx_sim_ns;
+        c_count = ros2_->clock_msg_count.load(std::memory_order_relaxed);
+        const double span_c = ros2_->last_clock_mono_sec - ros2_->first_clock_mono_sec;
+        if (c_count > 1 && span_c > 0.05) {
+          c_hz = static_cast<double>(c_count - 1) / span_c;
+        }
         ros2_->consumed_seq = ros2_->frame_seq;
       }
+      const double dec_t0 = steady_now();
       if (decode_ros2_image(msg, out_frame) && !out_frame.empty()) {
+        const double dec_ms = (steady_now() - dec_t0) * 1000.0;
         if (out_meta) {
           out_meta->rx_seq = rx_seq;
           out_meta->proc_seq = ++proc_seq_;
           out_meta->rx_mono_sec = rx_mono;
+          out_meta->rx_sim_stamp_ns = rx_sim_ns;
+          out_meta->decode_wall_ms = dec_ms;
+          out_meta->clock_hz_est = c_hz;
+          out_meta->clock_msg_count = c_count;
           out_meta->frame_id = msg->header.frame_id;
           const int64_t stamp_ns =
               ros_stamp_to_ns(msg->header.stamp.sec, msg->header.stamp.nanosec);

@@ -156,6 +156,7 @@ int main(int argc, char** argv) {
   std::string diag_jsonl_path;
   int debug_delay_ms = 0;
   bool sim_diag_save_crops = false;
+  bool sim_diag_no_jpg = false;
 
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
@@ -181,12 +182,14 @@ int main(int argc, char** argv) {
       debug_delay_ms = std::max(0, std::stoi(argv[++i]));
     } else if (arg == "--sim-diag-save-crops") {
       sim_diag_save_crops = true;
+    } else if (arg == "--sim-diag-no-jpg") {
+      sim_diag_no_jpg = true;
     } else if (arg == "--help" || arg == "-h") {
       std::cout << "Usage: " << argv[0]
                 << " [--config config.yaml] [--headless] [--frames N] [--save-dir DIR]"
                 << " [--sim-eval-topic TOPIC] [--sim-run-id ID] [--sim-diag-dir DIR]"
                 << " [--diag-jsonl PATH] [--debug-delay-ms N]"
-                << " [--sim-diag-save-crops] [--sim-dotmatrix-dir DIR]\n";
+                << " [--sim-diag-save-crops] [--sim-diag-no-jpg] [--sim-dotmatrix-dir DIR]\n";
       return 0;
     }
   }
@@ -237,6 +240,7 @@ int main(int argc, char** argv) {
     double steady_post_ms = 0.0;
     int steady_count = 0;
     int frame_idx = 0;
+    double prev_diag_write_wall_ms = 0.0;
     bool windows_initialized = false;
     std::ofstream monocular_diag_ofs;
     if (!diag_jsonl_path.empty()) {
@@ -295,6 +299,10 @@ int main(int argc, char** argv) {
 
       ++frame_idx;
       const bool collect_diag = !sim_diag_dir.empty();
+      double proc_start_mono = std::chrono::duration<double>(
+          std::chrono::steady_clock::now().time_since_epoch()).count();
+      int64_t proc_start_sim_ns = -1;
+      source.latest_clock_ns(proc_start_sim_ns);
       last_res = pipeline.process(frame, ts, render_visuals, collect_diag);
       double proc_done_mono = std::chrono::duration<double>(
           std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -381,6 +389,9 @@ int main(int argc, char** argv) {
         eval_info.sim_epoch = sim_epoch;
         eval_info.fps = fps;
         eval_info.inference_ms = last_res.diagnostics.total_ms;
+        eval_info.proc_start_mono_sec = proc_start_mono;
+        eval_info.proc_start_sim_stamp_ns = proc_start_sim_ns;
+        eval_info.diag_write_wall_ms = prev_diag_write_wall_ms;
         eval_info.proc_done_mono_sec = proc_done_mono;
         eval_info.source_time = std::chrono::duration<double>(
             std::chrono::system_clock::now().time_since_epoch()).count();
@@ -407,11 +418,17 @@ int main(int argc, char** argv) {
         telemetry.publish_sim_eval(last_res, eval_info);
       }
       if (collect_diag && diag_jsonl.is_open()) {
+        const double diag_t0 = std::chrono::duration<double>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
         char fname_buf[64];
-        std::snprintf(fname_buf, sizeof(fname_buf), "frame_%06llu.jpg",
-                      static_cast<unsigned long long>(meta.proc_seq));
-        fs::path img_path = fs::path(sim_diag_dir) / fname_buf;
-        cv::imwrite(img_path.string(), frame);
+        if (!sim_diag_no_jpg) {
+          std::snprintf(fname_buf, sizeof(fname_buf), "frame_%06llu.jpg",
+                        static_cast<unsigned long long>(meta.proc_seq));
+          fs::path img_path = fs::path(sim_diag_dir) / fname_buf;
+          cv::imwrite(img_path.string(), frame);
+        } else {
+          fname_buf[0] = '\0';
+        }
 
         const auto& armor_names = pipeline.armor_detector().class_names();
         const bool write_crops = (sim_diag_save_crops || frame_idx <= 5);
@@ -637,6 +654,11 @@ int main(int argc, char** argv) {
         }
         diag_jsonl << row.dump() << "\n";
         diag_jsonl.flush();
+        const double diag_t1 = std::chrono::duration<double>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        prev_diag_write_wall_ms = (diag_t1 - diag_t0) * 1000.0;
+      } else {
+        prev_diag_write_wall_ms = 0.0;
       }
 
       if (frame_idx > 1) {

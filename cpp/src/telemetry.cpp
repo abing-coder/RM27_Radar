@@ -128,6 +128,17 @@ std::string build_sim_eval_json(const RadarConfig& cfg,
        info.meta.has_image_stamp ? nlohmann::json(info.meta.image_stamp_ns)
                                  : nlohmann::json(nullptr)},
       {"rx_mono_s", info.meta.rx_mono_sec},
+      {"rx_sim_stamp_ns",
+       info.meta.rx_sim_stamp_ns >= 0 ? nlohmann::json(info.meta.rx_sim_stamp_ns)
+                                      : nlohmann::json(nullptr)},
+      {"proc_start_mono_s", info.proc_start_mono_sec},
+      {"proc_start_sim_stamp_ns",
+       info.proc_start_sim_stamp_ns >= 0 ? nlohmann::json(info.proc_start_sim_stamp_ns)
+                                         : nlohmann::json(nullptr)},
+      {"decode_wall_ms", std::round(info.meta.decode_wall_ms * 100.0) / 100.0},
+      {"diag_write_wall_ms", std::round(info.diag_write_wall_ms * 100.0) / 100.0},
+      {"clock_hz_est", std::round(info.meta.clock_hz_est * 100.0) / 100.0},
+      {"clock_msg_count", info.meta.clock_msg_count},
       {"proc_done_mono_s", info.proc_done_mono_sec},
       {"infer_ms", std::round(info.inference_ms * 100.0) / 100.0},
       {"infer_unit", "ms"},

@@ -15,6 +15,9 @@ struct SimEvalFrameInfo {
   uint64_t sim_epoch = 1;
   double fps = 0.0;
   double inference_ms = 0.0;
+  double proc_start_mono_sec = 0.0;
+  int64_t proc_start_sim_stamp_ns = -1;
+  double diag_write_wall_ms = 0.0;
   double proc_done_mono_sec = 0.0;
   double source_time = 0.0;
   bool has_avail_sim_stamp = false;

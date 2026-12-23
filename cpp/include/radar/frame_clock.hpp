@@ -11,6 +11,10 @@ struct FrameMeta {
   int64_t image_stamp_ns = 0;
   bool has_image_stamp = false;
   double rx_mono_sec = 0.0;
+  int64_t rx_sim_stamp_ns = -1;
+  double decode_wall_ms = 0.0;
+  double clock_hz_est = 0.0;
+  uint64_t clock_msg_count = 0;
   std::string frame_id;
   int64_t source_frame_idx = -1;
   uint64_t stream_generation = 1;

@@ -1235,6 +1235,13 @@ class ParsedSimEval:
     proc_seq: int = 0
     image_stamp_ns: int = 0
     rx_mono_s: Optional[float] = None
+    rx_sim_stamp_ns: Optional[int] = None
+    proc_start_mono_s: Optional[float] = None
+    proc_start_sim_stamp_ns: Optional[int] = None
+    decode_wall_ms: Optional[float] = None
+    diag_write_wall_ms: Optional[float] = None
+    clock_hz_est: Optional[float] = None
+    clock_msg_count: Optional[int] = None
     proc_done_mono_s: Optional[float] = None
     infer_ms: Optional[float] = None
     infer_unit: Optional[str] = None
@@ -1304,6 +1311,13 @@ def parse_sim_eval_payload(
     fps = payload.get("fps")
     source_time = payload.get("source_time")
     rx_mono_s = payload.get("rx_mono_s")
+    rx_sim_stamp_ns = payload.get("rx_sim_stamp_ns")
+    proc_start_mono_s = payload.get("proc_start_mono_s")
+    proc_start_sim_stamp_ns = payload.get("proc_start_sim_stamp_ns")
+    decode_wall_ms = payload.get("decode_wall_ms")
+    diag_write_wall_ms = payload.get("diag_write_wall_ms")
+    clock_hz_est = payload.get("clock_hz_est")
+    clock_msg_count = payload.get("clock_msg_count")
     proc_done_mono_s = payload.get("proc_done_mono_s")
     avail_sim_stamp_ns = payload.get("avail_sim_stamp_ns")
     avail_sim_epoch = payload.get("avail_sim_epoch")
@@ -1331,6 +1345,25 @@ def parse_sim_eval_payload(
         proc_seq=proc_seq,
         image_stamp_ns=image_stamp_ns,
         rx_mono_s=float(rx_mono_s) if is_finite_number(rx_mono_s) else None,
+        rx_sim_stamp_ns=(
+            rx_sim_stamp_ns
+            if isinstance(rx_sim_stamp_ns, int) and not isinstance(rx_sim_stamp_ns, bool) and rx_sim_stamp_ns >= 0
+            else None
+        ),
+        proc_start_mono_s=float(proc_start_mono_s) if is_finite_number(proc_start_mono_s) else None,
+        proc_start_sim_stamp_ns=(
+            proc_start_sim_stamp_ns
+            if isinstance(proc_start_sim_stamp_ns, int) and not isinstance(proc_start_sim_stamp_ns, bool) and proc_start_sim_stamp_ns >= 0
+            else None
+        ),
+        decode_wall_ms=float(decode_wall_ms) if is_finite_number(decode_wall_ms) else None,
+        diag_write_wall_ms=float(diag_write_wall_ms) if is_finite_number(diag_write_wall_ms) else None,
+        clock_hz_est=float(clock_hz_est) if is_finite_number(clock_hz_est) else None,
+        clock_msg_count=(
+            clock_msg_count
+            if isinstance(clock_msg_count, int) and not isinstance(clock_msg_count, bool) and clock_msg_count >= 0
+            else None
+        ),
         proc_done_mono_s=float(proc_done_mono_s) if is_finite_number(proc_done_mono_s) else None,
         infer_ms=float(infer_ms) if is_finite_number(infer_ms) else None,
         infer_unit=str(infer_unit) if isinstance(infer_unit, str) and infer_unit else None,
@@ -1413,6 +1446,13 @@ class StageBFrameResult:
     received_mono_s: float
     settled_mono_s: float
     rx_mono_s: Optional[float] = None
+    rx_sim_stamp_ns: Optional[int] = None
+    proc_start_mono_s: Optional[float] = None
+    proc_start_sim_stamp_ns: Optional[int] = None
+    decode_wall_ms: Optional[float] = None
+    diag_write_wall_ms: Optional[float] = None
+    clock_hz_est: Optional[float] = None
+    clock_msg_count: Optional[int] = None
     proc_done_mono_s: Optional[float] = None
     infer_ms: Optional[float] = None
     infer_unit: Optional[str] = None
@@ -1903,6 +1943,13 @@ class StageBEvaluator:
             received_mono_s=received_at,
             settled_mono_s=now,
             rx_mono_s=parsed.rx_mono_s,
+            rx_sim_stamp_ns=parsed.rx_sim_stamp_ns,
+            proc_start_mono_s=parsed.proc_start_mono_s,
+            proc_start_sim_stamp_ns=parsed.proc_start_sim_stamp_ns,
+            decode_wall_ms=parsed.decode_wall_ms,
+            diag_write_wall_ms=parsed.diag_write_wall_ms,
+            clock_hz_est=parsed.clock_hz_est,
+            clock_msg_count=parsed.clock_msg_count,
             proc_done_mono_s=parsed.proc_done_mono_s,
             infer_ms=parsed.infer_ms,
             infer_unit=infer_unit,
@@ -2039,6 +2086,13 @@ class StageBEvaluator:
             "eval_rx_mono_s": round(res.received_mono_s, 6),
             "settled_mono_s": round(res.settled_mono_s, 6),
             "rx_mono_s": round(res.rx_mono_s, 6) if res.rx_mono_s is not None else None,
+            "rx_sim_stamp_ns": res.rx_sim_stamp_ns,
+            "proc_start_mono_s": round(res.proc_start_mono_s, 6) if res.proc_start_mono_s is not None else None,
+            "proc_start_sim_stamp_ns": res.proc_start_sim_stamp_ns,
+            "decode_wall_ms": round(res.decode_wall_ms, 3) if res.decode_wall_ms is not None else None,
+            "diag_write_wall_ms": round(res.diag_write_wall_ms, 3) if res.diag_write_wall_ms is not None else None,
+            "clock_hz_est": round(res.clock_hz_est, 2) if res.clock_hz_est is not None else None,
+            "clock_msg_count": res.clock_msg_count,
             "proc_done_mono_s": round(res.proc_done_mono_s, 6) if res.proc_done_mono_s is not None else None,
             "infer_ms": round(res.infer_ms, 3) if res.infer_ms is not None else None,
             "infer_unit": res.infer_unit,

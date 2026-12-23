@@ -8,7 +8,8 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT_DIR=""
 JOBS_FILE=""
-PARALLEL=2
+PARALLEL=1
+export RM27_GZ_CLOCK_RATE="${RM27_GZ_CLOCK_RATE:-100.0}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -61,6 +62,9 @@ run_one() {
     args+=(--robot-profile "$robot" --camera-profile "$cam")
   else
     args+=(--shared-neural --sim-localization "$loc" --camera-profile "$cam")
+  fi
+  if [[ "$keep_jpg" != "1" ]]; then
+    args+=(--sim-diag-no-jpg)
   fi
   if [[ "$overlay" != "-" && -n "$overlay" ]]; then
     args+=(--identity-overlay-yaml "$overlay")

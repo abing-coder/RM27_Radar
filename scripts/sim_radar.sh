@@ -37,6 +37,7 @@ NEURAL_DIR=""
 SAVE_DIR=""
 MAX_FRAMES=""
 SIM_DIAG_SAVE_CROPS=false
+SIM_DIAG_NO_JPG=false
 RUN_DIR=""
 KEEP_RUN_DIR=false
 ROS_DOMAIN_ID_OVERRIDE=""
@@ -178,6 +179,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --sim-diag-save-crops)
       SIM_DIAG_SAVE_CROPS=true
+      shift
+      ;;
+    --sim-diag-no-jpg)
+      SIM_DIAG_NO_JPG=true
       shift
       ;;
     --run-dir)
@@ -500,11 +505,24 @@ GZSERVER_LOG="$RUN_DIR/gzserver.log"
 GZCLIENT_LOG="$RUN_DIR/gzclient.log"
 
 echo "[sim_radar] Starting gzserver: $WORLD_FILE (log: $GZSERVER_LOG)"
-GZ_CMD=(gzserver --verbose -s libgazebo_ros_init.so -s libgazebo_ros_factory.so "$WORLD_FILE")
+GZ_CMD=(gzserver "$WORLD_FILE" --verbose -s libgazebo_ros_init.so -s libgazebo_ros_factory.so)
+if [[ -n "${RM27_GZ_CLOCK_RATE:-}" ]]; then
+  GZ_PARAMS_FILE="$RUN_DIR/gz_ros_params.yaml"
+  cat > "$GZ_PARAMS_FILE" <<YAML
+gazebo:
+  ros__parameters:
+    publish_rate: ${RM27_GZ_CLOCK_RATE}
+YAML
+  GZ_CMD+=(--ros-args --params-file "$GZ_PARAMS_FILE" --)
+fi
 if [[ "$HEADLESS" == true ]]; then
-  export LIBGL_ALWAYS_SOFTWARE="${LIBGL_ALWAYS_SOFTWARE:-1}"
-  if command -v xvfb-run >/dev/null 2>&1; then
-    GZ_CMD=(xvfb-run -a -s "-screen 0 1280x720x24" "${GZ_CMD[@]}")
+  if [[ "${RM27_HEADLESS_NATIVE_GL:-0}" == "1" ]]; then
+    unset LIBGL_ALWAYS_SOFTWARE
+  else
+    export LIBGL_ALWAYS_SOFTWARE="${LIBGL_ALWAYS_SOFTWARE:-1}"
+    if command -v xvfb-run >/dev/null 2>&1; then
+      GZ_CMD=(xvfb-run -a -s "-screen 0 1280x720x24" "${GZ_CMD[@]}")
+    fi
   fi
 fi
 "${GZ_CMD[@]}" >"$GZSERVER_LOG" 2>&1 &
@@ -616,6 +634,9 @@ else
     VISION_ARGS+=(--sim-diag-dir "$SIM_DIAG_DIR")
     if [[ "$SIM_DIAG_SAVE_CROPS" == true ]]; then
       VISION_ARGS+=(--sim-diag-save-crops)
+    fi
+    if [[ "$SIM_DIAG_NO_JPG" == true ]]; then
+      VISION_ARGS+=(--sim-diag-no-jpg)
     fi
   fi
   if [[ "$HEADLESS" == true ]]; then
