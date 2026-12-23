@@ -140,6 +140,12 @@ RadarConfig load_radar_config(const std::string& path) {
           std::max(0.0, read_or(id, "reacq_stale_evidence_s", 1.0));
       cfg.identity.filter_unconfirmable_confirmed_when_stale =
           read_or(id, "filter_unconfirmable_confirmed_when_stale", false);
+      cfg.identity.revoke_on_out_of_roster_conflict =
+          read_or(id, "revoke_on_out_of_roster_conflict", false);
+      cfg.identity.out_of_roster_conflict_min_frames =
+          std::max(1, read_or(id, "out_of_roster_conflict_min_frames", 5));
+      cfg.identity.out_of_roster_holder_stale_s =
+          std::max(0.0, read_or(id, "out_of_roster_holder_stale_s", 1.5));
     }
     if (auto pf = alg["position_filter"]) {
       cfg.position_filter.type = normalize_filter_type(read_or<std::string>(pf, "type", "kalman"));

@@ -95,6 +95,12 @@ int main(int argc, char** argv) {
   id_opts.reacq_stale_evidence_s = cfg.identity.reacq_stale_evidence_s;
   id_opts.filter_unconfirmable_confirmed_when_stale =
       cfg.identity.filter_unconfirmable_confirmed_when_stale;
+  id_opts.revoke_on_out_of_roster_conflict =
+      cfg.identity.revoke_on_out_of_roster_conflict;
+  id_opts.out_of_roster_conflict_min_frames =
+      cfg.identity.out_of_roster_conflict_min_frames;
+  id_opts.out_of_roster_holder_stale_s =
+      cfg.identity.out_of_roster_holder_stale_s;
 
   radar::VehicleTrackerOptions vt_opts;
   vt_opts.restrict_lost_low_conf_reacq = cfg.vehicle_tracker.restrict_lost_low_conf_reacq;
@@ -186,6 +192,17 @@ int main(int argc, char** argv) {
     }
     if (ov.contains("filter_unconfirmable_confirmed_when_stale")) {
       id_opts.filter_unconfirmable_confirmed_when_stale = ov["filter_unconfirmable_confirmed_when_stale"].get<bool>();
+    }
+    if (ov.contains("revoke_on_out_of_roster_conflict")) {
+      id_opts.revoke_on_out_of_roster_conflict = ov["revoke_on_out_of_roster_conflict"].get<bool>();
+    }
+    if (ov.contains("out_of_roster_conflict_min_frames")) {
+      id_opts.out_of_roster_conflict_min_frames =
+          std::max(1, ov["out_of_roster_conflict_min_frames"].get<int>());
+    }
+    if (ov.contains("out_of_roster_holder_stale_s")) {
+      id_opts.out_of_roster_holder_stale_s =
+          std::max(0.0, ov["out_of_roster_holder_stale_s"].get<double>());
     }
     if (ov.contains("evidence_strength_prior")) {
       id_opts.evidence_strength_prior = std::max(0.0, ov["evidence_strength_prior"].get<double>());

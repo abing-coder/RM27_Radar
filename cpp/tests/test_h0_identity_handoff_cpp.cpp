@@ -395,6 +395,122 @@ void test_multi_challenger_contention(bool enabled_mode) {
   }
 }
 
+// 9. H3 opt-in multi-frame out-of-roster contradiction guard:
+//    (a) single-frame R2 glitch must NOT revoke stale R3 holder;
+//    (b) healthy fresh R3 holder receiving sustained R2 must NOT revoke;
+//    (c) sustained >=5 distinct same-team R2 frames on stale R3 holder (>=1.5s) revokes
+//        with reject_reason="out_of_roster_conflict" and NEVER publishes R2;
+//    (d) cross-team B2 frames on stale R3 holder must NOT revoke;
+//    (e) default-OFF control never revokes.
+void test_out_of_roster_contradiction_guard(bool enabled_mode) {
+  auto make_oor_opts = [&](bool enable_oor) {
+    IdentityOptions opts;
+    opts.per_label_freshness = enabled_mode;
+    opts.revoke_on_out_of_roster_conflict = enable_oor;
+    opts.out_of_roster_conflict_min_frames = 5;
+    opts.out_of_roster_holder_stale_s = 1.5;
+    return opts;
+  };
+  VehicleTrack t1{};
+  t1.track_id = 1;
+  t1.state = TrackState::CONFIRMED;
+  t1.observed = true;
+  std::map<int, Point2d> xy{{1, {600.0, 600.0}}};
+
+  // (a) Single-frame R2 glitch on stale R3 holder -> keep R3.
+  {
+    IdentityManager ids({"R1", "R3", "R4", "R7"}, 0.85, 0.60, 0.15, 2, 5,
+                        make_oor_opts(enabled_mode));
+    for (int i = 1; i <= 20; ++i) {
+      double ts = i * 0.1;
+      ids.begin_frame({1}, i);
+      if (i <= 2) ids.add_evidence(make_ev(1, "R3", 0.95), i, ts);
+      if (i == 19) ids.add_out_of_roster_evidence(1, "R2", 'R', i, ts);
+      auto a = ids.assign({&t1}, xy, nullptr, nullptr, ts);
+      if (i == 20) {
+        check(a.count("R3") && a["R3"]->track_id == 1,
+              "single-frame OOR R2 glitch must NOT revoke R3 holder");
+        check(a.count("R2") == 0, "R2 must NEVER be published");
+      }
+    }
+  }
+
+  // (b) Healthy fresh R3 holder receiving sustained R2 -> keep R3.
+  {
+    IdentityManager ids({"R1", "R3", "R4", "R7"}, 0.85, 0.60, 0.15, 2, 5,
+                        make_oor_opts(enabled_mode));
+    for (int i = 1; i <= 25; ++i) {
+      double ts = i * 0.1;
+      ids.begin_frame({1}, i);
+      if (i <= 2 || i % 3 == 0) ids.add_evidence(make_ev(1, "R3", 0.95), i, ts);
+      if (i >= 10) ids.add_out_of_roster_evidence(1, "R2", 'R', i, ts);
+      auto a = ids.assign({&t1}, xy, nullptr, nullptr, ts);
+      if (i == 25) {
+        check(a.count("R3") && a["R3"]->track_id == 1,
+              "fresh R3 holder receiving R2 must NOT be revoked");
+      }
+    }
+  }
+
+  // (c) Stale R3 holder (>=1.5s since frame 2 -> t>=1.7s) + 5 distinct R2 frames (duplicate same-frame ignored).
+  {
+    IdentityManager ids({"R1", "R3", "R4", "R7"}, 0.85, 0.60, 0.15, 2, 5,
+                        make_oor_opts(enabled_mode));
+    bool saw_oor_reject = false;
+    for (int i = 1; i <= 20; ++i) {
+      double ts = i * 0.1;
+      ids.begin_frame({1}, i);
+      if (i <= 2) ids.add_evidence(make_ev(1, "R3", 0.95), i, ts);
+      // Multiple boxes on frame 14 must count as only 1 distinct frame!
+      if (i == 14) {
+        for (int dup = 0; dup < 6; ++dup) ids.add_out_of_roster_evidence(1, "R2", 'R', i, ts);
+      } else if (i >= 15 && i <= 18) {
+        ids.add_out_of_roster_evidence(1, "R2", 'R', i, ts);
+      }
+      std::map<int, IdentityAssignDebug> dbg;
+      auto a = ids.assign({&t1}, xy, &dbg, nullptr, ts);
+      check(a.count("R2") == 0, "R2 must NEVER be published at frame " + std::to_string(i));
+      if (dbg.count(1) && dbg[1].reject_reason == "out_of_roster_conflict") {
+        saw_oor_reject = true;
+      }
+      if (enabled_mode) {
+        if (i == 17) {
+          check(a.count("R3") == 1, "only 4 distinct R2 frames by frame 17 must NOT revoke yet");
+        }
+        if (i == 18) {
+          check(a.count("R3") == 0, "5 distinct R2 frames at t=1.8s (stale 1.6s) MUST revoke R3");
+        }
+      } else {
+        if (i == 20) {
+          check(a.count("R3") == 1, "default-OFF must NOT revoke R3 on OOR R2 frames");
+        }
+      }
+    }
+    if (enabled_mode) {
+      check(saw_oor_reject, "expected reject_reason=out_of_roster_conflict on revocation");
+    } else {
+      check(!saw_oor_reject, "default-OFF must NOT emit out_of_roster_conflict");
+    }
+  }
+
+  // (d) Cross-team OOR (B2 on stale R3 holder) must NOT revoke R3.
+  if (enabled_mode) {
+    IdentityManager ids({"R1", "R3", "R4", "R7"}, 0.85, 0.60, 0.15, 2, 5,
+                        make_oor_opts(true));
+    for (int i = 1; i <= 22; ++i) {
+      double ts = i * 0.1;
+      ids.begin_frame({1}, i);
+      if (i <= 2) ids.add_evidence(make_ev(1, "R3", 0.95), i, ts);
+      if (i >= 14) ids.add_out_of_roster_evidence(1, "B2", 'B', i, ts);
+      auto a = ids.assign({&t1}, xy, nullptr, nullptr, ts);
+      if (i == 22) {
+        check(a.count("R3") && a["R3"]->track_id == 1,
+              "cross-team B2 OOR frames must NOT revoke R3 holder");
+      }
+    }
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -417,6 +533,7 @@ int main(int argc, char** argv) {
   test_cross_class_conflict_no_premature_revoke(enabled_mode);
   test_regression_no_single_vote_or_stale_resurrection(enabled_mode);
   test_multi_challenger_contention(enabled_mode);
+  test_out_of_roster_contradiction_guard(enabled_mode);
 
   if (g_failures > 0) {
     std::cerr << "H0 identity handoff test FAILED (" << g_failures << " failures, mode=" << mode << ")\n";
