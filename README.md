@@ -6,6 +6,28 @@
 
 ---
 
+## V1.0 快速开始（最短路径）
+
+```bash
+# 1. 构建与单元测试（赛场/离线 ROS2=OFF；接桥接可改 --ros2 on）
+bash scripts/build_v1.sh --ros2 off --test
+
+# 2. 启动五页签统一控制台（默认只读加载 configs/offline_video_template.yaml）
+bash scripts/start_launcher.sh
+
+# 3. OpenVINO 设备探测 / 2027 协议内存回环自测 / NUC 基准矩阵 / 发布打包
+./cpp/build/radar_vision_cpp --probe-devices --config configs/offline_video_template.yaml
+python3 python/protocol_selftest.py --json
+python3 tools/nuc_benchmark.py --out-dir .runtime/nuc_benchmark --frames 60
+bash scripts/package_v1.sh --out-dir .runtime/dist
+```
+
+- 操作手册：[V1_OPERATOR_MANUAL.md](docs/V1_OPERATOR_MANUAL.md) · NUC 225H 现场上机卡：[NUC_225H_OPERATOR_CARD.md](docs/NUC_225H_OPERATOR_CARD.md) · 交付报告：[RM27_V1_DELIVERY_REPORT.md](docs/RM27_V1_DELIVERY_REPORT.md)
+- 控制台截图：[v1_console_view.png](docs/images/v1_console_view.png) · 视频会话截图：[v1_video_session_view.jpg](docs/images/v1_video_session_view.jpg)
+- 默认配置维持 `schedule_mode: serial`、`car_bottom (0.5, 0.92)`、双层单应性 `G0` 与 `referee.transport: disabled`（离线模板）；225H `iGPU`/`NPU`、海康相机、2027 现场标定及裁判实链均标为**未上机**。
+
+---
+
 ## 单目定位与双分支同步
 
 [单目雷达站 V1.0 整体交付任务书](docs/GEMINI_RM27_V1.md) 列出当前基础、待接通功能和开发机验收条件。H5 用开发机 CPU 完成视频与仿真验证。225H 的 GPU/NPU 流水、工业相机和现场精度仍待上机验证。
