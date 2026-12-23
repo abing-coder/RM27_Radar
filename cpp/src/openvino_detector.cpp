@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -68,57 +69,6 @@ std::vector<std::string> load_class_names(const fs::path& xml_path,
     *out_loaded_yaml = fallback_yaml;
   }
   return names;
-}
-
-std::string upper_trim(std::string s) {
-  std::string out;
-  for (unsigned char c : s) {
-    if (!std::isspace(c)) out.push_back(static_cast<char>(std::toupper(c)));
-  }
-  return out.empty() ? "CPU" : out;
-}
-
-std::vector<std::string> device_fallback_chain(const std::string& requested_device) {
-  std::string dev = upper_trim(requested_device);
-  if (dev == "NPU") return {"NPU", "GPU", "CPU"};
-  if (dev == "CPU") return {"CPU"};
-  return {dev, "CPU"};
-}
-
-ov::CompiledModel compile_with_fallback(ov::Core& core,
-                                        const std::shared_ptr<ov::Model>& model,
-                                        const std::string& requested_device,
-                                        ov::hint::PerformanceMode mode,
-                                        std::string& out_resolved_device) {
-  auto candidates = device_fallback_chain(requested_device);
-  std::string last_err;
-  for (size_t i = 0; i < candidates.size(); ++i) {
-    const std::string& dev = candidates[i];
-    try {
-      if (dev == "CPU" && mode == ov::hint::PerformanceMode::LATENCY) {
-        try {
-          auto compiled = core.compile_model(
-              model, dev,
-              ov::hint::performance_mode(mode),
-              ov::hint::scheduling_core_type(ov::hint::SchedulingCoreType::PCORE_ONLY));
-          out_resolved_device = dev;
-          return compiled;
-        } catch (const std::exception&) {
-          // Fall through to plain CPU LATENCY if scheduling_core_type is unsupported.
-        }
-      }
-      auto compiled = core.compile_model(model, dev, ov::hint::performance_mode(mode));
-      out_resolved_device = dev;
-      return compiled;
-    } catch (const std::exception& e) {
-      last_err = e.what();
-      if (i + 1 < candidates.size()) {
-        std::cerr << "[OpenVINO] Device " << dev << " unavailable (" << last_err
-                  << "), falling back to " << candidates[i + 1] << "\n";
-      }
-    }
-  }
-  throw std::runtime_error("Failed to compile OpenVINO model on " + requested_device + ": " + last_err);
 }
 
 void apply_bgr_u8_preprocess(std::shared_ptr<ov::Model>& model) {
@@ -281,24 +231,41 @@ OpenVinoCarDetector::OpenVinoCarDetector(ov::Core& core,
                                          int input_w,
                                          int input_h,
                                          const std::string& device,
-                                         const std::string& fallback_yaml)
+                                         const std::string& fallback_yaml,
+                                         bool strict_device,
+                                         const std::string& cache_root)
     : core_(core), input_w_(input_w), input_h_(input_h) {
   std::string xml = resolve_xml_path(model_path);
   class_names_ = load_class_names(xml, fallback_yaml, &loaded_yaml_path_);
   auto model = core_.read_model(xml);
   apply_bgr_u8_preprocess(model);
-  compiled_ = compile_with_fallback(core_, model, device, ov::hint::PerformanceMode::LATENCY, resolved_device_);
-  request_ = compiled_.create_infer_request();
-  input_tensor_ = ov::Tensor(ov::element::u8, {1, static_cast<size_t>(input_h_), static_cast<size_t>(input_w_), 3});
-  std::cout << "[OpenVINO] Car detector ready on " << resolved_device_ << "\n";
+  const std::string shape_tag = "1x3x" + std::to_string(input_h_) + "x" + std::to_string(input_w_);
+  compiled_ = compile_model_with_report(
+      core_, model, "car", model_path, shape_tag, "f32",
+      device, strict_device, ov::hint::PerformanceMode::LATENCY, cache_root, compile_report_);
+  resolved_device_ = compile_report_.resolved_device;
+  compile_report_.effective_pool_size = static_cast<int>(kCarSlots);
+  for (size_t s = 0; s < kCarSlots; ++s) {
+    requests_[s] = compiled_.create_infer_request();
+    input_tensors_[s] = ov::Tensor(
+        ov::element::u8, {1, static_cast<size_t>(input_h_), static_cast<size_t>(input_w_), 3});
+  }
+  std::cout << "[OpenVINO] Car detector ready on " << resolved_device_
+            << " (requested=" << compile_report_.requested_device
+            << ", compile=" << compile_report_.compile_ms << "ms"
+            << ", slots=" << kCarSlots << ")\n";
 
   // Warmup once
-  std::fill_n(input_tensor_.data<std::uint8_t>(), input_tensor_.get_size(), static_cast<std::uint8_t>(0));
-  request_.set_input_tensor(input_tensor_);
-  request_.infer();
+  const auto wt0 = std::chrono::steady_clock::now();
+  std::fill_n(input_tensors_[0].data<std::uint8_t>(), input_tensors_[0].get_size(), static_cast<std::uint8_t>(0));
+  requests_[0].set_input_tensor(input_tensors_[0]);
+  requests_[0].infer();
+  compile_report_.warmup_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wt0).count();
   {
-    auto sh = request_.get_output_tensor(0).get_shape();
+    auto sh = requests_[0].get_output_tensor(0).get_shape();
     output_shape_.assign(sh.begin(), sh.end());
+    compile_report_.output_shape = output_shape_;
   }
 }
 
@@ -307,10 +274,37 @@ std::vector<CarDetection> OpenVinoCarDetector::detect(const cv::Mat& frame,
                                                       float iou_thres,
                                                       int max_det) {
   if (frame.empty()) return {};
-  LetterboxMeta lb = letterbox_bgr_to_nhwc_u8(frame, input_w_, input_h_, input_tensor_.data<std::uint8_t>());
-  request_.set_input_tensor(input_tensor_);
-  request_.infer();
-  ov::Tensor out = request_.get_output_tensor(0);
+  size_t slot = 0;
+  {
+    std::unique_lock<std::mutex> lk(slot_mtx_);
+    slot_cv_.wait(lk, [&]() {
+      for (size_t i = 0; i < kCarSlots; ++i) {
+        if (!slot_busy_[i]) return true;
+      }
+      return false;
+    });
+    for (size_t i = 0; i < kCarSlots; ++i) {
+      if (!slot_busy_[i]) {
+        slot_busy_[i] = true;
+        slot = i;
+        break;
+      }
+    }
+  }
+  struct SlotRelease {
+    OpenVinoCarDetector* self;
+    size_t idx;
+    ~SlotRelease() {
+      std::lock_guard<std::mutex> lk(self->slot_mtx_);
+      self->slot_busy_[idx] = false;
+      self->slot_cv_.notify_one();
+    }
+  } release{this, slot};
+
+  LetterboxMeta lb = letterbox_bgr_to_nhwc_u8(frame, input_w_, input_h_, input_tensors_[slot].data<std::uint8_t>());
+  requests_[slot].set_input_tensor(input_tensors_[slot]);
+  requests_[slot].infer();
+  ov::Tensor out = requests_[slot].get_output_tensor(0);
   auto shape = out.get_shape();
   auto kept = decode_and_nms(out.data<const float>(),
                              static_cast<int>(shape[1]),
@@ -335,7 +329,9 @@ OpenVinoArmorAsyncDetector::OpenVinoArmorAsyncDetector(ov::Core& core,
                                                        int roi_size,
                                                        const std::string& device,
                                                        size_t pool_size,
-                                                       const std::string& fallback_yaml)
+                                                       const std::string& fallback_yaml,
+                                                       bool strict_device,
+                                                       const std::string& cache_root)
     : core_(core), roi_size_(roi_size) {
   std::string xml = resolve_xml_path(model_path);
   class_names_ = load_class_names(xml, fallback_yaml, &loaded_yaml_path_);
@@ -343,12 +339,24 @@ OpenVinoArmorAsyncDetector::OpenVinoArmorAsyncDetector(ov::Core& core,
   // Reshape dynamic batch to static batch=1 so THROUGHPUT multi-stream async requests run in parallel
   model->reshape({1, 3, static_cast<int64_t>(roi_size_), static_cast<int64_t>(roi_size_)});
   apply_bgr_u8_preprocess(model);
-  compiled_ = compile_with_fallback(core_, model, device, ov::hint::PerformanceMode::THROUGHPUT, resolved_device_);
-  std::cout << "[OpenVINO] Armor async detector ready on " << resolved_device_ << "\n";
+  const std::string shape_tag = "1x3x" + std::to_string(roi_size_) + "x" + std::to_string(roi_size_);
+  compiled_ = compile_model_with_report(
+      core_, model, "armor", model_path, shape_tag, "f32",
+      device, strict_device, ov::hint::PerformanceMode::THROUGHPUT, cache_root, compile_report_);
+  resolved_device_ = compile_report_.resolved_device;
+  const size_t effective_pool = (pool_size == 0)
+                                    ? static_cast<size_t>(std::clamp(compile_report_.optimal_requests, 1, 16))
+                                    : std::clamp<size_t>(pool_size, 1, 32);
+  compile_report_.effective_pool_size = static_cast<int>(effective_pool);
+  std::cout << "[OpenVINO] Armor async detector ready on " << resolved_device_
+            << " (requested=" << compile_report_.requested_device
+            << ", compile=" << compile_report_.compile_ms << "ms"
+            << ", pool=" << effective_pool
+            << ", optimal=" << compile_report_.optimal_requests << ")\n";
 
-  requests_.reserve(pool_size);
-  input_tensors_.reserve(pool_size);
-  for (size_t i = 0; i < pool_size; ++i) {
+  requests_.reserve(effective_pool);
+  input_tensors_.reserve(effective_pool);
+  for (size_t i = 0; i < effective_pool; ++i) {
     requests_.push_back(compiled_.create_infer_request());
     input_tensors_.emplace_back(
         ov::element::u8,
@@ -356,12 +364,16 @@ OpenVinoArmorAsyncDetector::OpenVinoArmorAsyncDetector(ov::Core& core,
   }
 
   // Warmup first request
+  const auto wt0 = std::chrono::steady_clock::now();
   std::fill_n(input_tensors_[0].data<std::uint8_t>(), input_tensors_[0].get_size(), static_cast<std::uint8_t>(0));
   requests_[0].set_input_tensor(input_tensors_[0]);
   requests_[0].infer();
+  compile_report_.warmup_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wt0).count();
   {
     auto sh = requests_[0].get_output_tensor(0).get_shape();
     output_shape_.assign(sh.begin(), sh.end());
+    compile_report_.output_shape = output_shape_;
     std::cout << "[OpenVINO] Armor meta=" << (loaded_yaml_path_.empty() ? "none" : loaded_yaml_path_)
               << " | classes=" << class_names_.size()
               << " | idx5=" << (class_names_.size() > 5 ? class_names_[5] : "n/a")
@@ -381,77 +393,83 @@ std::vector<std::vector<ArmorDetection>> OpenVinoArmorAsyncDetector::detect_rois
     float conf_thres,
     float iou_thres,
     int max_det,
-    std::vector<RoiTransform>& out_transforms) {
+    std::vector<RoiTransform>& out_transforms,
+    bool drain_all) {
   out_transforms.clear();
   std::vector<std::vector<ArmorDetection>> grouped;
   if (frame.empty() || track_boxes.empty()) return grouped;
 
-  const size_t n_rois = std::min(track_boxes.size(), requests_.size());
-  out_transforms.reserve(n_rois);
-  grouped.resize(n_rois);
+  const size_t total_rois = drain_all ? track_boxes.size() : std::min(track_boxes.size(), requests_.size());
+  out_transforms.reserve(total_rois);
+  grouped.resize(total_rois);
 
-  std::vector<LetterboxMeta> lb_metas(n_rois);
-  std::vector<cv::Size> crop_sizes(n_rois);
+  const size_t cap = std::max<size_t>(1, requests_.size());
+  for (size_t base = 0; base < total_rois; base += cap) {
+    const size_t wave_n = std::min(cap, total_rois - base);
+    std::vector<LetterboxMeta> lb_metas(wave_n);
+    std::vector<cv::Size> crop_sizes(wave_n);
 
-  // Preprocess & fire async OpenVINO requests across device streams
-  for (size_t i = 0; i < n_rois; ++i) {
-    int track_id = track_boxes[i].first;
-    const Box& b = track_boxes[i].second;
-    float bw = std::max(0.0f, b.x2 - b.x1);
-    float bh = std::max(0.0f, b.y2 - b.y1);
-    float mx = bw * margin_ratio;
-    float my = bh * margin_ratio;
-    int x1 = std::max(0, static_cast<int>(std::floor(b.x1 - mx)));
-    int y1 = std::max(0, static_cast<int>(std::floor(b.y1 - my)));
-    int x2 = std::min(frame.cols, static_cast<int>(std::ceil(b.x2 + mx)));
-    int y2 = std::min(frame.rows, static_cast<int>(std::ceil(b.y2 + my)));
-    if (x2 <= x1 || y2 <= y1) {
-      x1 = 0; y1 = 0; x2 = 1; y2 = 1;
+    // Preprocess & fire async OpenVINO requests across device streams in this wave.
+    for (size_t i = 0; i < wave_n; ++i) {
+      const size_t gidx = base + i;
+      int track_id = track_boxes[gidx].first;
+      const Box& b = track_boxes[gidx].second;
+      float bw = std::max(0.0f, b.x2 - b.x1);
+      float bh = std::max(0.0f, b.y2 - b.y1);
+      float mx = bw * margin_ratio;
+      float my = bh * margin_ratio;
+      int x1 = std::max(0, static_cast<int>(std::floor(b.x1 - mx)));
+      int y1 = std::max(0, static_cast<int>(std::floor(b.y1 - my)));
+      int x2 = std::min(frame.cols, static_cast<int>(std::ceil(b.x2 + mx)));
+      int y2 = std::min(frame.rows, static_cast<int>(std::ceil(b.y2 + my)));
+      if (x2 <= x1 || y2 <= y1) {
+        x1 = 0; y1 = 0; x2 = 1; y2 = 1;
+      }
+
+      cv::Mat crop = frame(cv::Rect(x1, y1, x2 - x1, y2 - y1));
+      crop_sizes[i] = crop.size();
+      lb_metas[i] = letterbox_bgr_to_nhwc_u8(crop, roi_size_, roi_size_, input_tensors_[i].data<std::uint8_t>());
+
+      RoiTransform tf;
+      tf.track_id = track_id;
+      tf.crop_box = Box{static_cast<float>(x1), static_cast<float>(y1),
+                        static_cast<float>(x2), static_cast<float>(y2)};
+      tf.scale = lb_metas[i].scale;
+      tf.pad_x = static_cast<float>(lb_metas[i].pad_w);
+      tf.pad_y = static_cast<float>(lb_metas[i].pad_h);
+      out_transforms.push_back(tf);
+
+      requests_[i].set_input_tensor(input_tensors_[i]);
+      requests_[i].start_async();
     }
 
-    cv::Mat crop = frame(cv::Rect(x1, y1, x2 - x1, y2 - y1));
-    crop_sizes[i] = crop.size();
-    lb_metas[i] = letterbox_bgr_to_nhwc_u8(crop, roi_size_, roi_size_, input_tensors_[i].data<std::uint8_t>());
-
-    RoiTransform tf;
-    tf.track_id = track_id;
-    tf.crop_box = Box{static_cast<float>(x1), static_cast<float>(y1),
-                      static_cast<float>(x2), static_cast<float>(y2)};
-    tf.scale = lb_metas[i].scale;
-    tf.pad_x = static_cast<float>(lb_metas[i].pad_w);
-    tf.pad_y = static_cast<float>(lb_metas[i].pad_h);
-    out_transforms.push_back(tf);
-
-    requests_[i].set_input_tensor(input_tensors_[i]);
-    requests_[i].start_async();
-  }
-
-  for (size_t i = 0; i < n_rois; ++i) {
-    requests_[i].wait();
-    ov::Tensor out = requests_[i].get_output_tensor(0);
-    auto shape = out.get_shape();
-    // decode_and_nms maps back to crop coordinates; transform to full image coordinates
-    auto kept = decode_and_nms(out.data<const float>(),
-                               static_cast<int>(shape[1]),
-                               static_cast<int>(shape[2]),
-                               conf_thres, iou_thres, max_det,
-                               lb_metas[i], crop_sizes[i].width, crop_sizes[i].height);
-    const auto& cbox = out_transforms[i].crop_box;
-    for (const auto& det : kept) {
-      ArmorDetection ad;
-      ad.class_id = det.class_id;
-      ad.class_name = (det.class_id < static_cast<int>(class_names_.size()))
-                          ? class_names_[det.class_id]
-                          : ("class" + std::to_string(det.class_id));
-      ad.confidence = det.conf;
-      ad.top_k_classes = det.top_k_classes;
-      ad.box = Box{
-          std::clamp(det.box.x1 + cbox.x1, 0.0f, static_cast<float>(frame.cols)),
-          std::clamp(det.box.y1 + cbox.y1, 0.0f, static_cast<float>(frame.rows)),
-          std::clamp(det.box.x2 + cbox.x1, 0.0f, static_cast<float>(frame.cols)),
-          std::clamp(det.box.y2 + cbox.y1, 0.0f, static_cast<float>(frame.rows)),
-      };
-      grouped[i].push_back(std::move(ad));
+    for (size_t i = 0; i < wave_n; ++i) {
+      const size_t gidx = base + i;
+      requests_[i].wait();
+      ov::Tensor out = requests_[i].get_output_tensor(0);
+      auto shape = out.get_shape();
+      auto kept = decode_and_nms(out.data<const float>(),
+                                 static_cast<int>(shape[1]),
+                                 static_cast<int>(shape[2]),
+                                 conf_thres, iou_thres, max_det,
+                                 lb_metas[i], crop_sizes[i].width, crop_sizes[i].height);
+      const auto& cbox = out_transforms[gidx].crop_box;
+      for (const auto& det : kept) {
+        ArmorDetection ad;
+        ad.class_id = det.class_id;
+        ad.class_name = (det.class_id < static_cast<int>(class_names_.size()))
+                            ? class_names_[det.class_id]
+                            : ("class" + std::to_string(det.class_id));
+        ad.confidence = det.conf;
+        ad.top_k_classes = det.top_k_classes;
+        ad.box = Box{
+            std::clamp(det.box.x1 + cbox.x1, 0.0f, static_cast<float>(frame.cols)),
+            std::clamp(det.box.y1 + cbox.y1, 0.0f, static_cast<float>(frame.rows)),
+            std::clamp(det.box.x2 + cbox.x1, 0.0f, static_cast<float>(frame.cols)),
+            std::clamp(det.box.y2 + cbox.y1, 0.0f, static_cast<float>(frame.rows)),
+        };
+        grouped[gidx].push_back(std::move(ad));
+      }
     }
   }
   return grouped;

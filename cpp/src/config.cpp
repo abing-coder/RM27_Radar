@@ -42,6 +42,18 @@ std::string normalize_bz_mode(const std::string& raw) {
   throw std::invalid_argument("unknown blind_zone.mode: " + raw);
 }
 
+std::string normalize_schedule_mode(const std::string& raw) {
+  std::string s;
+  for (char c : raw) {
+    if (!std::isspace(static_cast<unsigned char>(c))) {
+      s.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+  }
+  if (s.empty() || s == "serial") return "serial";
+  if (s == "pipeline") return "pipeline";
+  throw std::invalid_argument("unknown inference.schedule_mode: " + raw);
+}
+
 }  // namespace
 
 RadarConfig load_radar_config(const std::string& path) {
@@ -198,6 +210,14 @@ RadarConfig load_radar_config(const std::string& path) {
     cfg.car_openvino_device = read_or<std::string>(inf, "car_openvino_device", "");
     cfg.armor_openvino_device = read_or<std::string>(inf, "armor_openvino_device", "");
     cfg.openvino_cache_dir = read_or<std::string>(inf, "openvino_cache_dir", ".runtime/ov_cache");
+    cfg.schedule_mode = normalize_schedule_mode(read_or<std::string>(inf, "schedule_mode", "serial"));
+    cfg.strict_device = read_or<bool>(inf, "strict_device", false);
+    cfg.armor_pool_size = std::max(0, read_or(inf, "armor_pool_size", 0));
+    cfg.max_inflight_frames = std::max(1, read_or(inf, "max_inflight_frames", 2));
+    cfg.prefetch_car_frames = std::max(1, read_or(inf, "prefetch_car_frames", 1));
+    cfg.realtime_latest_queue = std::max(1, read_or(inf, "realtime_latest_queue", 1));
+    cfg.offline_drain_all_rois = read_or<bool>(inf, "offline_drain_all_rois", true);
+    cfg.realtime_max_rois = std::max(0, read_or(inf, "realtime_max_rois", 0));
   }
   if (cfg.car_openvino_device.empty()) cfg.car_openvino_device = cfg.openvino_device;
   if (cfg.armor_openvino_device.empty()) cfg.armor_openvino_device = cfg.openvino_device;
@@ -337,6 +357,7 @@ RadarConfig load_radar_config(const std::string& path) {
   if (auto rf = root["referee"]) {
     cfg.referee_transport = read_or<std::string>(rf, "transport", "radio_ros");
     cfg.telemetry_rate_hz = read_or(rf, "telemetry_rate_hz", 20.0);
+    cfg.referee_publish_rate_hz = read_or(rf, "referee_publish_rate_hz", 4.8);
   }
   if (auto cp = root["camera_params"]) {
     cfg.camera_exposure_us = read_or(cp, "exposure_time", 11000.0);

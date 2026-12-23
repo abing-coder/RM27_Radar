@@ -44,6 +44,11 @@ set(RADAR_SOURCES
   src/config.cpp
   src/projection_anchor.cpp
   src/npy_loader.cpp
+  src/ov_runtime.cpp
+  src/roi_scheduler.cpp
+  src/async_pipeline.cpp
+  src/session_writer.cpp
+  src/runtime_control.cpp
   src/openvino_detector.cpp
   src/digit_verifier.cpp
   src/vehicle_color.cpp
@@ -201,6 +206,8 @@ add_executable(test_e1a_diagnostics_cpp
   src/config.cpp
   src/projection_anchor.cpp
   src/npy_loader.cpp
+  src/ov_runtime.cpp
+  src/roi_scheduler.cpp
   src/openvino_detector.cpp
   src/digit_verifier.cpp
   src/vehicle_color.cpp
@@ -332,6 +339,8 @@ add_executable(test_role_contract_cpp
   src/config.cpp
   src/projection_anchor.cpp
   src/npy_loader.cpp
+  src/ov_runtime.cpp
+  src/roi_scheduler.cpp
   src/openvino_detector.cpp
   src/digit_verifier.cpp
   src/vehicle_color.cpp
@@ -614,6 +623,48 @@ add_executable(test_sim_dotmatrix tests/test_sim_dotmatrix.cpp src/sim_dotmatrix
 target_include_directories(test_sim_dotmatrix PRIVATE include ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(test_sim_dotmatrix PRIVATE ${OpenCV_LIBS})
 add_test(NAME sim_dotmatrix_roster_blank_single_bar COMMAND test_sim_dotmatrix)
+
+if(TARGET nlohmann_json::nlohmann_json)
+  add_executable(test_v1_runtime_and_pipeline_cpp
+    tests/test_v1_runtime_and_pipeline_cpp.cpp
+    src/ov_runtime.cpp
+    src/roi_scheduler.cpp
+    src/async_pipeline.cpp
+    src/session_writer.cpp
+    src/runtime_control.cpp
+    src/tracker.cpp
+    src/kalman.cpp
+    src/blind_zone.cpp
+    src/config.cpp
+    src/projection_anchor.cpp
+  )
+  target_include_directories(test_v1_runtime_and_pipeline_cpp PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${OpenCV_INCLUDE_DIRS}
+  )
+  target_link_libraries(test_v1_runtime_and_pipeline_cpp PRIVATE
+    openvino::runtime
+    ${OpenCV_LIBS}
+    Eigen3::Eigen
+    yaml-cpp
+    nlohmann_json::nlohmann_json
+    pthread
+  )
+  target_compile_definitions(test_v1_runtime_and_pipeline_cpp PRIVATE
+    RADAR_REPO_ROOT="${_RADAR_REPO_ROOT}"
+  )
+  target_compile_options(test_v1_runtime_and_pipeline_cpp PRIVATE
+    -Wall -Wextra -Wno-unused-parameter
+    $<$<CONFIG:Release>:-O3>
+  )
+  if(RADAR_RPATHS)
+    set_target_properties(test_v1_runtime_and_pipeline_cpp PROPERTIES
+      BUILD_RPATH "${RADAR_RPATHS}"
+      INSTALL_RPATH "${RADAR_RPATHS}"
+    )
+  endif()
+  add_test(NAME v1_runtime_and_pipeline COMMAND test_v1_runtime_and_pipeline_cpp)
+endif()
 
 if(TARGET nlohmann_json::nlohmann_json)
   add_executable(replay_sim_projection tests/replay_sim_projection.cpp

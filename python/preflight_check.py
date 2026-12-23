@@ -6,8 +6,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 from typing import Any, Mapping, Optional
 
@@ -263,6 +267,92 @@ def run_preflight_check(
         "ok": True,
         "detail": f"default={ov_dev} car={str(inf.get('car_openvino_device') or ov_dev).upper()} armor={str(inf.get('armor_openvino_device') or ov_dev).upper()}",
     })
+
+    # V1 read-only runtime diagnostics: binary, OpenVINO probe, disk free, Python deps.
+    cpp_bin = base_dir / "cpp" / "build" / "radar_vision_cpp"
+    if cpp_bin.is_file() and os.access(cpp_bin, os.X_OK):
+        checks.append({
+            "name": "cpp_binary",
+            "level": "OK",
+            "ok": True,
+            "detail": f"executable ready: {cpp_bin}",
+            "fix_cmd": "",
+        })
+        try:
+            proc = subprocess.run(
+                [str(cpp_bin), "--probe-devices", "--config", str(cfg_path)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                probe = json.loads(proc.stdout)
+                devs = probe.get("available_devices") or []
+                cw = bool(probe.get("cache_writable", False))
+                checks.append({
+                    "name": "openvino_probe",
+                    "level": "OK" if (devs and cw) else "WARN",
+                    "ok": True,
+                    "detail": f"ov={probe.get('ov_version', '?')} devices={devs} cache_writable={cw}",
+                    "fix_cmd": "" if cw else "mkdir -p .runtime/ov_cache && chmod u+w .runtime/ov_cache",
+                    "probe": probe,
+                })
+            else:
+                checks.append({
+                    "name": "openvino_probe",
+                    "level": "WARN",
+                    "ok": True,
+                    "detail": f"probe returned rc={proc.returncode}",
+                    "fix_cmd": "bash scripts/build_v1.sh --ros2 off",
+                })
+        except Exception as exc:
+            checks.append({
+                "name": "openvino_probe",
+                "level": "WARN",
+                "ok": True,
+                "detail": f"probe error: {exc}",
+                "fix_cmd": "bash scripts/build_v1.sh --ros2 off",
+            })
+    else:
+        checks.append({
+            "name": "cpp_binary",
+            "level": "WARN",
+            "ok": True,
+            "detail": f"missing executable at {cpp_bin}",
+            "fix_cmd": "bash scripts/build_v1.sh --ros2 off",
+        })
+
+    try:
+        du = shutil.disk_usage(base_dir)
+        free_gb = du.free / (1024 ** 3)
+        lvl = "OK" if free_gb >= 1.0 else "WARN"
+        checks.append({
+            "name": "disk_space",
+            "level": lvl,
+            "ok": True,
+            "detail": f"free={free_gb:.1f} GB",
+            "fix_cmd": "" if lvl == "OK" else "rm -rf .runtime/ov_cache/* # free disk space",
+        })
+    except Exception:
+        pass
+
+    missing_deps = [m for m in ("cv2", "yaml", "PyQt5") if importlib.util.find_spec(m) is None]
+    if missing_deps:
+        checks.append({
+            "name": "python_deps",
+            "level": "WARN",
+            "ok": True,
+            "detail": f"missing optional python modules: {missing_deps}",
+            "fix_cmd": f"pip install {' '.join('opencv-python' if m == 'cv2' else ('pyyaml' if m == 'yaml' else m) for m in missing_deps)}",
+        })
+    else:
+        checks.append({
+            "name": "python_deps",
+            "level": "OK",
+            "ok": True,
+            "detail": "cv2, yaml, PyQt5 available",
+            "fix_cmd": "",
+        })
 
     # Camera / offline publish policy checks
     if profile == "competition":

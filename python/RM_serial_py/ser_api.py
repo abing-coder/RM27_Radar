@@ -1,6 +1,18 @@
-import struct
+import math
 import random
 import string
+import struct
+
+RADAR_VALID_ROLES = ("1", "3", "4", "7")
+MAP_MAX_X_CM = 2800
+MAP_MAX_Y_CM = 1500
+# RMUC 2027 表 1-36: 48 字节固定偏移; 保留槽 4/6, 16/18, 28/30, 40/42 恒写 0
+_TABLE_1_36_OPPONENT_OFFSETS = {"1": 0, "3": 8, "4": 12, "7": 20}
+_TABLE_1_36_ALLY_OFFSETS = {"1": 24, "3": 32, "4": 36, "7": 44}
+_TABLE_1_36_RESERVED_OFFSETS = (4, 16, 28, 40)
+
+_MARK_OPPONENT_BITS = {"1": 0, "3": 2, "4": 3, "7": 5}
+_MARK_ALLY_BITS = {"1": 6, "3": 8, "4": 9, "7": 11}
 
 # CRC8校验表
 
@@ -104,29 +116,43 @@ def build_data_radar(target_robot_id, target_position_x, target_position_y):
     return data
 
 
-# 雷达数据部分构建示例
+def _sanitize_coord_cm(raw_xy):
+    """Validate and round an (x, y) tuple in cm; invalid values collapse to (0, 0)."""
+    try:
+        rx, ry = raw_xy[0], raw_xy[1]
+        fx, fy = float(rx), float(ry)
+    except (TypeError, ValueError, IndexError):
+        return 0, 0
+    if not (math.isfinite(fx) and math.isfinite(fy)):
+        return 0, 0
+    ix, iy = int(round(fx)), int(round(fy))
+    if ix < 0 or ix > MAP_MAX_X_CM or iy < 0 or iy > MAP_MAX_Y_CM:
+        return 0, 0
+    return ix, iy
+
+
+# 雷达数据部分构建 (RMUC 2027 表 1-36: 0x0305, 48B)
 def build_data_radar_all(send_map, state):
     """
-    构建 0x0305 的 map_robot_data_t 数据段（共24个uint16_t，48字节）：
-    1) 对方: hero/engineer/infantry3/infantry4/aerial/sentry 的 x,y
-    2) 己方: hero/engineer/infantry3/infantry4/aerial/sentry 的 x,y
+    构建 0x0305 的 map_robot_data_t 数据段（24 个 uint16_t，共 48 字节）：
+    1) 对方 0..23B: 1号(0/2), 保留(4/6), 3号(8/10), 4号(12/14), 保留(16/18), 7号(20/22)
+    2) 己方 24..47B: 1号(24/26), 保留(28/30), 3号(32/34), 4号(36/38), 保留(40/42), 7号(44/46)
+    所有保留位强制清零，不承载任何 2/5/6 号坐标。
     """
-    data = bytearray()
+    side = str(state or "").strip().upper()
+    if side not in ("R", "B"):
+        raise ValueError(f"Invalid radar side: {state!r}")
+    opponent_prefix = "B" if side == "R" else "R"
+    ally_prefix = side
+    data = bytearray(48)
+    safe_map = send_map or {}
 
-    # 角色顺序按协议: 1,2,3,4,6,7 (hero/engineer/inf3/inf4/aerial/sentry)
-    role_order = ['1', '2', '3', '4', '6', '7']
-    if state == 'R':
-        opponent_prefix, ally_prefix = 'B', 'R'
-    else:
-        opponent_prefix, ally_prefix = 'R', 'B'
-
-    for prefix in (opponent_prefix, ally_prefix):
-        for role in role_order:
-            key = f"{prefix}{role}"
-            x, y = send_map.get(key, (0, 0))
-            data.extend(bytearray(struct.pack('H', int(x))))
-            data.extend(bytearray(struct.pack('H', int(y))))
-
+    for role, offset in _TABLE_1_36_OPPONENT_OFFSETS.items():
+        ix, iy = _sanitize_coord_cm(safe_map.get(f"{opponent_prefix}{role}", (0, 0)))
+        struct.pack_into("<HH", data, offset, ix, iy)
+    for role, offset in _TABLE_1_36_ALLY_OFFSETS.items():
+        ix, iy = _sanitize_coord_cm(safe_map.get(f"{ally_prefix}{role}", (0, 0)))
+        struct.pack_into("<HH", data, offset, ix, iy)
     return data
 
 
@@ -138,51 +164,63 @@ def generate_random_password():
     return password
 
 
-def build_data_decision(radar_cmd, state, password_cmd=0, password=None):
+def build_data_decision(
+    radar_cmd,
+    state,
+    password_cmd=0,
+    password=None,
+    *,
+    fortify_cmd=0,
+    fortify_x_mm=0,
+    fortify_y_mm=0,
+    extra_bytes=None,
+    allow_nonzero=False,
+):
     """
-    构建0x0121雷达自主决策数据包（radar_cmd_t 共8字节）
-    :param radar_cmd: uint8_t 雷达是否确认触发双倍易伤标志 (即原 chances_flag)
-    :param state: 'R' 红方 / 'B' 蓝方
-    :param password_cmd: uint8_t 密钥指令类型 (0=无操作, 1=更新己方密钥, 2=验证对方密钥)
-    :param password: list[6] 密钥值，6个ASCII码整数，为None时填充0
+    构建 0x0301 内部子内容 0x0121 雷达自主决策数据包（6B 交互头 + 13B 内容 = 19B）：
+    - 交互头: data_cmd_id=0x0121, sender_id=9(R)/109(B), receiver_id=0x8080
+    - 内容 13B (表 1-34): radar_cmd(1B) + password_cmd(1B) + password(6B)
+      + fortify_cmd(1B) + fortify_x_mm(uint16 LE) + fortify_y_mm(uint16 LE)
+    默认仅放行全零离线模板；非零指令须显式传入 allow_nonzero=True。
     """
+    side = str(state or "").strip().upper()
+    if side not in ("R", "B"):
+        raise ValueError(f"Invalid radar side: {state!r}")
     if password is None:
-        password = [0] * 6
-    data = bytearray()
-    # 交互内容ID: 0x0121 (小端序)
-    cmd_id = [0x01, 0x21]
-    cmd_id = bytearray([cmd_id[1], cmd_id[0]])
-    data.extend(cmd_id)
-    # 接收方机器人ID
-    if state == 'R':
-        data.extend(bytearray(struct.pack('H', 9)))
+        pw_bytes = bytes(6)
     else:
-        data.extend(bytearray(struct.pack('H', 109)))
-    data.extend(bytearray([0x80, 0x80]))
-    # radar_cmd_t 数据段 (8字节)
-    data.extend(bytearray(struct.pack('B', radar_cmd)))      # byte0: radar_cmd
-    data.extend(bytearray(struct.pack('B', password_cmd)))    # byte1: password_cmd
-    for i in range(6):                                        # byte2-7: password_1~6
-        data.extend(bytearray(struct.pack('B', password[i])))
-    return data
+        if len(password) != 6:
+            raise ValueError("password must contain exactly 6 bytes")
+        pw_bytes = bytes(int(b) & 0xFF for b in password)
 
+    if extra_bytes is not None:
+        ext = bytes(extra_bytes)
+        if len(ext) != 5:
+            raise ValueError("extra_bytes for 0x0121 must be exactly 5 bytes")
+    else:
+        ext = struct.pack("<BHH", int(fortify_cmd) & 0xFF, int(fortify_x_mm) & 0xFFFF, int(fortify_y_mm) & 0xFFFF)
+
+    content = struct.pack("<BB", int(radar_cmd) & 0xFF, int(password_cmd) & 0xFF) + pw_bytes + ext
+    assert len(content) == 13
+    if not allow_nonzero and any(content):
+        raise RuntimeError("Optional 0x0121 decision command is disabled by default; pass allow_nonzero=True explicitly")
+
+    sender_id = 9 if side == "R" else 109
+    header = struct.pack("<HHH", 0x0121, sender_id, 0x8080)
+    return bytearray(header + content)
 
 
 # 完整数据包构建
 def build_send_packet(data, seq, cmd_id):
-    data_length = len(data)  # 数据部分长度
-    frame_header = bytearray([0xA5])  # SOF
-    cmd_id = bytearray([cmd_id[1], cmd_id[0]])
-    frame_header.extend(struct.pack('H', data_length))  # 编码数据长度 (小端)
-    frame_header.append(seq)  # seq
-    crc8 = Get_CRC8_Check_Sum(frame_header, 4)
-    frame_header.append(crc8)  # CRC8校验码
-    frame_tail = bytearray()
-    # 帧尾CRC16校验
-    frame_tail.extend(struct.pack('H', Get_CRC16_Check_Sum(frame_header + cmd_id + data,
-                                                           len(frame_header + cmd_id + data) + 1)))
-    packet = frame_header + cmd_id + data + frame_tail
-    return packet, (seq + 1) % 256
+    data_length = len(data)
+    frame_header = bytearray([0xA5])
+    cmd_le = bytearray([cmd_id[1], cmd_id[0]])
+    frame_header.extend(struct.pack("<H", data_length))
+    frame_header.append(seq & 0xFF)
+    frame_header.append(Get_CRC8_Check_Sum(frame_header, 4))
+    body = frame_header + cmd_le + data
+    crc16 = Get_CRC16_Check_Sum(body, len(body))
+    return body + struct.pack("<H", crc16), (seq + 1) % 256
 
 
 # 单个数据包的特定命令码解析
@@ -201,54 +239,38 @@ def receive_packet(serial_data, expected_cmd_id, info):
             print('未找到SOF')
         return None  # 未找到SOF
 
-    # 提取帧头
-    header = serial_data[sof_index:sof_index + FRAME_HEADER_LEN]
-
-    # 提取数据长度和序列号
-    data_length_bytes = header[1:3]
-    data_length = int.from_bytes(data_length_bytes, byteorder='little')
-    if len(serial_data) < FRAME_HEADER_LEN + data_length + FRAME_TAIL_LEN:
+    if sof_index + FRAME_HEADER_LEN > len(serial_data):
         if info:
             print("数据不足")
-        return None  # 数据不足
-
+        return None
+    header = serial_data[sof_index:sof_index + FRAME_HEADER_LEN]
+    data_length = int.from_bytes(header[1:3], byteorder='little')
+    total_len = FRAME_HEADER_LEN + 2 + data_length + FRAME_TAIL_LEN
+    if sof_index + total_len > len(serial_data):
+        if info:
+            print("数据不足")
+        return None
     seq = header[3]
-
-    # 计算CRC8并与接收到的CRC8进行比较
-    crc8 = Get_CRC8_Check_Sum(header[:-1], FRAME_HEADER_LEN - 1)
-    if crc8 != header[-1]:
+    if Get_CRC8_Check_Sum(header[:-1], FRAME_HEADER_LEN - 1) != header[-1]:
         if info:
             print('CRC8校验失败')
-        return None  # CRC8校验失败
-
-    # 提取命令ID
+        return None
     cmd_id_bytes = serial_data[sof_index + FRAME_HEADER_LEN:sof_index + FRAME_HEADER_LEN + 2]
-    expected_cmd_id = bytes([expected_cmd_id[1], expected_cmd_id[0]])
-    # 检查接收到的命令ID是否与期望的命令ID匹配
-    if cmd_id_bytes != expected_cmd_id:
+    expected_cmd_le = bytes([expected_cmd_id[1], expected_cmd_id[0]])
+    if cmd_id_bytes != expected_cmd_le:
         if info:
             print('命令ID不匹配')
-        return None  # 命令ID不匹配
-
-    # 提取数据部分
-    data_start_index = sof_index + FRAME_HEADER_LEN + 2  # 数据起始位置
+        return None
+    data_start_index = sof_index + FRAME_HEADER_LEN + 2
     data_end_index = data_start_index + data_length
     data = serial_data[data_start_index:data_end_index]
-
-    # 提取帧尾（CRC16）
-    frame_tail_start = data_end_index
-    frame_tail_end = frame_tail_start + FRAME_TAIL_LEN
-    frame_tail_bytes = serial_data[frame_tail_start:frame_tail_end]
-
-    # 计算CRC16并与接收到的CRC16进行比较
-    calculated_crc16 = Get_CRC16_Check_Sum(header + cmd_id_bytes + data,
-                                           FRAME_HEADER_LEN + 2 + data_length + FRAME_TAIL_LEN)
+    frame_tail_bytes = serial_data[data_end_index:data_end_index + FRAME_TAIL_LEN]
+    calculated_crc16 = Get_CRC16_Check_Sum(header + cmd_id_bytes + data, FRAME_HEADER_LEN + 2 + data_length)
     received_crc16 = int.from_bytes(frame_tail_bytes, byteorder='little')
     if calculated_crc16 != received_crc16:
         if info:
             print('CRC16校验失败')
-        return None  # CRC16校验失败
-
+        return None
     return cmd_id_bytes, data, seq
 
 
@@ -277,3 +299,112 @@ def Radar_decision(byte_data):
     # print(f"对方正在被触发双倍易伤: {opponent_double_vulnerability}")
     # print(f"密钥是否可修改: {key_modifiable}")
     return double_vulnerability_chance, opponent_double_vulnerability, encryption_level, key_modifiable
+
+
+def parse_radar_mark_data(data, side="R"):
+    """解析 0x020C (2B uint16 mark_progress, 表 1-22)。保留位忽略，只返回布尔阈值标志。"""
+    raw = bytes(data)
+    if len(raw) != 2:
+        raise ValueError(f"0x020C payload must be 2 bytes, got {len(raw)}")
+    our_side = str(side or "R").strip().upper()
+    if our_side not in ("R", "B"):
+        raise ValueError(f"Invalid side: {side!r}")
+    opp_prefix = "B" if our_side == "R" else "R"
+    (mask,) = struct.unpack("<H", raw)
+    opponent = {f"{opp_prefix}{r}": bool((mask >> bit) & 0x1) for r, bit in _MARK_OPPONENT_BITS.items()}
+    ally = {f"{our_side}{r}": bool((mask >> bit) & 0x1) for r, bit in _MARK_ALLY_BITS.items()}
+    flags = {}
+    flags.update(opponent)
+    flags.update(ally)
+    return {
+        "raw_mask": mask,
+        "opponent": opponent,
+        "ally": ally,
+        "flags_by_robot": flags,
+    }
+
+
+def parse_radar_info(data):
+    """解析 0x020E (8B radar_info_t, 表 1-24)，加固区域坐标单位严格保持 mm。"""
+    raw = bytes(data)
+    if len(raw) != 8:
+        raise ValueError(f"0x020E payload must be 8 bytes, got {len(raw)}")
+    b0, b1, cx_mm, cy_mm, radius_mm = struct.unpack("<BBHHH", raw)
+    return {
+        "double_vulnerability_chance": b0 & 0b11,
+        "opponent_double_vulnerability": (b0 >> 2) & 0x1,
+        "encryption_level": (b0 >> 3) & 0b11,
+        "key_modifiable": (b0 >> 5) & 0x1,
+        "fortify_active": bool(b1 & 0x1),
+        "fortify_remaining_chances": (b1 >> 1) & 0b111,
+        "fortify_center_mm": (cx_mm, cy_mm),
+        "fortify_radius_mm": radius_mm,
+        "unit": "mm",
+    }
+
+
+def filter_multi_robot_rx(sender_id, receiver_id, side):
+    """规则表 3-10: 雷达仅接收己方哨兵发往己方雷达的多机通信。"""
+    our_side = str(side or "").strip().upper()
+    if our_side == "R":
+        return int(sender_id) == 7 and int(receiver_id) == 9
+    if our_side == "B":
+        return int(sender_id) == 107 and int(receiver_id) == 109
+    raise ValueError(f"Invalid side: {side!r}")
+
+
+class RadarRateLimiter:
+    """0x0305 上行发送限频器：固定周期、断流丢弃不补发积压。"""
+
+    def __init__(self, rate_hz=4.8, max_rate_hz=5.0):
+        self.rate_hz = float(rate_hz)
+        self.max_rate_hz = float(max_rate_hz)
+        if not (0.0 < self.rate_hz <= self.max_rate_hz <= 5.0):
+            raise ValueError(f"Invalid 0x0305 rate_hz={rate_hz}, max_rate_hz={max_rate_hz}")
+        self.min_interval_s = 1.0 / self.rate_hz
+        self.last_sent_s = None
+
+    def allow(self, now_s, connected=True):
+        now_f = float(now_s)
+        if not math.isfinite(now_f) or not connected:
+            return False
+        if self.last_sent_s is None or (now_f - self.last_sent_s) + 1e-9 >= self.min_interval_s:
+            self.last_sent_s = now_f
+            return True
+        return False
+
+
+def validate_0305_capture(frames, max_rate_hz=5.0):
+    """离线核对已抓取的 0x0305 原始帧流：CRC8/CRC16、48B、保留位清零与频率上限。"""
+    errors = []
+    min_dt = (1.0 / float(max_rate_hz)) - 1e-6 if max_rate_hz > 0 else 0.0
+    prev_t = None
+    prev_seq = None
+    for idx, (ts_s, pkt) in enumerate(frames):
+        parsed = receive_packet(bytes(pkt), [0x03, 0x05], info=False)
+        if parsed is None:
+            errors.append(f"frame[{idx}]: invalid CRC or cmd_id != 0x0305")
+            continue
+        _, payload, seq = parsed
+        if len(payload) != 48:
+            errors.append(f"frame[{idx}]: payload len {len(payload)} != 48")
+            continue
+        for r_off in _TABLE_1_36_RESERVED_OFFSETS:
+            rx, ry = struct.unpack_from("<HH", payload, r_off)
+            if (rx, ry) != (0, 0):
+                errors.append(f"frame[{idx}]: reserved offset {r_off} nonzero ({rx},{ry})")
+        for r_off in list(_TABLE_1_36_OPPONENT_OFFSETS.values()) + list(_TABLE_1_36_ALLY_OFFSETS.values()):
+            cx, cy = struct.unpack_from("<HH", payload, r_off)
+            if cx > MAP_MAX_X_CM or cy > MAP_MAX_Y_CM:
+                errors.append(f"frame[{idx}]: offset {r_off} out of bounds ({cx},{cy})")
+        if prev_t is not None:
+            dt = float(ts_s) - prev_t
+            if dt < 0:
+                errors.append(f"frame[{idx}]: timestamp went backward ({ts_s} < {prev_t})")
+            elif min_dt > 0 and dt < min_dt:
+                errors.append(f"frame[{idx}]: rate exceeded (dt={dt:.4f}s < {min_dt:.4f}s)")
+        if prev_seq is not None and seq == prev_seq:
+            errors.append(f"frame[{idx}]: duplicate seq {seq}")
+        prev_t = float(ts_s)
+        prev_seq = seq
+    return {"ok": len(errors) == 0, "errors": errors, "frame_count": len(frames)}
