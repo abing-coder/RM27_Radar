@@ -886,6 +886,8 @@ int main(int argc, char** argv) {
           snap_tag.clear();
           if (srec.overlay_frame.empty() && !res.annotated_camera.empty()) {
             srec.overlay_frame = res.annotated_camera.clone();
+          } else if (srec.overlay_frame.empty() && !env.frame.empty()) {
+            srec.overlay_frame = env.frame.clone();
           }
         }
         session_writer->enqueue(std::move(srec));
@@ -1148,7 +1150,8 @@ int main(int argc, char** argv) {
               }
             }
             if (need_reset) pipeline.reset_tracking_state();
-            return pipeline.process_with_cars(env.frame, car_dets, car_ms, env.track_ts_sec, need_visuals, collect_diag);
+            const bool render_this = need_visuals || snap_requested.load();
+            return pipeline.process_with_cars(env.frame, car_dets, car_ms, env.track_ts_sec, render_this, collect_diag);
           },
           [&](const radar::FrameEnvelope& env,
               const radar::AlgorithmFrameResult& res,
@@ -1241,7 +1244,8 @@ int main(int argc, char** argv) {
         auto car_dets = pipeline.detect_cars(env.frame, &car_ms);
         tl.car_end_mono_ms = mono_ms_since_t0();
         tl.stateful_start_mono_ms = tl.car_end_mono_ms;
-        auto res = pipeline.process_with_cars(env.frame, car_dets, car_ms, env.track_ts_sec, need_visuals, collect_diag);
+        const bool render_this = need_visuals || snap_requested.load();
+        auto res = pipeline.process_with_cars(env.frame, car_dets, car_ms, env.track_ts_sec, render_this, collect_diag);
         tl.stateful_end_mono_ms = mono_ms_since_t0();
         tl.publish_mono_ms = tl.stateful_end_mono_ms;
         tl.e2e_wall_ms = tl.publish_mono_ms - tl.car_start_mono_ms;
