@@ -8,6 +8,10 @@
 
 ## 单目定位与双分支同步
 
+[单目雷达站 V1.0 整体交付任务书](docs/GEMINI_RM27_V1.md) 列出当前基础、待接通功能和开发机验收条件。H5 用开发机 CPU 完成视频与仿真验证。225H 的 GPU/NPU 流水、工业相机和现场精度仍待上机验证。
+
+有目标的双端视频用 `python3 tools/compare_replay_outputs.py main.jsonl sim.jsonl --require-measured --json`。两份日志各需至少一个有效实测二维位置，纯保持和纯预测会返回 `NO_MEASURED_SAMPLES`。默认只检查一致性，空场省略该选项。原 `--require-positive` 仍允许保持和预测。
+
 **H0–H5 换绑修复、仿真时效与盲审复核**见 [IDENTITY_HANDOFF_AND_TIMING_REPORT.md](docs/IDENTITY_HANDOFF_AND_TIMING_REPORT.md)。H1 分离 `IdentitySlot::filter_track_id`、将 `revoke_label` 延至匈牙利确认之后并增加无投影抢槽防护（`identity_handoff_probe` 5/5 PASS，换轨首帧滤波残留 `64.23/240.87 cm → 0.00 cm`，R4 `r4_identity_age.json` 32/32 SHA-256 逐字节一致）；H3 新增 `tools/export_blind_review_pack.py`（`clip1500`/`clip3000` 人工标注列全留空，严禁模型造真值）与默认关闭的多帧名册外矛盾撤销开关 `revoke_on_out_of_roster_conflict`（绝不发布 `R2`）。固定轨迹双端字节一致（R4-8 `32/32`、U4-26 `104/104`），Ultra 2025 三片段双端回放 `20/20 PASS`（`tol=0.01 cm`）。因红方在线 Gazebo 有轻微权衡且实拍仍缺人工真值，**比赛与仿真增强开关继续默认关闭**。
 
 **U5 独立复核**见 [单目换绑、仿真发送延迟及 Gemini H0–H5 任务书](docs/GEMINI_HANDOFF_AND_TIMING.md)。原撤销与单票接管测试已通过，候选 A 仍可在换轨后沿用旧滤波状态。新增离线探针 `docs/review/identity_handoff_probe.cpp` 在 U5 上预期退出 1，编译与复现步骤见任务书。当前保持默认开关，实拍仍缺独立真值。
@@ -160,7 +164,9 @@ flowchart LR
 | Python `python/main.py`（`tracker`） | `320×320` 动态 batch 一次推理（默认 `GPU`） | 调试对照、离线录像与比赛启动台联动 |
 | Python `python/main.py`（`legacy`） | `1280×1280` 静态拼图推理 | 逐帧确认对照基线 |
 
-### GPU + NPU 异构推理架构与实测性能（纯 FP16 无量化）
+### GPU + NPU 异构推理架构与历史性能（纯 FP16 无量化）
+
+> 下表保留旧版 225H 环境记录。当前车体同步推理后，装甲模型并发处理同一帧的多个 ROI，主循环等待本帧结束。设备配置只代表请求，核对启动日志确认实际设备。跨帧推理重叠和新版 225H 性能需要另行验证。
 
 在不做任何模型量化（保留原模型 FP16 IR 精度）的前提下，C++17 核心针对 Intel Core Ultra（Arc 核显 + AI Boost NPU）做了如下工程优化：
 

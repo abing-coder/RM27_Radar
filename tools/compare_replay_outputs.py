@@ -110,16 +110,26 @@ def _validate_row_schema_and_monotonic(
                     errors.append(f"{side_label}[{i}].targets.{tname}: missing required key '{tk}'")
 
 
-def count_positive_slots(rows: List[Dict[str, Any]]) -> int:
-    count = 0
+def count_sample_slots(rows: List[Dict[str, Any]]) -> Tuple[int, int]:
+    """Return historical non-missing count and valid measured positions separately."""
+    positive = measured = 0
     for r in rows:
         targets = r.get("targets")
         if not isinstance(targets, dict):
             continue
         for entry in targets.values():
             if isinstance(entry, dict) and entry.get("state") in ("measured", "occlusion_hold", "blind_prediction"):
-                count += 1
-    return count
+                positive += 1
+                xy = entry.get("position_cm")
+                if (entry["state"] == "measured" and entry.get("valid") is True
+                        and isinstance(xy, (list, tuple)) and len(xy) == 2
+                        and all(type(x) in (float, int) and math.isfinite(x) for x in xy)):
+                    measured += 1
+    return positive, measured
+
+
+def count_positive_slots(rows: List[Dict[str, Any]]) -> int:
+    return count_sample_slots(rows)[0]
 
 
 def compare_replay_rows(
@@ -205,6 +215,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--px-tol", type=float, default=0.01)
     ap.add_argument("--time-tol-ns", type=int, default=0)
     ap.add_argument("--require-positive", action="store_true", help="Fail if zero non-missing target slots exist")
+    ap.add_argument("--require-measured", action="store_true",
+                    help="Require a valid measured position_cm in each replay, excluding holds and predictions")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
 
@@ -213,11 +225,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     ok, diffs = compare_replay_rows(
         rows_a, rows_b, float_tol_cm=args.float_tol_cm, px_tol=args.px_tol, time_tol_ns=args.time_tol_ns
     )
-    pos_a = count_positive_slots(rows_a)
-    pos_b = count_positive_slots(rows_b)
+    pos_a, measured_a = count_sample_slots(rows_a)
+    pos_b, measured_b = count_sample_slots(rows_b)
     has_pos = (pos_a > 0 and pos_b > 0)
+    has_measured = measured_a > 0 and measured_b > 0
     status = "OK" if ok else "PARITY_FAIL"
-    if ok and args.require_positive and not has_pos:
+    if ok and args.require_measured and not has_measured:
+        ok = False
+        status = "NO_MEASURED_SAMPLES"
+        diffs.append({
+            "frame_idx": None,
+            "errors": [f"{status}: measured slots A={measured_a}, B={measured_b}"],
+        })
+    elif ok and args.require_positive and not has_pos:
         ok = False
         status = "NO_POSITIVE_SAMPLES"
         diffs.append({
@@ -234,11 +254,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             "positive_slots_a": pos_a,
             "positive_slots_b": pos_b,
             "has_positive_samples": has_pos,
+            "measured_slots_a": measured_a,
+            "measured_slots_b": measured_b,
+            "has_measured_samples": has_measured,
             "diffs": diffs,
         }, indent=2, ensure_ascii=False))
     else:
         if ok:
-            print(f"PARITY OK: {len(rows_a)} frames matched (tol={args.float_tol_cm} cm, positive_slots={pos_a})")
+            print(f"PARITY OK: {len(rows_a)} frames matched (tol={args.float_tol_cm} cm, "
+                  f"positive_slots={pos_a}, measured_slots={measured_a})")
         else:
             print(f"PARITY FAIL ({status}): {len(diffs)} differing item(s) out of {max(len(rows_a), len(rows_b))}")
             for d in diffs:

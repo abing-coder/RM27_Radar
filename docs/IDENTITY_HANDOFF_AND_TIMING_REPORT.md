@@ -1,6 +1,6 @@
 # RM27 单目雷达站身份换绑、仿真时效与盲审复核报告（H0–H5）
 
-本文记录按 [GEMINI_HANDOFF_AND_TIMING.md](GEMINI_HANDOFF_AND_TIMING.md) 在单仓库双分支（`main` 赛场 / `sim/gazebo` 仿真）上完成的 H0–H5 修复、排查、实验数据、权衡与未验证项。全程仅使用单目工业相机与 Intel NUC CPU/OpenVINO 路径，未修改 `0.5 s` 最大帧龄、未伪造时间戳、未放宽真值条件、未连接真实裁判链路、未将模型输出写入人工标注表，也未将 `R2` 放回 2027 赛季发布名册。
+本文记录按 [GEMINI_HANDOFF_AND_TIMING.md](GEMINI_HANDOFF_AND_TIMING.md) 在单仓库双分支（`main` 赛场 / `sim/gazebo` 仿真）上完成的 H0–H5 修复、排查、实验数据、权衡与未验证项。本轮输入来自离线单目视频与 Gazebo。开发机为 i9-14900HX，H4 的 36 组日志均显示车体与装甲模型使用 OpenVINO CPU。Native GL 用于 Gazebo 渲染。NUC 与工业相机实测待现场完成。本轮未修改 `0.5 s` 最大帧龄、未伪造时间戳、未放宽真值条件、未连接真实裁判链路、未将模型输出写入人工标注表，也未将 `R2` 放回 2027 赛季发布名册。
 
 ---
 
@@ -73,7 +73,7 @@
 1. **双实例并行 CPU 软渲染（`llvmpipe` + `xvfb-run`）竞争**：在 `3200×2000` 高分相机下，`img→rx` 高达 `400–425 ms`，OpenVINO CPU 推理也被拖慢至 `44.5–56.9 ms`；仅改为单实例即降至 `257.5 ms`（`1.33%` 过期，`TX=172/205`）。
 2. **无头矩阵仍逐帧编码全尺寸 JPEG**：`keep_jpg=0` 时仍执行 `cv::imwrite`，耗时 `30.38–47.08 ms`（超过推理本身）；新增 `--sim-diag-no-jpg` 后降至 `0.33–0.54 ms`（下降约 `57×`）。
 3. **`/clock` 默认 10 Hz 量化**：`rx_sim` 与 `avail_sim` 被量化到 `100 ms` 桶；修正 `scripts/sim_radar.sh` 将 `$WORLD_FILE` 置于 `--ros-args --params-file ... --` 之前，使 `libgazebo_ros_init.so` 的 `publish_rate=100.0` 真实生效（实测 `99.83–104.55 Hz`）。
-4. **Native GL（D3D12）渲染核验**：`RM27_HEADLESS_NATIVE_GL=1` 下 60 帧快照核验非黑且画质正常（`mean=72.64, std=70.79`），150 帧检出量与 SW GL 一致（`cars=1345` vs `1385`，`armors=1112` vs `1091`，`measured=1130` vs `1141`），`img→avail` 降至 **`55.0 ms`（P95 `65.0 ms`）** 并恢复完整 `10 Hz` 相机频率。`T_diag_slowrtf` 仅作诊断列，证实软渲染耗时随 RTF 近似线性变化，未作为默认运行配置。
+4. **Native GL（D3D12）渲染核验**：`RM27_HEADLESS_NATIVE_GL=1` 下 60 帧快照核验非黑且画质正常（`mean=72.64, std=70.79`），150 帧检出总量与 SW GL 接近，未证明逐帧等价（`cars=1345` vs `1385`，`armors=1112` vs `1091`，`measured=1130` vs `1141`），`img→avail` 降至 **`55.0 ms`（P95 `65.0 ms`）** 并恢复完整 `10 Hz` 相机频率。`T_diag_slowrtf` 仅作诊断列，证实软渲染耗时随 RTF 近似线性变化，未作为默认运行配置。
 5. **`gt_unknown_rate` 上升原因说明**：`/clock` 提至 `100 Hz` 后 `gt_unknown_rate` 由 `0.1025` 升至 `0.1983–0.2258`，排查 `eval.gt.jsonl` 证实 `dt_med=20.0 ms, p95=25.0 ms` 不变且 `gt_gap_too_large=0`；非 `ok` 槽位全部为 `discrete_jump_unproved`——细粒度 `10 ms` 时钟更诚实地暴露了相机帧落在相邻 `20 ms` 离散巡逻位姿跳变之间的情况。
 6. **已采纳默认设置**：`sim/scripts/run_sim_matrix.sh` 默认 `PARALLEL=1`、`RM27_GZ_CLOCK_RATE=100.0`、非 `keep_jpg=1` 时自动加 `--sim-diag-no-jpg`；`scripts/sim_radar.sh` 中 `RM27_HEADLESS_NATIVE_GL` 默认 `0`（保护无 GPU/显示环境的 CI），在具备 `/dev/dxg` 或 `/dev/dri` 的 WSL2/GPU 机器上按需显式开启 `=1`。`0.5 s` 最大帧龄与 `frame_source.cpp` 的 `KeepLast(1) best_effort` 均未放宽或改动。
 
@@ -150,17 +150,38 @@
 
 ### 5.3 Ultra 2025 三片段双端一致性（`ROS2=OFF` Release，**20/20 PASS**）
 
-使用 `tools/compare_replay_outputs.py --float-tol-cm 0.01`（`clip1500`/`clip3000` 强加 `--require-positive`，`clip0` 保持 `positive_slots=0`）：
+用 `tools/compare_replay_outputs.py` 复核每对 150 帧，坐标容差为 0.01 cm。修正原表字段混用。下表的实测数要求 `state=measured`、`valid=true` 且 `position_cm` 为有限二维坐标。非缺失数是比较器原有的 `positive_slots`，还含遮挡保持与盲区预测。两列均按逐帧目标槽位累计，不能当作识别正确数。
 
-- `clip0` × `{off, challenge, cA_H1}` × `{d0, d25}`（6 对）：全部 `ok=True`, `pos_slots=0`, `R3=0/0/150`。
-- `clip1500` × `{off, challenge, cA_H1}` × `{d0, d25}` + `cA_H1_oor_d0`（7 对）：全部 `ok=True`；`off`/`challenge` `pos_slots=481, R3=77/65/8`；`cA_H1`/`cA_H1_oor` `pos_slots=425, R3=21/17/112`（`oor` 零额外误撤）。
-- `clip3000` × `{off, challenge, cA_H1}` × `{d0, d25}` + `cA_H1_oor_d0`（7 对）：全部 `ok=True`；`off` `pos_slots=312, R3=143/0/7`；`challenge` `pos_slots=226, R3=57/17/76`；`cA_H1` `pos_slots=219, R3=57/17/76`；`cA_H1_oor_d0` `pos_slots=211, R3=49/25/76`（在第 `27–34` 帧提前撤销持续报 `R2` 的 `T1` 进入 `occlusion_hold`，第 `35` 帧交接 `T6`，零 `R2` 发布）。全部 `d0 == d25`。
+| 片段 | 配置 | 配对数 | 每次实测 | 每次非缺失 | R3 实测 / 保持 / 缺失 |
+|---|---|---:|---:|---:|---|
+| 0 | off、challenge、cA_H1 | 6 | 0 | 0 | 0 / 0 / 150 |
+| 1500 | off、challenge | 4 | 481 | 569 | 77 / 65 / 8 |
+| 1500 | cA_H1、cA_H1_oor | 3 | 425 | 465 | 21 / 17 / 112 |
+| 3000 | off | 2 | 312 | 350 | 143 / 0 / 7 |
+| 3000 | challenge | 2 | 226 | 281 | 57 / 17 / 76 |
+| 3000 | cA_H1 | 2 | 219 | 258 | 57 / 17 / 76 |
+| 3000 | cA_H1_oor | 1 | 211 | 258 | 49 / 25 / 76 |
+
+每套配置测 0 和 25 ms 处理延迟，`cA_H1_oor` 仅测 0 ms。空场 6 对只验证一致性。其余 14 对追加 `--require-measured` 均通过。片段 3000 开启名册外冲突防护后，非缺失数仍为 258，其中 8 个槽位从实测变为保持。该片段需要独立标注才能判断收益。
+
+### 5.4 H5 交付后独立复算
+
+从 `h4_manifest_36.json` 对应的 36 份 `eval.jsonl` 读取 23,400 帧。逐帧只取对方四个槽位，N 是总槽位数，G 要求 `gt_status=ok`，P 在 G 上再要求 `state=measured`。对 P 计算 `dist(vis_xy, gt_xy)`，K 只计小于 80 cm 的配对。均值按所有配对加权，每个配置合并 18 次运行。数据来自不同场次，不能当成同帧消融。
+
+| 配置 | N | G | P | K/G | K/N | 平均误差 | ≥160 cm |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| off | 46,800 | 37,342 | 34,355 | 89.76% | 71.62% | 9.88 cm | 679 |
+| cA_H1 | 46,800 | 37,127 | 34,042 | 90.90% | 72.12% | 5.70 cm | 156 |
+
+约两成槽位缺少合格真值。K/N 表示全部预期槽位中已证实小于 80 cm 的比例。缺真值的槽位无法判断对错。两组均值只描述有真值配对的输出。红方退化见 5.2。
+
+逐组检查运行日志、完成标记和空的 `eval.drops.jsonl`，图像至结果可用的仿真时间中位数为 55–65 ms。用 `rule_replay_2027.replay_stage_b_jsonl` 读取各组 `eval.jsonl` 与 `eval.gt.jsonl`，使用 `measured_sim_clock`、4.8 Hz、帧龄上限 0.5 s、零附加延迟、零丢包、seed 42。共 11,348 个调度时刻，11,265 次发送尝试，83 次过期，每组解锁 1 次。该结果只覆盖离线规则回放，未发送至真实裁判系统。
 
 ---
 
 ## 6. 收益、权衡、回退与未验证项
 
-- **已验证收益**：换轨滤波残留归零（`64.23/240.87 cm → 0.00 cm`），无投影挑战者不再抢槽；仿真时效从 `540–605 ms` / `81%+` 过期压至 `55–65 ms` / `0–0.46%` 过期并恢复 `98.1–100%` 发送尝试与真实双倍易伤解锁；蓝方 `rm27_s98_hd` 敌方 `>=160 cm` 下降 `97.8%`（`458→10`），未见盲测蓝方 `R1` 清零（`63→0`）。
+- **已验证收益**：换轨滤波残留归零（`64.23/240.87 cm → 0.00 cm`），无投影挑战者不再抢槽；仿真时效从 `540–605 ms` / `81%+` 过期压至 `55–65 ms` / `0–0.46%` 过期并恢复 `98.1–100%` 发送尝试与规则回放中的双倍易伤解锁；蓝方 `rm27_s98_hd` 敌方 `>=160 cm` 下降 `97.8%`（`458→10`），未见盲测蓝方 `R1` 清零（`63→0`）。
 - **已观察权衡 / 退化**：红方 `rm27_s98_hd` `ge160` 略增 `49→59`（`B4: 49→54`, `B1: 0→5`），`offset` 红方 `B1: 0→4`，`blind_holdout` 红方 `K/G` 微降 `0.8674→0.8544`；固定轨迹上 `cA_H1` 相比 `challenge` 略有覆盖损失。因此**赛场与仿真默认配置继续保持全关闭**。
 - **回退方案**：所有新增身份/防护开关默认为 `false`；删除或置空 overlay YAML 即可瞬时回退到基线路径。如需回退代码，赛场端回退至 `0f446f5`（仅含 H1）或 `da4c868`（H0 基线），仿真端回退至 `54f3b38` / `370f3bf`。
 - **尚未验证（必须由实场/人工完成）**：

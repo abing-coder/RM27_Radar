@@ -6,6 +6,10 @@
 
 ## H0–H5 仿真时效排查与 36 组在线复测
 
+H4 使用开发机 CPU 推理和 Native GL 渲染，按敌方有效实测配对加权，默认组 9.88 cm，候选组 5.70 cm。约两成预期槽位没有合格真值。红方部分场景退化，增强开关仍默认关闭。统计口径见完整报告 5.4。
+
+对比离线 C++ 诊断日志可用 `python3 tools/compare_replay_outputs.py main.jsonl sim.jsonl --require-measured --json`。此选项要求双方有有效实测位置，默认关闭。空场省略此选项，纯保持或预测片段可用 `--require-positive`。Gazebo 的 `eval.jsonl` 使用下方仿真分析器。
+
 完整数据、消融表、权衡与回退见 [IDENTITY_HANDOFF_AND_TIMING_REPORT.md](../docs/IDENTITY_HANDOFF_AND_TIMING_REPORT.md)。
 
 - **逐跳时效分析器**：`python3 sim/scripts/analyze_sim_timing.py <run_dir...> --out-json <out.json>`（严格分离 sim 时钟与墙钟，主口径固定 `availability_mode=measured_sim_clock` 与 `0.5 s` 最大帧龄）。
