@@ -4,6 +4,14 @@
 
 ---
 
+## H0–H5 仿真时效排查与 36 组在线复测
+
+完整数据、消融表、权衡与回退见 [IDENTITY_HANDOFF_AND_TIMING_REPORT.md](../docs/IDENTITY_HANDOFF_AND_TIMING_REPORT.md)。
+
+- **逐跳时效分析器**：`python3 sim/scripts/analyze_sim_timing.py <run_dir...> --out-json <out.json>`（严格分离 sim 时钟与墙钟，主口径固定 `availability_mode=measured_sim_clock` 与 `0.5 s` 最大帧龄）。
+- **无头时延根因与默认调整**：并行 CPU 软渲染（`llvmpipe`）、逐帧全尺寸 JPEG 编码（`30.4–47.1 ms`）与默认 `10 Hz /clock` 量化共同导致 U4 出现 `540–605 ms` sim 帧龄。已新增 `--sim-diag-no-jpg`（写盘降至 `0.33–0.54 ms`），修正 `scripts/sim_radar.sh` 参数顺序使 `RM27_GZ_CLOCK_RATE=100.0` 生效（`99.8–104.6 Hz`），`sim/scripts/run_sim_matrix.sh` 默认 `PARALLEL=1` 与 `RM27_GZ_CLOCK_RATE=100.0`；可选环境变量 `RM27_HEADLESS_NATIVE_GL=1`（默认 `0` 以兼容无 GPU CI）在 WSL2/GPU 机器上将 `img→avail` 压至 **`55–65 ms`（P95 `65–90 ms`、`10 Hz`）**。
+- **36 组配对在线动态 Gazebo（`frames=650`, `drops=0`, `gt_poll=ok`, `mount_3d_raycast`）**：`tx_attempt_rate ∈ [0.9811, 1.0]`，零延迟/零丢包 **36/36** 解锁双倍易伤 1 次；3×3 链路矩阵（`measured_sim_clock`）`seed=7` 为 `90/90`、`seed=42` `cA_H1` 在 `hd`/`ho` 为 `9/9`（`off_B` `8/9`）。蓝方 `hd_B` 敌方 `>=160 cm`: `458 → 10`（`R1: 458 → 10`），未见盲测 `ho_B`: `166 → 83`（`R1: 63 → 0`）；红方 `hd_R` 微增 `49 → 59`（`B4: 49 → 54`, `B1: 0 → 5`），`off_R` `0 → 4`，`ho_R` `K/G 0.8674 → 0.8544`。**仿真身份增强默认仍保持关闭**。
+
 ## U5 后续复核
 
 按[换绑与发送延迟复现步骤](../docs/GEMINI_HANDOFF_AND_TIMING.md)编译离线工具后，使用 `python3 sim/scripts/audit_u4_recovery.py "$U_ROOT" "$W/ablate"`。依赖 PyYAML 与原始 U4 归档，仅读取固定轨迹及规则回放数据，不启动 Gazebo。默认按 4.8 Hz、0.5 s 最大帧龄、无附加丢包与延迟运行。实测时钟为主结果，推理耗时近似和零延迟仅作诊断。原始归档未入库，见 [26 组同帧对照与 4 组时钟对照摘要](../docs/review/u4_recovery_controls.json)。仿真默认值保持不变。

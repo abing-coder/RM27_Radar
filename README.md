@@ -8,6 +8,8 @@
 
 ## 单目定位与双分支同步
 
+**H0–H5 换绑修复、仿真时效与盲审复核**见 [IDENTITY_HANDOFF_AND_TIMING_REPORT.md](docs/IDENTITY_HANDOFF_AND_TIMING_REPORT.md)。H1 分离 `IdentitySlot::filter_track_id`、将 `revoke_label` 延至匈牙利确认之后并增加无投影抢槽防护（`identity_handoff_probe` 5/5 PASS，换轨首帧滤波残留 `64.23/240.87 cm → 0.00 cm`，R4 `r4_identity_age.json` 32/32 SHA-256 逐字节一致）；H3 新增 `tools/export_blind_review_pack.py`（`clip1500`/`clip3000` 人工标注列全留空，严禁模型造真值）与默认关闭的多帧名册外矛盾撤销开关 `revoke_on_out_of_roster_conflict`（绝不发布 `R2`）。固定轨迹双端字节一致（R4-8 `32/32`、U4-26 `104/104`），Ultra 2025 三片段双端回放 `20/20 PASS`（`tol=0.01 cm`）。因红方在线 Gazebo 有轻微权衡且实拍仍缺人工真值，**比赛与仿真增强开关继续默认关闭**。
+
 **U5 独立复核**见 [单目换绑、仿真发送延迟及 Gemini H0–H5 任务书](docs/GEMINI_HANDOFF_AND_TIMING.md)。原撤销与单票接管测试已通过，候选 A 仍可在换轨后沿用旧滤波状态。新增离线探针 `docs/review/identity_handoff_probe.cpp` 在 U5 上预期退出 1，编译与复现步骤见任务书。当前保持默认开关，实拍仍缺独立真值。
 
 **T5 独立复核**见 [单目重认测试与 Gemini U0–U5 任务书](docs/GEMINI_IDENTITY_RECOVERY.md)。T4/T5 在 T2 固定轨迹候选上另加低分重连限制。实拍 R3 活跃帧从 142 降至 43，实测从 77 降至 22。当时观察到的无新装甲重确认已在 U1 修复。T1 增强继续默认关闭。运行 `python3 docs/review/reacquisition_probe.py --help` 查看离线探针，复现和依赖见任务书。无实拍真值，输出数不能代表正确率。
