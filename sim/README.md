@@ -30,4 +30,6 @@ echo "$out"
 
 遮挡时即使编号正确，车框也可能跨越两辆车。用 `python3 -B docs/review/red_plate_probe.py` 可离线复查一组红方观测，需要 NumPy、SciPy 和 C++ 编译依赖。`--shared-neural` 默认的 `shared_fused` 定位已启用车板关联与地形门控选层；如需对照旧行为或一键回退，请追加 `--no-occlusion-aware`（或在配置中设 `projection.occlusion_aware: false`）。[单目遮挡实验报告](../docs/MONOCULAR_OCCLUSION_REPORT.md)
 
+复查丢车后错号时，可加 `--identity-overlay-yaml configs/sim_identity_ca_h1.yaml`，省略即恢复默认。该配置保留低置信度重连检查，间隔设为 `0` 会关闭高置信度重连的时长检查。可用[固定轨迹回放](../docs/GEMINI_MONOCULAR_REACQUISITION.md)比较错号和漏报。
+
 [技术参考与历史实验](REFERENCE.md) · [机械模型与场地来源](../docs/ACKNOWLEDGMENTS.md)

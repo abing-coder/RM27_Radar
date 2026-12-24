@@ -32,6 +32,8 @@ bash scripts/sim_radar.sh --side B --no-gazebo-gui --compare-map
 
 仿真 `shared_fused` 模式默认启用车板关联与地形门控选层（可加 `--no-occlusion-aware` 回退），实车 `main` 分支保持默认关闭。[单目遮挡实验报告](docs/MONOCULAR_OCCLUSION_REPORT.md)
 
+车辆重新出现后，车框可能先恢复，编号仍沿用旧值。排查位置突跳时，请同时核对车号、装甲识别结果和实测状态。
+
 ## 致谢
 
 本项目由珠海科技学院征途 Uprising 战队维护，基于[江南大学 SHARK](https://github.com/JNU-SHARK/shark-radar-vision) 的视觉工程开发。跟踪与身份分配参考了[香港科技大学 ENTERPRIZE](https://github.com/hkustenterprize/RM2025-Radar-Algorithm)，单目定位、身份平滑与盲区预测参考了[香港科技大学（广州）PnX](https://github.com/PnX-HKUSTGZ/RoboMaster-2026-Radar-Recognition)。
