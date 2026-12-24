@@ -239,6 +239,28 @@ struct TrackTrace {
   Point2d raw_clipped_referee_xy;
   Point2d box_bottom_px;
   Point2d box_bottom_proj_referee_xy;
+  std::string projection_source;
+  bool plate_assoc_compatible = true;
+  std::string plate_assoc_reason;
+  bool has_plate_center_px = false;
+  Point2d plate_center_px;
+  bool has_proj_hypotheses = false;
+  Point2d ground_car_ref_xy;
+  Point2d elevated_car_ref_xy;
+  double ground_car_margin = 0.0;
+  double elevated_car_margin = 0.0;
+  bool has_plate_hypotheses = false;
+  Point2d ground_plate_ref_xy;
+  Point2d elevated_plate_ref_xy;
+  double ground_plate_margin = 0.0;
+  double elevated_plate_margin = 0.0;
+  bool has_depth_metrics = false;
+  double lateral_residual_cm = 0.0;
+  double along_ray_delta_cm = 0.0;
+  double depth_correction_cm = 0.0;
+  bool depth_refined = false;
+  std::string depth_reject_reason;
+  std::vector<std::string> plate_candidates_summary;
 
   std::string final_target;
   TargetState final_state = TargetState::MISSING;

@@ -930,6 +930,25 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
         ttr.raw_clipped_map_xy = pr.clipped_map_xy;
         ttr.raw_proj_referee_xy = pr.raw_referee_xy;
         ttr.raw_clipped_referee_xy = pr.referee_xy;
+        ttr.projection_source = pr.projection_source;
+        ttr.has_plate_center_px = pr.has_plate_px;
+        ttr.plate_center_px = pr.plate_center_px;
+        ttr.has_proj_hypotheses = pr.has_ground_car || pr.has_elevated_car;
+        ttr.ground_car_ref_xy = pr.ground_car_ref_xy;
+        ttr.elevated_car_ref_xy = pr.elevated_car_ref_xy;
+        ttr.ground_car_margin = pr.ground_car_margin;
+        ttr.elevated_car_margin = pr.elevated_car_margin;
+        ttr.has_plate_hypotheses = pr.has_ground_plate || pr.has_elevated_plate;
+        ttr.ground_plate_ref_xy = pr.ground_plate_ref_xy;
+        ttr.elevated_plate_ref_xy = pr.elevated_plate_ref_xy;
+        ttr.ground_plate_margin = pr.ground_plate_margin;
+        ttr.elevated_plate_margin = pr.elevated_plate_margin;
+        ttr.has_depth_metrics = pr.has_depth_metrics;
+        ttr.lateral_residual_cm = pr.lateral_residual_cm;
+        ttr.along_ray_delta_cm = pr.along_ray_delta_cm;
+        ttr.depth_correction_cm = pr.depth_correction_cm;
+        ttr.depth_refined = pr.depth_refined;
+        ttr.depth_reject_reason = pr.depth_reject_reason;
       }
       if (auto bbit = box_bot_by_tid.find(tr->track_id); bbit != box_bot_by_tid.end()) {
         ttr.box_bottom_px = bbit->second.input_px;

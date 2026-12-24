@@ -40,6 +40,8 @@ SIM_DIAG_SAVE_CROPS=false
 SIM_DIAG_NO_JPG=false
 SCHEDULE_MODE=""
 TIMELINE_JSONL=""
+OCCLUSION_FLAG=""
+OCCLUSION_MODE=""
 RUN_DIR=""
 KEEP_RUN_DIR=false
 ROS_DOMAIN_ID_OVERRIDE=""
@@ -187,6 +189,18 @@ while [[ $# -gt 0 ]]; do
       SIM_DIAG_NO_JPG=true
       shift
       ;;
+    --occlusion-aware)
+      OCCLUSION_FLAG="on"
+      shift
+      ;;
+    --no-occlusion-aware)
+      OCCLUSION_FLAG="off"
+      shift
+      ;;
+    --occlusion-mode)
+      OCCLUSION_MODE="${2:-}"
+      shift 2
+      ;;
     --schedule)
       SCHEDULE_MODE="${2:-}"
       shift 2
@@ -251,6 +265,9 @@ Options:
   --shared-demo         Shared 2026 CAD, S98 HD and synthetic optical plate tracking (no neural inference)
   --sim-diag-dir D      Optional directory for C++ per-frame forensic JSONL & JPGs
   --sim-diag-save-crops Save lossless PNG ROI & armor crops for every diag frame
+  --occlusion-aware     Enable opt-in occlusion-aware car-plate/layer/depth localization
+  --no-occlusion-aware  Explicitly disable occlusion-aware localization (rollback)
+  --occlusion-mode M    full (default), assoc_only, layer_only, or plate_depth_only
   --run-dir PATH    Isolated runtime directory for copied sim.yaml, generated worlds, and logs
   --keep-run-dir    Preserve temporary auto-created run directory on exit
   --ros-domain-id N Export isolated ROS_DOMAIN_ID for Gazebo and ROS 2 nodes
@@ -658,6 +675,9 @@ else
   if [[ -n "$MAX_FRAMES" ]]; then VISION_ARGS+=(--frames "$MAX_FRAMES"); fi
   if [[ -n "$SCHEDULE_MODE" ]]; then VISION_ARGS+=(--schedule "$SCHEDULE_MODE"); fi
   if [[ -n "$TIMELINE_JSONL" ]]; then VISION_ARGS+=(--timeline-jsonl "$TIMELINE_JSONL"); fi
+  if [[ "$OCCLUSION_FLAG" == "on" ]]; then VISION_ARGS+=(--occlusion-aware); fi
+  if [[ "$OCCLUSION_FLAG" == "off" ]]; then VISION_ARGS+=(--no-occlusion-aware); fi
+  if [[ -n "$OCCLUSION_MODE" ]]; then VISION_ARGS+=(--occlusion-mode "$OCCLUSION_MODE"); fi
   if [[ -n "$SIM_DIAG_DIR" ]]; then
     VISION_ARGS+=(--sim-diag-dir "$SIM_DIAG_DIR")
     if [[ "$SIM_DIAG_SAVE_CROPS" == true ]]; then

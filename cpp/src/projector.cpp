@@ -49,7 +49,10 @@ cv::Point2d refine_depth(const cv::Point2d& center, const cv::Point2d& direction
 }
 }  // namespace
 
-FieldProjector::FieldProjector(const RadarConfig& cfg) : side_(cfg.side) {
+FieldProjector::FieldProjector(const RadarConfig& cfg)
+    : side_(cfg.side),
+      occlusion_aware_(cfg.projection_occlusion_aware),
+      occlusion_mode_(cfg.projection_occlusion_mode) {
   const std::string& calib = (side_ == 'R') ? cfg.calib_red : cfg.calib_blue;
   load_homography_pair_npy(calib, M_ground_, M_height_r_);
   meta_ = load_calibration_metadata(calib);
@@ -158,7 +161,16 @@ bool FieldProjector::is_in_calibration_span(double x, double y) const {
 }
 
 ProjectionDetail FieldProjector::project_image_point_detailed(
-    double px, double py, int img_w, int img_h, std::optional<Point2d> plate_px) const {
+    double px, double py, int img_w, int img_h,
+    std::optional<Point2d> plate_px,
+    bool car_plate_compatible,
+    std::optional<Point2d> prev_ref_xy,
+    std::optional<bool> override_occlusion_aware,
+    std::optional<std::string> override_mode) const {
+  (void)car_plate_compatible;
+  (void)prev_ref_xy;
+  (void)override_occlusion_aware;
+  (void)override_mode;
   ProjectionDetail detail;
   detail.metadata_known = meta_.metadata_known;
   if (!std::isfinite(px) || !std::isfinite(py)) {
@@ -202,9 +214,52 @@ ProjectionDetail FieldProjector::project_image_point_detailed(
     };
     const bool elevated = margin(deck) > -margin(ground);
     auto center = elevated ? deck : ground;
+    detail.has_diag = true;
+    detail.has_ground_car = true;
+    detail.ground_car_ref_xy = convert_map_point({ground.x, ground.y}).second;
+    detail.ground_car_margin = margin(ground);
+    detail.has_elevated_car = true;
+    detail.elevated_car_ref_xy = convert_map_point({deck.x, deck.y}).second;
+    detail.elevated_car_margin = margin(deck);
+    detail.projection_source = elevated ? "crown_elevated" : "crown_ground";
     if (plate_px && std::isfinite(plate_px->x) && std::isfinite(plate_px->y)) {
+      detail.has_plate_px = true;
+      detail.plate_center_px = *plate_px;
       const auto plate_ray = make_ray({plate_px->x, plate_px->y}, M_ground_, M_height_r_);
-      center = refine_depth(center, -ray.delta, plate_ray.intersect((elevated ? 30. : 0.) + 17.5));
+      const auto pg = plate_ray.intersect(17.5);
+      const auto pe = plate_ray.intersect(47.5);
+      detail.has_ground_plate = true;
+      detail.ground_plate_ref_xy = convert_map_point({pg.x, pg.y}).second;
+      detail.ground_plate_margin = margin(pg);
+      detail.has_elevated_plate = true;
+      detail.elevated_plate_ref_xy = convert_map_point({pe.x, pe.y}).second;
+      detail.elevated_plate_margin = margin(pe);
+      const auto sel_plate = elevated ? pe : pg;
+      const double dir_len = cv::norm(-ray.delta);
+      if (dir_len >= 1e-6) {
+        const auto axis = (-ray.delta) / dir_len;
+        const auto off = sel_plate - center;
+        const double lat = axis.cross(off);
+        const double along = axis.dot(off);
+        detail.has_depth_metrics = true;
+        detail.lateral_residual_cm = lat;
+        detail.along_ray_delta_cm = along;
+        if (std::abs(lat) > 30.) {
+          detail.depth_reject_reason = "lateral_residual_exceeded";
+        } else {
+          const double corr = along + std::sqrt(40. * 40. - lat * lat);
+          detail.depth_correction_cm = corr;
+          if (!std::isfinite(corr) || std::abs(corr) > 35.) {
+            detail.depth_reject_reason = "depth_correction_exceeded";
+          } else {
+            detail.depth_refined = true;
+            detail.projection_source = elevated ? "fused_elevated" : "fused_ground";
+          }
+        }
+      } else {
+        detail.depth_reject_reason = "degenerate_ray_direction";
+      }
+      center = refine_depth(center, -ray.delta, sel_plate);
     }
     detail.layer = elevated ? "elevated" : "ground";
     detail.raw_map_xy = {center.x, center.y};
@@ -235,6 +290,11 @@ ProjectionDetail FieldProjector::project_image_point_detailed(
     return detail;
   }
 
+  detail.has_diag = true;
+  detail.has_ground_car = true;
+  detail.ground_car_ref_xy = convert_map_point(Point2d{gx, gy}).second;
+  detail.projection_source = "homography_ground";
+
   // Reject out-of-bounds ground projections BEFORE mask lookup so OOB points cannot
   // clamp onto an elevated border pixel and falsely invoke M_height_r_.
   if (!is_in_calibration_span(gx, gy)) {
@@ -255,16 +315,25 @@ ProjectionDetail FieldProjector::project_image_point_detailed(
   const cv::Vec3b color = mask_image_.at<cv::Vec3b>(my, mx);
 
   double rx = gx, ry = gy;
+  double hx = 0.0, hy = 0.0;
+  std::string h_err;
+  if (apply_homography_double(M_height_r_, cx, cy, hx, hy, h_err)) {
+    detail.has_elevated_car = true;
+    detail.elevated_car_ref_xy = convert_map_point(Point2d{hx, hy}).second;
+  }
   if (color[0] == 0 && color[1] == 0 && color[2] == 0) {
     detail.layer = "ground";
   } else {
-    if (!apply_homography_double(M_height_r_, cx, cy, rx, ry, err)) {
+    if (!detail.has_elevated_car) {
       detail.layer = "elevated";
       detail.valid = false;
-      detail.reject_reason = err;
+      detail.reject_reason = h_err;
       return detail;
     }
+    rx = hx;
+    ry = hy;
     detail.layer = "elevated";
+    detail.projection_source = "homography_elevated";
   }
 
   detail.raw_map_xy = Point2d{rx, ry};

@@ -671,4 +671,30 @@ if(TARGET nlohmann_json::nlohmann_json)
     src/config.cpp src/projection_anchor.cpp src/projector.cpp src/npy_loader.cpp)
   target_include_directories(replay_sim_projection PRIVATE include ${OpenCV_INCLUDE_DIRS})
   target_link_libraries(replay_sim_projection PRIVATE ${OpenCV_LIBS} yaml-cpp nlohmann_json::nlohmann_json)
+
+  add_executable(test_monocular_occlusion_cpp
+    tests/test_monocular_occlusion_cpp.cpp
+    src/config.cpp
+    src/projection_anchor.cpp
+    src/projector.cpp
+    src/npy_loader.cpp
+  )
+  target_include_directories(test_monocular_occlusion_cpp PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${OpenCV_INCLUDE_DIRS}
+  )
+  target_link_libraries(test_monocular_occlusion_cpp PRIVATE
+    ${OpenCV_LIBS}
+    yaml-cpp
+    nlohmann_json::nlohmann_json
+  )
+  target_compile_definitions(test_monocular_occlusion_cpp PRIVATE
+    RADAR_REPO_ROOT="${_RADAR_REPO_ROOT}"
+    RADAR_SIM_OCCLUSION_TESTS=1
+  )
+  target_compile_options(test_monocular_occlusion_cpp PRIVATE
+    -Wall -Wextra -Wno-unused-parameter
+    $<$<CONFIG:Release>:-O3>
+  )
+  add_test(NAME monocular_occlusion_legacy COMMAND test_monocular_occlusion_cpp --mode legacy)
 endif()

@@ -229,8 +229,12 @@ nlohmann::json build_monocular_row_json(int frame_idx,
     return nlohmann::json::array({p->x, p->y});
   };
   nlohmann::json targets_j = nlohmann::json::object();
+  std::map<int, const radar::TrackTrace*> trace_by_tid_diag;
+  if (cfg.projection_diag_details) {
+    for (const auto& ttr : res.trace.tracks) trace_by_tid_diag[ttr.track_id] = &ttr;
+  }
   for (const auto& [tname, tout] : res.targets) {
-    targets_j[tname] = {
+    nlohmann::json entry = {
         {"state", radar::target_state_str(tout.state)},
         {"valid", tout.valid()},
         {"track_id", tout.track_id.has_value() ? nlohmann::json(*tout.track_id) : nlohmann::json(nullptr)},
@@ -250,6 +254,21 @@ nlohmann::json build_monocular_row_json(int frame_idx,
         {"blind_route_name", tout.blind_route_name},
         {"gt_error_cm", nullptr},
     };
+    if (cfg.projection_diag_details && tout.track_id.has_value()) {
+      if (auto it = trace_by_tid_diag.find(*tout.track_id); it != trace_by_tid_diag.end() && it->second->has_projection) {
+        const auto* ttr = it->second;
+        entry["projection_source"] = ttr->projection_source;
+        entry["plate_assoc_compatible"] = ttr->plate_assoc_compatible;
+        entry["plate_assoc_reason"] = ttr->plate_assoc_reason;
+        entry["has_depth_metrics"] = ttr->has_depth_metrics;
+        entry["lateral_residual_cm"] = ttr->lateral_residual_cm;
+        entry["along_ray_delta_cm"] = ttr->along_ray_delta_cm;
+        entry["depth_correction_cm"] = ttr->depth_correction_cm;
+        entry["depth_refined"] = ttr->depth_refined;
+        entry["depth_reject_reason"] = ttr->depth_reject_reason;
+      }
+    }
+    targets_j[tname] = std::move(entry);
   }
   std::string frame_sha;
   if (include_sha && !env.frame.empty() && env.frame.isContinuous()) {
@@ -391,6 +410,9 @@ int main(int argc, char** argv) {
   bool record_overlay = false;
   bool sim_diag_save_crops = false;
   bool sim_diag_no_jpg = false;
+  int cli_occlusion_aware = -1;
+  std::string cli_occlusion_mode;
+  bool cli_proj_diag_details = false;
   int max_frames = 0;
   int debug_delay_ms = 0;
   int cli_armor_pool_size = -1;
@@ -445,6 +467,10 @@ int main(int argc, char** argv) {
     else if (arg == "--debug-delay-ms" && i + 1 < argc) debug_delay_ms = std::max(0, std::stoi(argv[++i]));
     else if (arg == "--sim-diag-save-crops") sim_diag_save_crops = true;
     else if (arg == "--sim-diag-no-jpg") sim_diag_no_jpg = true;
+    else if (arg == "--occlusion-aware") cli_occlusion_aware = 1;
+    else if (arg == "--no-occlusion-aware") cli_occlusion_aware = 0;
+    else if (arg == "--occlusion-mode" && i + 1 < argc) cli_occlusion_mode = argv[++i];
+    else if (arg == "--proj-diag-details") cli_proj_diag_details = true;
     else if (arg == "--help" || arg == "-h") {
       std::cout << "Usage: " << argv[0]
                 << " [--config config.yaml] [--probe-devices] [--headless] [--frames N]"
@@ -480,6 +506,15 @@ int main(int argc, char** argv) {
     if (!cli_armor_device.empty()) cfg.armor_openvino_device = cli_armor_device;
     if (cli_strict_device) cfg.strict_device = true;
     if (cli_armor_pool_size >= 0) cfg.armor_pool_size = cli_armor_pool_size;
+    if (cli_occlusion_aware >= 0) cfg.projection_occlusion_aware = (cli_occlusion_aware != 0);
+    if (!cli_occlusion_mode.empty()) {
+      if (cli_occlusion_mode != "full" && cli_occlusion_mode != "assoc_only" &&
+          cli_occlusion_mode != "layer_only" && cli_occlusion_mode != "plate_depth_only") {
+        throw std::invalid_argument("Invalid --occlusion-mode value: " + cli_occlusion_mode);
+      }
+      cfg.projection_occlusion_mode = cli_occlusion_mode;
+    }
+    if (cli_proj_diag_details) cfg.projection_diag_details = true;
     if (!cli_side.empty()) {
       char c = static_cast<char>(std::toupper(static_cast<unsigned char>(cli_side[0])));
       if (c != 'R' && c != 'B') throw std::invalid_argument("Invalid --side value: " + cli_side);
@@ -726,6 +761,31 @@ int main(int argc, char** argv) {
             tj["raw_clipped_referee_xy"] = {ttr->raw_clipped_referee_xy.x, ttr->raw_clipped_referee_xy.y};
             tj["box_bottom_foot_px"] = {ttr->box_bottom_px.x, ttr->box_bottom_px.y};
             tj["box_bottom_proj_referee_xy"] = {ttr->box_bottom_proj_referee_xy.x, ttr->box_bottom_proj_referee_xy.y};
+            tj["projection_source"] = ttr->projection_source;
+            tj["plate_assoc_compatible"] = ttr->plate_assoc_compatible;
+            tj["plate_assoc_reason"] = ttr->plate_assoc_reason;
+            if (ttr->has_plate_center_px) {
+              tj["plate_center_px"] = {ttr->plate_center_px.x, ttr->plate_center_px.y};
+            }
+            if (ttr->has_proj_hypotheses) {
+              tj["ground_car_ref_xy"] = {ttr->ground_car_ref_xy.x, ttr->ground_car_ref_xy.y};
+              tj["elevated_car_ref_xy"] = {ttr->elevated_car_ref_xy.x, ttr->elevated_car_ref_xy.y};
+              tj["ground_car_margin"] = ttr->ground_car_margin;
+              tj["elevated_car_margin"] = ttr->elevated_car_margin;
+            }
+            if (ttr->has_plate_hypotheses) {
+              tj["ground_plate_ref_xy"] = {ttr->ground_plate_ref_xy.x, ttr->ground_plate_ref_xy.y};
+              tj["elevated_plate_ref_xy"] = {ttr->elevated_plate_ref_xy.x, ttr->elevated_plate_ref_xy.y};
+              tj["ground_plate_margin"] = ttr->ground_plate_margin;
+              tj["elevated_plate_margin"] = ttr->elevated_plate_margin;
+            }
+            if (ttr->has_depth_metrics) {
+              tj["lateral_residual_cm"] = ttr->lateral_residual_cm;
+              tj["along_ray_delta_cm"] = ttr->along_ray_delta_cm;
+              tj["depth_correction_cm"] = ttr->depth_correction_cm;
+              tj["depth_refined"] = ttr->depth_refined;
+              tj["depth_reject_reason"] = ttr->depth_reject_reason;
+            }
           } else if (tout.car_box.has_value()) {
             const auto& cb = *tout.car_box;
             const double px = 0.5 * (cb.x1 + cb.x2);
@@ -835,6 +895,35 @@ int main(int argc, char** argv) {
               {"raw_clipped_referee_xy", {ttr.raw_clipped_referee_xy.x, ttr.raw_clipped_referee_xy.y}},
               {"box_bottom_foot_px", {ttr.box_bottom_px.x, ttr.box_bottom_px.y}},
               {"box_bottom_proj_referee_xy", {ttr.box_bottom_proj_referee_xy.x, ttr.box_bottom_proj_referee_xy.y}},
+              {"projection_source", ttr.projection_source},
+              {"plate_assoc_compatible", ttr.plate_assoc_compatible},
+              {"plate_assoc_reason", ttr.plate_assoc_reason},
+              {"plate_center_px", ttr.has_plate_center_px
+                                      ? nlohmann::json::array({ttr.plate_center_px.x, ttr.plate_center_px.y})
+                                      : nlohmann::json(nullptr)},
+              {"ground_car_ref_xy", ttr.has_proj_hypotheses
+                                        ? nlohmann::json::array({ttr.ground_car_ref_xy.x, ttr.ground_car_ref_xy.y})
+                                        : nlohmann::json(nullptr)},
+              {"elevated_car_ref_xy", ttr.has_proj_hypotheses
+                                          ? nlohmann::json::array({ttr.elevated_car_ref_xy.x, ttr.elevated_car_ref_xy.y})
+                                          : nlohmann::json(nullptr)},
+              {"ground_car_margin", ttr.ground_car_margin},
+              {"elevated_car_margin", ttr.elevated_car_margin},
+              {"ground_plate_ref_xy", ttr.has_plate_hypotheses
+                                          ? nlohmann::json::array({ttr.ground_plate_ref_xy.x, ttr.ground_plate_ref_xy.y})
+                                          : nlohmann::json(nullptr)},
+              {"elevated_plate_ref_xy", ttr.has_plate_hypotheses
+                                            ? nlohmann::json::array({ttr.elevated_plate_ref_xy.x, ttr.elevated_plate_ref_xy.y})
+                                            : nlohmann::json(nullptr)},
+              {"ground_plate_margin", ttr.ground_plate_margin},
+              {"elevated_plate_margin", ttr.elevated_plate_margin},
+              {"has_depth_metrics", ttr.has_depth_metrics},
+              {"lateral_residual_cm", ttr.lateral_residual_cm},
+              {"along_ray_delta_cm", ttr.along_ray_delta_cm},
+              {"depth_correction_cm", ttr.depth_correction_cm},
+              {"depth_refined", ttr.depth_refined},
+              {"depth_reject_reason", ttr.depth_reject_reason},
+              {"plate_candidates_summary", ttr.plate_candidates_summary},
               {"final_target", ttr.final_target}, {"final_state", radar::target_state_str(ttr.final_state)},
               {"final_confidence", ttr.final_confidence},
               {"filtered_referee_xy", ttr.filtered_referee_xy.has_value()
@@ -1132,7 +1221,7 @@ int main(int argc, char** argv) {
 
       uint64_t last_stateful_gen = active_gen;
       std::mutex gen_mtx;
-      const bool collect_diag = !sim_diag_dir.empty();
+      const bool collect_diag = !sim_diag_dir.empty() || cfg.projection_diag_details;
 
       radar::AsyncPipelineRunner<std::vector<radar::CarDetection>, radar::AlgorithmFrameResult, SimEnvelope> runner(
           acfg,
@@ -1201,7 +1290,7 @@ int main(int argc, char** argv) {
         warnings.push_back("async_pipeline_error:" + async_stats.last_error);
       }
     } else {
-      const bool collect_diag = !sim_diag_dir.empty();
+      const bool collect_diag = !sim_diag_dir.empty() || cfg.projection_diag_details;
       auto on_gen_reset = [&](uint64_t) { pipeline.reset_tracking_state(); };
       double last_paused_status_mono = 0.0;
       while (!g_stop.load()) {
