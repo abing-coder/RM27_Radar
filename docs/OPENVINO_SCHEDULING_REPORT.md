@@ -55,6 +55,8 @@ env PYTHONPATH="python:sim/scripts:." PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
 
 ## 4. 开发机实测结果（i9-14900HX 纯 CPU）
 
+复核时从两个分支的 12 份原始日志重新计算稳态吞吐、帧龄 P95 和 P99，逐帧与同一 CPU 基准比对。每轮 170 帧，共 521 个有效实测槽位，剔除 20 帧预热后为 464 个。更严格的轮次、有效池、时钟和源帧检查未改变本次 CPU 选型。异构设备仍待上机。原表的编译和计时数据保持不变。
+
 ### 4.1 三轮 AB/BA 成对对照（`pool=16`，无录像，每轮 521 个实测槽位）
 
 **`sim/gazebo@1e7fbb2`（`ROS2=OFF`）**
@@ -134,7 +136,7 @@ env PYTHONPATH="python:sim/scripts:." PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
 
 - **两阶段决策**：
   1. 是否更换设备布局：本机仅 `CPU` 可用，`GPU+CPU` 与 `GPU+NPU` 严格返回 `unavailable`，维持 `CPU+CPU`；`configs/competition.yaml` 中的 `GPU+NPU` 在本机未验证，不自动覆盖。
-  2. 是否开启跨帧 `pipeline`：`CPU+CPU` 下跨帧重叠与排队使帧龄 P95 暴涨 `+197%`–`+377%`，否决 `pipeline`，**保留默认 `serial` + 帧内异步装甲板请求池（默认 `16`）**。
+  2. 是否开启跨帧 `pipeline`：`CPU+CPU` 下跨帧重叠与排队使帧龄 P95 暴涨 `+197%`–`+377%`，否决 `pipeline`，**保留默认 `serial` + 帧内异步装甲板请求池（本实验指定 16，运行时默认按设备建议值在 1 到 16 之间选择）**。
 - **保留原方案回退命令**（停止异常进程后执行）：
 
 ```bash
