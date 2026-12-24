@@ -986,6 +986,16 @@ int main(int argc, char** argv) {
           {"schedule_mode", cfg.schedule_mode},
           {"resolved_car_device", pipeline.car_device()},
           {"resolved_armor_device", pipeline.armor_device()},
+          {"requested_armor_pool_size", cfg.armor_pool_size},
+          {"effective_armor_pool_size", pipeline.armor_detector().pool_size()},
+          {"strict_device", cfg.strict_device},
+          {"record_raw", record_raw},
+          {"record_overlay", record_overlay},
+#ifdef RADAR_ENABLE_ROS2
+          {"ros2_enabled", true},
+#else
+          {"ros2_enabled", false},
+#endif
           {"same_device_contention", pipeline.same_device_contention()},
           {"car_compile_report", radar::compile_report_to_json(pipeline.car_compile_report())},
           {"armor_compile_report", radar::compile_report_to_json(pipeline.armor_compile_report())},
