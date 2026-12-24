@@ -26,6 +26,8 @@ bash scripts/start_launcher.sh
 
 实车默认关闭可选的车板关联策略（`projection.occlusion_aware: false`），可通过 `--occlusion-aware` 试用并用 `--no-occlusion-aware` 回退。[单目遮挡实验报告](docs/MONOCULAR_OCCLUSION_REPORT.md)
 
+车辆重新出现后，车框可能先恢复，编号仍沿用旧值。排查位置突跳时，请同时核对车号、装甲识别结果和实测状态。
+
 ## 致谢
 
 本项目由珠海科技学院征途 Uprising 战队维护，基于[江南大学 SHARK](https://github.com/JNU-SHARK/shark-radar-vision) 的视觉工程开发。跟踪与身份分配参考了[香港科技大学 ENTERPRIZE](https://github.com/hkustenterprize/RM2025-Radar-Algorithm)，单目定位、身份平滑与盲区预测参考了[香港科技大学（广州）PnX](https://github.com/PnX-HKUSTGZ/RoboMaster-2026-Radar-Recognition)。
