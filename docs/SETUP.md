@@ -35,18 +35,41 @@ bash scripts/start_launcher.sh
 
 ## 比较 OpenVINO 调度
 
-准备一段有可识别机器人的录像，将下方路径换成本地文件。选择未使用过的输出目录。
+准备一段有可识别机器人的录像，将下方路径换成本地文件，并使用未使用过的输出目录。
+
+- **单轮初筛**（控制台「一键自检与设备诊断」默认使用此模式，不会生成正式 `recommended_overlay.yaml`）：
 
 ```bash
 out=$(mktemp -d)
-echo "$out"
-.venv/bin/python tools/nuc_benchmark.py --video /path/to/match.mp4 \
-  --start-frame 0 --frames 60 --out-dir "$out"
+.venv/bin/python tools/nuc_benchmark.py --mode screen --video /path/to/match.mp4 \
+  --start-frame 1500 --frames 40 --cpp-bin ./cpp/build/radar_vision_cpp --out-dir "$out"
 ```
 
-查看输出目录中的 `benchmark.json`，先检查实际设备、输出一致性和丢帧，再对照相同设备与请求池的 `e2e_wall_ms_p95` 和 `wall_fps`。前者衡量采集到发布打点的帧龄，后者包含进程启动耗时。短片只适合初筛。推荐文件不会自动应用。
+- **配对复测**（AB/BA 交替 3 轮，每轮预热 20 帧后测量 150 帧，分别评估设备布局与跨帧 `pipeline`）：
 
-默认 `serial` 依次处理每帧，装甲请求仍可并发。用 `--schedule pipeline` 试验跨帧重叠。帧龄变大、结果不一致或收益不稳定时，移除试验覆盖并显式传 `--schedule serial`。设备不可用时，离线测试可另加 `--car-device CPU --armor-device CPU`。现场选型请在目标机复测，参见 [NUC 操作卡](NUC_225H_OPERATOR_CARD.md)。
+```bash
+out=$(mktemp -d)
+.venv/bin/python tools/nuc_benchmark.py --mode paired --video /path/to/match.mp4 \
+  --start-frame 1500 --warmup-frames 20 --frames 150 --repeats 3 --pool-size 16 \
+  --layouts CPU+CPU,GPU+CPU,GPU+NPU --deploy-config configs/competition.yaml \
+  --cpp-bin ./cpp/build/radar_vision_cpp --out-dir "$out"
+```
+
+查看输出目录中的 `benchmark.json` 和 `benchmark_summary.md`：
+
+- 帧龄定义为同一单调时钟下 `publish_mono_ms - capture_mono_ms`（仅量到软件发布打点，不等同于裁判接收延迟）。
+- 稳态 FPS（`steady_fps`）基于预热后的帧跨度计算；进程 FPS（`wall_fps`）包含进程启动耗时。
+- 默认可配置工程门槛（非比赛规则）：同输入 `compare_replay_outputs.py --require-measured` 零差异、至少 3 对且每对合格、P95 改善中位数 >= 10%、稳态 FPS 降幅中位数 <= 5%、任一轮 P95 或 P99 退化 <= 10%。推荐文件标记 `auto_apply: false`，不会自动改写正式配置。
+- 严格模式 `--strict-device` 在缺少 GPU/NPU 时记为 `unavailable`，不会回退到 CPU 冒充异构成绩。
+
+默认 `serial` 依次处理每帧，帧内多个装甲区域仍异步推理。`pipeline` 让下一帧车体检测与当前帧有状态处理重叠。若帧龄变大、结果不一致、设备故障或收益不稳定，保留或立即回退原方案：
+
+```bash
+./cpp/build/radar_vision_cpp --config configs/offline_video_template.yaml \
+  --schedule serial --car-device CPU --armor-device CPU
+```
+
+开发机 CPU 实测与选型依据见[OpenVINO 调度报告](OPENVINO_SCHEDULING_REPORT.md)，现场检查清单见 [NUC 操作卡](NUC_225H_OPERATOR_CARD.md)。
 
 ## Gazebo 依赖
 

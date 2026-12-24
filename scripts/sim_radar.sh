@@ -645,7 +645,7 @@ elif [[ "$NO_VISION" == true ]]; then
     wait
   fi
 else
-  BIN="$REPO_ROOT/cpp/build/radar_vision_cpp"
+  BIN="${RM27_RADAR_CPP_BIN:-$REPO_ROOT/cpp/build/radar_vision_cpp}"
   if [[ ! -x "$BIN" ]]; then
     echo "C++ binary not found at $BIN. Build with -DRADAR_ENABLE_ROS2=ON first." >&2
     exit 1

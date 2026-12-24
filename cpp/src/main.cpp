@@ -1174,7 +1174,7 @@ int main(int argc, char** argv) {
           handle_control_action(cmd, on_gen_reset);
         }
         refresh_ui_and_keys(on_gen_reset);
-        if (g_stop.load()) break;
+        if (g_stop.load() || runner.has_runtime_error()) break;
         if (paused.load() && step_budget.load() <= 0) {
           const double nm = steady_now_sec();
           if (!status_json_path.empty() && nm - last_paused_status_mono >= 0.25) {
@@ -1342,10 +1342,20 @@ int main(int argc, char** argv) {
       auto sj = build_status_json(false, paused.load(), cfg, pipeline, source, last_res,
                                   frame_idx, last_src_idx, last_emitted_gen, final_fps,
                                   last_clock_domain, publish_disabled, wstats.dropped_frames, warnings);
+      if (async_stats.runtime_errors > 0) {
+        sj["error"] = async_stats.last_error;
+        sj["runtime_errors"] = async_stats.runtime_errors;
+      }
       atomic_write_text(status_json_path, sj.dump());
     }
 
     if (!headless) cv::destroyAllWindows();
+
+    if (async_stats.runtime_errors > 0) {
+      std::cerr << "[AsyncPipeline] ERROR: runtime failure (" << async_stats.runtime_errors
+                << "): " << async_stats.last_error << "\n";
+      return 2;
+    }
 
     if (!g_stop.load()) {
       if (max_frames > 0 && frame_idx < max_frames) {
