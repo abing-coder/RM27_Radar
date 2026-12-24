@@ -78,6 +78,7 @@
     "cpp/tests/test_u0_identity_recovery_cpp.cpp",
     "cpp/tests/test_u3_color_and_reacq_cpp.cpp",
     "cpp/tests/test_h0_identity_handoff_cpp.cpp",
+    "cpp/tests/test_monocular_occlusion_cpp.cpp",
     "python/calibration_solver.py",
     "python/launch_policy.py",
     "python/preflight_check.py",
@@ -99,7 +100,8 @@
     "tests/test_r2_calibration_and_geometry.py",
     "tests/test_r3_ablation_and_sensitivity.py",
     "tests/test_t0_identity_reacquisition.py",
-    "tests/test_openvino_scheduling_selection.py"
+    "tests/test_openvino_scheduling_selection.py",
+    "tests/test_monocular_occlusion.py"
   ],
   "hybrid_files": [
     "cpp/CMakeLists.txt",

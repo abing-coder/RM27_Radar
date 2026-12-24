@@ -391,6 +391,9 @@ int main(int argc, char** argv) {
   int max_frames = 0;
   int debug_delay_ms = 0;
   int cli_armor_pool_size = -1;
+  int cli_occlusion_aware = -1;
+  std::string cli_occlusion_mode;
+  bool cli_proj_diag_details = false;
   int cli_start_frame = -1;
   int cli_loop = -1;
   double cli_speed = -1.0;
@@ -421,6 +424,10 @@ int main(int argc, char** argv) {
     else if (arg == "--car-device" && i + 1 < argc) cli_car_device = argv[++i];
     else if (arg == "--armor-device" && i + 1 < argc) cli_armor_device = argv[++i];
     else if (arg == "--armor-pool-size" && i + 1 < argc) cli_armor_pool_size = std::stoi(argv[++i]);
+    else if (arg == "--occlusion-aware") cli_occlusion_aware = 1;
+    else if (arg == "--no-occlusion-aware") cli_occlusion_aware = 0;
+    else if (arg == "--occlusion-mode" && i + 1 < argc) cli_occlusion_mode = argv[++i];
+    else if (arg == "--proj-diag-details") cli_proj_diag_details = true;
     else if (arg == "--side" && i + 1 < argc) cli_side = argv[++i];
     else if (arg == "--start-frame" && i + 1 < argc) cli_start_frame = std::stoi(argv[++i]);
     else if (arg == "--speed" && i + 1 < argc) cli_speed = std::stod(argv[++i]);
@@ -469,6 +476,15 @@ int main(int argc, char** argv) {
     if (!cli_armor_device.empty()) cfg.armor_openvino_device = cli_armor_device;
     if (cli_strict_device) cfg.strict_device = true;
     if (cli_armor_pool_size >= 0) cfg.armor_pool_size = cli_armor_pool_size;
+    if (cli_occlusion_aware >= 0) cfg.projection_occlusion_aware = (cli_occlusion_aware != 0);
+    if (!cli_occlusion_mode.empty()) {
+      if (cli_occlusion_mode != "full" && cli_occlusion_mode != "assoc_only" &&
+          cli_occlusion_mode != "layer_only" && cli_occlusion_mode != "plate_depth_only") {
+        throw std::invalid_argument("Invalid --occlusion-mode value: " + cli_occlusion_mode);
+      }
+      cfg.projection_occlusion_mode = cli_occlusion_mode;
+    }
+    if (cli_proj_diag_details) cfg.projection_diag_details = true;
     if (!cli_side.empty()) {
       char c = static_cast<char>(std::toupper(static_cast<unsigned char>(cli_side[0])));
       if (c != 'R' && c != 'B') throw std::invalid_argument("Invalid --side value: " + cli_side);

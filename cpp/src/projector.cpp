@@ -14,7 +14,10 @@ namespace {
 constexpr double kSpanBoundEps = 1e-6;
 }  // namespace
 
-FieldProjector::FieldProjector(const RadarConfig& cfg) : side_(cfg.side) {
+FieldProjector::FieldProjector(const RadarConfig& cfg)
+    : side_(cfg.side),
+      occlusion_aware_(cfg.projection_occlusion_aware),
+      occlusion_mode_(cfg.projection_occlusion_mode) {
   const std::string& calib = (side_ == 'R') ? cfg.calib_red : cfg.calib_blue;
   load_homography_pair_npy(calib, M_ground_, M_height_r_);
   meta_ = load_calibration_metadata(calib);
@@ -113,8 +116,17 @@ bool FieldProjector::is_in_calibration_span(double x, double y) const {
 }
 
 ProjectionDetail FieldProjector::project_image_point_detailed(
-    double px, double py, int img_w, int img_h, std::optional<Point2d> plate_px) const {
+    double px, double py, int img_w, int img_h,
+    std::optional<Point2d> plate_px,
+    bool car_plate_compatible,
+    std::optional<Point2d> prev_ref_xy,
+    std::optional<bool> override_occlusion_aware,
+    std::optional<std::string> override_mode) const {
   (void)plate_px;
+  (void)car_plate_compatible;
+  (void)prev_ref_xy;
+  (void)override_occlusion_aware;
+  (void)override_mode;
   ProjectionDetail detail;
   detail.metadata_known = meta_.metadata_known;
   if (!std::isfinite(px) || !std::isfinite(py)) {
@@ -149,6 +161,11 @@ ProjectionDetail FieldProjector::project_image_point_detailed(
     return detail;
   }
 
+  detail.has_diag = true;
+  detail.has_ground_car = true;
+  detail.ground_car_ref_xy = convert_map_point(Point2d{gx, gy}).second;
+  detail.projection_source = "homography_ground";
+
   // Reject out-of-bounds ground projections BEFORE mask lookup so OOB points cannot
   // clamp onto an elevated border pixel and falsely invoke M_height_r_.
   if (!is_in_calibration_span(gx, gy)) {
@@ -169,16 +186,25 @@ ProjectionDetail FieldProjector::project_image_point_detailed(
   const cv::Vec3b color = mask_image_.at<cv::Vec3b>(my, mx);
 
   double rx = gx, ry = gy;
+  double hx = 0.0, hy = 0.0;
+  std::string h_err;
+  if (apply_homography_double(M_height_r_, cx, cy, hx, hy, h_err)) {
+    detail.has_elevated_car = true;
+    detail.elevated_car_ref_xy = convert_map_point(Point2d{hx, hy}).second;
+  }
   if (color[0] == 0 && color[1] == 0 && color[2] == 0) {
     detail.layer = "ground";
   } else {
-    if (!apply_homography_double(M_height_r_, cx, cy, rx, ry, err)) {
+    if (!detail.has_elevated_car) {
       detail.layer = "elevated";
       detail.valid = false;
-      detail.reject_reason = err;
+      detail.reject_reason = h_err;
       return detail;
     }
+    rx = hx;
+    ry = hy;
     detail.layer = "elevated";
+    detail.projection_source = "homography_elevated";
   }
 
   detail.raw_map_xy = Point2d{rx, ry};
