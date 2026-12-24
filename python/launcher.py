@@ -641,7 +641,7 @@ class MatchLauncher(QMainWindow):
         lay.setSpacing(8)
         bar = QHBoxLayout()
         self.btn_run_preflight = QPushButton("运行一键只读自检与 OpenVINO 探针")
-        self.btn_run_bench = QPushButton("运行 NUC 基准矩阵 (40帧)")
+        self.btn_run_bench = QPushButton("运行设备初筛 (40帧，仅初筛不改配置)")
         self.btn_copy_fix = QPushButton("复制选中修复命令")
         bar.addWidget(self.btn_run_preflight)
         bar.addWidget(self.btn_run_bench)
@@ -1161,9 +1161,22 @@ class MatchLauncher(QMainWindow):
         if self.aux_process is not None and self.aux_process.state() != QProcess.NotRunning:
             QMessageBox.information(self, "任务运行中", "请等待当前诊断/仿真任务完成。")
             return
+        cpp_bin = find_cpp_binary(PROJECT_ROOT)
+        if cpp_bin is None:
+            QMessageBox.critical(
+                self, "未找到 C++ 可执行文件",
+                "请先编译：bash scripts/build_v1.sh --ros2 off"
+            )
+            return
         out_dir = PROJECT_ROOT / ".runtime" / "nuc_benchmark"
-        self.diag_output.setPlainText("正在运行 OpenVINO / NUC 基准矩阵（约 15-40 秒）…")
-        args = [str(PROJECT_ROOT / "tools" / "nuc_benchmark.py"), "--out-dir", str(out_dir), "--frames", "40"]
+        self.diag_output.setPlainText("正在运行单轮设备初筛（仅作初筛，不会修改正式配置）…")
+        args = [
+            str(PROJECT_ROOT / "tools" / "nuc_benchmark.py"),
+            "--mode", "screen",
+            "--cpp-bin", str(cpp_bin),
+            "--out-dir", str(out_dir),
+            "--frames", "40",
+        ]
         if self.video_path.text().strip():
             args.extend(["--video", self.video_path.text().strip(), "--start-frame", str(self.start_frame.value())])
         self._start_aux(sys.executable, args, "bench")
@@ -1223,8 +1236,16 @@ class MatchLauncher(QMainWindow):
     def _aux_finished(self, code: int, _status) -> None:
         if self.aux_kind == "bench":
             md = PROJECT_ROOT / ".runtime" / "nuc_benchmark" / "benchmark_summary.md"
-            if code == 0 and md.is_file():
-                self.diag_output.setPlainText(md.read_text(encoding="utf-8"))
+            banner = (
+                "[单轮初筛说明] 本次结果仅用于初筛，不会自动修改任何正式配置。\n"
+                "如需正式选型，请在目标机运行 --mode paired --repeats 3 --warmup-frames 20 --frames 150。\n"
+                "回退命令: ./cpp/build/radar_vision_cpp --config configs/offline_video_template.yaml "
+                "--schedule serial --car-device CPU --armor-device CPU\n"
+            )
+            if md.is_file():
+                self.diag_output.setPlainText(banner + f"(exit_code={code})\n\n" + md.read_text(encoding="utf-8"))
+            else:
+                self.diag_output.appendPlainText(f"\n[初筛结束] exit_code={code}\n{banner}")
         elif self.aux_kind == "sim":
             self.btn_stop_sim.setEnabled(False)
             self.sim_output.appendPlainText(f"\n[仿真结束] exit_code={code}")

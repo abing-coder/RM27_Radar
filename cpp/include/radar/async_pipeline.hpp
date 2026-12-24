@@ -158,6 +158,8 @@ class AsyncPipelineRunner {
     cv_.notify_all();
   }
 
+  bool has_runtime_error() const { return runtime_error_flag_.load(); }
+
   void drain_and_stop() {
     {
       std::lock_guard<std::mutex> lk(mtx_);
@@ -245,11 +247,18 @@ class AsyncPipelineRunner {
         if (!ok) {
           ++stats_.runtime_errors;
           stats_.last_error = err;
+          runtime_error_flag_.store(true);
+          accepting_ = false;
+          stats_.stale_gen_dropped += in_q_.size() + car_done_q_.size();
+          inflight_ -= car_done_q_.size();
+          in_q_.clear();
+          car_done_q_.clear();
+          car_done_eof_ = true;
           --inflight_;
           cv_.notify_all();
-          continue;
+          return;
         }
-        if (env.stream_generation < current_gen_) {
+        if (env.stream_generation < current_gen_ || runtime_error_flag_.load()) {
           ++stats_.stale_gen_dropped;
           ++stats_.late_callbacks_dropped;
           --inflight_;
@@ -316,9 +325,16 @@ class AsyncPipelineRunner {
         if (!ok) {
           ++stats_.runtime_errors;
           stats_.last_error = err;
+          runtime_error_flag_.store(true);
+          accepting_ = false;
+          stats_.stale_gen_dropped += in_q_.size() + car_done_q_.size();
+          inflight_ -= car_done_q_.size();
+          in_q_.clear();
+          car_done_q_.clear();
+          car_done_eof_ = true;
           --inflight_;
           cv_.notify_all();
-          continue;
+          return;
         }
         if (item.env.stream_generation < current_gen_) {
           ++stats_.stale_gen_dropped;
@@ -348,6 +364,7 @@ class AsyncPipelineRunner {
   mutable std::mutex mtx_;
   std::mutex publish_mtx_;
   std::condition_variable cv_;
+  std::atomic<bool> runtime_error_flag_{false};
   bool running_ = false;
   bool accepting_ = false;
   bool car_done_eof_ = false;

@@ -277,12 +277,97 @@ void test_session_writer_bounded_and_disabled_publish(const fs::path& tmp_dir) {
   check(fs::is_regular_file(tmp_dir / "session_manifest.json"), "session_manifest.json must exist");
 }
 
+void test_runtime_error_failfast_drain_and_serial_restart() {
+  AsyncPipelineConfig acfg;
+  acfg.enabled = true;
+  acfg.offline_deterministic = true;
+  acfg.max_inflight_frames = 2;
+  acfg.prefetch_car_frames = 1;
+
+  std::vector<uint64_t> published;
+  AsyncPipelineRunner<int, int> runner(
+      acfg,
+      /*detect_fn=*/[](const FrameEnvelope& env) -> int {
+        if (env.seq == 2) throw std::runtime_error("simulated_device_fault");
+        return static_cast<int>(env.seq * 10);
+      },
+      /*stateful_fn=*/[](const FrameEnvelope& env, const int& car_res, double) -> int {
+        if (env.seq == 1) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return car_res;
+      },
+      /*publish_fn=*/[&](const FrameEnvelope& env, const int&, const PipelineTimelineEntry&) {
+        published.push_back(env.seq);
+      });
+  runner.start();
+  for (uint64_t s = 1; s <= 5; ++s) {
+    if (runner.has_runtime_error()) break;
+    FrameEnvelope env;
+    env.stream_generation = 1;
+    env.seq = s;
+    env.frame = cv::Mat(8, 8, CV_8UC3);
+    runner.submit(std::move(env));
+  }
+  runner.drain_and_stop();
+  const auto st = runner.stats();
+  check(runner.has_runtime_error(), "runtime error must trip fail-fast flag");
+  check(st.runtime_errors == 1, "expected exactly 1 recorded runtime error");
+  check(st.last_error.find("simulated_device_fault") != std::string::npos,
+        "runtime error text must be preserved");
+  for (uint64_t seq : published) {
+    check(seq < 2, "frames at/after runtime error must never be published");
+  }
+
+  // Stop -> clear -> restart under serial must match cold-start serial identity state.
+  auto run_seq = [](IdentityManager& ids, VehicleTracker& trk) -> std::map<std::string, int> {
+    std::map<std::string, int> owners;
+    for (int f = 1; f <= 3; ++f) {
+      double ts = f * 0.1;
+      auto tracks = trk.update({CarDetection{Box{100.f + f, 100.f, 160.f + f, 180.f}, 0.9f}}, ts);
+      std::vector<int> active;
+      std::vector<VehicleTrack*> ptrs;
+      std::map<int, Point2d> pos;
+      for (auto& t : tracks) {
+        if (t.observed) {
+          active.push_back(t.track_id);
+          ptrs.push_back(&t);
+          pos[t.track_id] = Point2d{1200.0 + f, 600.0};
+        }
+      }
+      ids.begin_frame(active, f);
+      for (int tid : active) {
+        ArmorEvidence ev{};
+        ev.track_id = tid;
+        ev.label = "R1";
+        ev.confidence = 0.92;
+        ev.color_committed = true;
+        ids.add_evidence(ev, f, ts);
+      }
+      auto out = ids.assign(ptrs, pos, nullptr, nullptr, ts);
+      for (const auto& [name, slot] : out) {
+        if (slot.valid() && slot.track_id.has_value()) owners[name] = *slot.track_id;
+      }
+    }
+    return owners;
+  };
+  VehicleTracker trk_cold(0.3, 0.1, 1, 3.0);
+  IdentityManager ids_cold({"R1"}, 0.85, 0.6, 0.15, 2, 5);
+  auto cold_owners = run_seq(ids_cold, trk_cold);
+
+  // Reset simulates stopping pipeline and restarting cleanly with original serial config.
+  trk_cold.reset();
+  ids_cold.reset();
+  auto restart_owners = run_seq(ids_cold, trk_cold);
+  check(!cold_owners.empty() && cold_owners == restart_owners,
+        "clean restart after reset must match cold-start serial identity assignment");
+}
+
 }  // namespace
 
 int main() {
   test_roi_scheduler_over_16_and_no_spurious_decay();
   test_async_pipeline_order_overlap_and_stale_gen();
   test_realtime_inflight_bound();
+  test_runtime_error_failfast_drain_and_serial_restart();
   test_ov_runtime_cache_isolation_and_strict_device();
   fs::path tmp = fs::temp_directory_path() / "rm27_v1_session_writer_test";
   fs::remove_all(tmp);
