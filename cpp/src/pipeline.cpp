@@ -311,7 +311,11 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
   std::vector<ProjectionDetail> projected_batch;
   std::vector<RoiTransform> batch_transforms;
   std::vector<std::vector<ArmorDetection>> batch;
-  const bool use_assoc = cfg_.projection_occlusion_aware &&
+  const bool effective_occlusion_aware =
+      cfg_.projection_occlusion_aware_explicit
+          ? cfg_.projection_occlusion_aware
+          : (fused ? true : cfg_.projection_occlusion_aware);
+  const bool use_assoc = effective_occlusion_aware &&
                          (cfg_.projection_occlusion_mode == "full" || cfg_.projection_occlusion_mode == "assoc_only");
   if (use_plate_team) {
     std::vector<std::pair<int, Box>> requests;

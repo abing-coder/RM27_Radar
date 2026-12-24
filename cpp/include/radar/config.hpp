@@ -118,6 +118,7 @@ struct RadarConfig {
   bool allow_out_of_roster_armor_geometry = false;
   bool runtime_undistort = false;
   bool projection_occlusion_aware = false;
+  bool projection_occlusion_aware_explicit = false;
   std::string projection_occlusion_mode = "full";  // full|assoc_only|layer_only|plate_depth_only
   bool projection_diag_details = false;
 

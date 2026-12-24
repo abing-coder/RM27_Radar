@@ -77,7 +77,9 @@ cv::Point2d plate_only_chassis(const cv::Point2d& plate, const cv::Point2d& plat
 
 FieldProjector::FieldProjector(const RadarConfig& cfg)
     : side_(cfg.side),
-      occlusion_aware_(cfg.projection_occlusion_aware),
+      occlusion_aware_(cfg.projection_occlusion_aware_explicit
+                           ? cfg.projection_occlusion_aware
+                           : (cfg.point_source == "shared_fused" ? true : cfg.projection_occlusion_aware)),
       occlusion_mode_(cfg.projection_occlusion_mode) {
   const std::string& calib = (side_ == 'R') ? cfg.calib_red : cfg.calib_blue;
   load_homography_pair_npy(calib, M_ground_, M_height_r_);
@@ -340,17 +342,19 @@ ProjectionDetail FieldProjector::project_image_point_detailed(
         const auto fused_e = refine_depth(deck, -ray.delta, pe, &ref_e, &lat_e, &along_e, &corr_e, &rej_e);
         const bool ok_g = car_plate_compatible && ref_g && is_in_calibration_span(fused_g.x, fused_g.y);
         const bool ok_e = car_plate_compatible && ref_e && is_in_calibration_span(fused_e.x, fused_e.y);
-        if (ok_g || ok_e) {
-          const double sg = -margin(fused_g) + 0.5 * (-gm_plate);
-          const double se = margin(fused_e) + 0.5 * em_plate;
-          if (ok_g && !ok_e) {
+        const double sg_f = -margin(fused_g) + 0.5 * (-gm_plate);
+        const double se_f = margin(fused_e) + 0.5 * em_plate;
+        const bool single_e_ok = ok_e && !ok_g && margin(fused_e) > 0.0 && (se_f > sg_f);
+        const bool single_g_ok = ok_g && !ok_e && margin(fused_g) < 0.0 && (sg_f > se_f);
+        if ((ok_g && ok_e) || single_e_ok || single_g_ok) {
+          if (single_g_ok) {
             elevated = false;
-          } else if (ok_e && !ok_g) {
+          } else if (single_e_ok) {
             elevated = true;
-          } else if (std::abs(se - sg) < 20.0 && prev_ref_xy.has_value()) {
+          } else if (std::abs(se_f - sg_f) < 20.0 && prev_ref_xy.has_value()) {
             elevated = prev_dist(fused_e) < prev_dist(fused_g);
           } else {
-            elevated = se > sg;
+            elevated = se_f > sg_f;
           }
           center = elevated ? fused_e : fused_g;
           detail.has_depth_metrics = true;
@@ -361,46 +365,75 @@ ProjectionDetail FieldProjector::project_image_point_detailed(
           detail.depth_reject_reason.clear();
           detail.projection_source = elevated ? "fused_elevated" : "fused_ground";
         } else {
-          // 2. Neither hypothesis is car-plate compatible: evaluate plate-only chassis on both layers.
-          const auto pch_g = plate_only_chassis(pg, -plate_ray.delta);
-          const auto pch_e = plate_only_chassis(pe, -plate_ray.delta);
-          const bool in_g = is_in_calibration_span(pch_g.x, pch_g.y);
-          const bool in_e = is_in_calibration_span(pch_e.x, pch_e.y);
-          const double sg = in_g ? (-margin(pch_g) + 0.5 * (-gm_plate)) : -1e9;
-          const double se = in_e ? (margin(pch_e) + 0.5 * em_plate) : -1e9;
-          const double best_s = std::max(sg, se);
-          const double gap_s = std::abs(se - sg);
-          bool pick_valid = false;
-          if (in_g || in_e) {
-            if (best_s >= 15.0 && gap_s >= 15.0) {
-              elevated = se > sg;
-              pick_valid = true;
-            } else if (prev_ref_xy.has_value()) {
-              const double dg = in_g ? prev_dist(pch_g) : 1e9;
-              const double de = in_e ? prev_dist(pch_e) : 1e9;
-              if (std::min(dg, de) <= 120.0 && std::abs(dg - de) >= 30.0) {
-                elevated = de < dg;
+          // 2. Check if this is only a mild compatible miss (keep car crown anchor without layer jump).
+          const bool elev_car = em_car > -gm_car;
+          const bool elev_plate = em_plate > -gm_plate;
+          const double lat_sel = elev_car ? lat_e : lat_g;
+          const double along_sel = elev_car ? along_e : along_g;
+          const double corr_sel = elev_car ? corr_e : corr_g;
+          const double eff_corr_sel =
+              (std::abs(lat_sel) <= 30.0)
+                  ? corr_sel
+                  : (along_sel + std::sqrt(std::max(0.0, 1600.0 - lat_sel * lat_sel)));
+          const double plate_margin_sel = elev_car ? em_plate : -gm_plate;
+          const bool mild_compat_miss =
+              car_plate_compatible &&
+              std::isfinite(eff_corr_sel) &&
+              std::abs(lat_sel) <= 50.0 &&
+              std::abs(eff_corr_sel) <= 60.0 &&
+              !(elev_car != elev_plate && std::abs(plate_margin_sel) >= 20.0);
+          if (mild_compat_miss) {
+            elevated = elev_car;
+            center = elevated ? deck : ground;
+            detail.has_depth_metrics = true;
+            detail.lateral_residual_cm = lat_sel;
+            detail.along_ray_delta_cm = along_sel;
+            detail.depth_correction_cm = corr_sel;
+            detail.depth_refined = false;
+            detail.depth_reject_reason = elev_car ? rej_e : rej_g;
+            detail.projection_source = elevated ? "crown_elevated" : "crown_ground";
+          } else {
+            // 3. Genuine conflict/incompatibility: evaluate terrain-consistent plate-only chassis on both layers.
+            const auto pch_g = plate_only_chassis(pg, -plate_ray.delta);
+            const auto pch_e = plate_only_chassis(pe, -plate_ray.delta);
+            const bool in_g = is_in_calibration_span(pch_g.x, pch_g.y) && margin(pch_g) < 0.0;
+            const bool in_e = is_in_calibration_span(pch_e.x, pch_e.y) && margin(pch_e) > 0.0;
+            const double sg = in_g ? (-margin(pch_g) + 0.5 * (-gm_plate)) : -1e9;
+            const double se = in_e ? (margin(pch_e) + 0.5 * em_plate) : -1e9;
+            const double best_s = std::max(sg, se);
+            const double gap_s = std::abs(se - sg);
+            bool pick_valid = false;
+            if (in_g || in_e) {
+              if (best_s >= 15.0 && gap_s >= 15.0) {
+                elevated = se > sg;
                 pick_valid = true;
+              } else if (prev_ref_xy.has_value()) {
+                const double dg = in_g ? prev_dist(pch_g) : 1e9;
+                const double de = in_e ? prev_dist(pch_e) : 1e9;
+                if (std::min(dg, de) <= 120.0 && std::abs(dg - de) >= 30.0) {
+                  elevated = de < dg;
+                  pick_valid = true;
+                }
               }
             }
+            detail.has_depth_metrics = true;
+            const bool show_e = (se >= sg);
+            detail.lateral_residual_cm = show_e ? lat_e : lat_g;
+            detail.along_ray_delta_cm = show_e ? along_e : along_g;
+            detail.depth_correction_cm = show_e ? corr_e : corr_g;
+            detail.depth_refined = false;
+            if (!pick_valid) {
+              detail.layer = elevated ? "elevated" : "ground";
+              detail.projection_source = "ambiguous_car_plate_incompat";
+              detail.depth_reject_reason = !car_plate_compatible ? "car_plate_incompatible" : (show_e ? rej_e : rej_g);
+              detail.valid = false;
+              detail.reject_reason = "ambiguous_car_plate_incompat";
+              return detail;
+            }
+            center = elevated ? pch_e : pch_g;
+            detail.depth_reject_reason = !car_plate_compatible ? "car_plate_incompatible" : (elevated ? rej_e : rej_g);
+            detail.projection_source = elevated ? "plate_fallback_elevated" : "plate_fallback_ground";
           }
-          detail.has_depth_metrics = true;
-          const bool show_e = (se >= sg);
-          detail.lateral_residual_cm = show_e ? lat_e : lat_g;
-          detail.along_ray_delta_cm = show_e ? along_e : along_g;
-          detail.depth_correction_cm = show_e ? corr_e : corr_g;
-          detail.depth_refined = false;
-          if (!pick_valid) {
-            detail.layer = elevated ? "elevated" : "ground";
-            detail.projection_source = "ambiguous_car_plate_incompat";
-            detail.depth_reject_reason = !car_plate_compatible ? "car_plate_incompatible" : (show_e ? rej_e : rej_g);
-            detail.valid = false;
-            detail.reject_reason = "ambiguous_car_plate_incompat";
-            return detail;
-          }
-          center = elevated ? pch_e : pch_g;
-          detail.depth_reject_reason = !car_plate_compatible ? "car_plate_incompatible" : (elevated ? rej_e : rej_g);
-          detail.projection_source = elevated ? "plate_fallback_elevated" : "plate_fallback_ground";
         }
       }
     }
