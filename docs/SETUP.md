@@ -51,13 +51,18 @@ out=$(mktemp -d)
 out=$(mktemp -d)
 .venv/bin/python tools/nuc_benchmark.py --mode paired --video /path/to/match.mp4 \
   --start-frame 1500 --warmup-frames 20 --frames 150 --repeats 3 --pool-size 16 \
-  --layouts CPU+CPU,GPU+CPU,GPU+NPU --deploy-config configs/competition.yaml \
+  --layouts CPU+CPU,GPU+CPU,GPU+NPU \
   --cpp-bin ./cpp/build/radar_vision_cpp --out-dir "$out"
 ```
 
-查看输出目录中的 `benchmark.json` 和 `benchmark_summary.md`：
+在 `main` 上对照比赛设备布局时，追加 `--deploy-config configs/competition.yaml`。仿真分支没有此文件。指定不存在的配置会报错。部署对照只验证设备、调度和有效请求池，无法替代工业相机采集和正式比赛环境的验证。
+
+`--pool-size 16` 固定本次实验的请求池。运行时未指定池大小或设为 0 时按设备建议值选择，范围为 1 到 16。比较同设备的两种调度时，工具检查实际池大小和严格设备模式是否一致。
+
+查看输出目录中的 `benchmark.json` 和 `benchmark_summary.md`。
 
 - 帧龄定义为同一单调时钟下 `publish_mono_ms - capture_mono_ms`（仅量到软件发布打点，不等同于裁判接收延迟）。
+- 每轮逐帧核对处理序号、视频源帧和时间线。预热后必须还有有效实测（`steady_measured_slots`）。缺失或重复的轮次不能拼成有效对照。
 - 稳态 FPS（`steady_fps`）基于预热后的帧跨度计算；进程 FPS（`wall_fps`）包含进程启动耗时。
 - 默认可配置工程门槛（非比赛规则）：同输入 `compare_replay_outputs.py --require-measured` 零差异、至少 3 对且每对合格、P95 改善中位数 >= 10%、稳态 FPS 降幅中位数 <= 5%、任一轮 P95 或 P99 退化 <= 10%。推荐文件标记 `auto_apply: false`，不会自动改写正式配置。
 - 严格模式 `--strict-device` 在缺少 GPU/NPU 时记为 `unavailable`，不会回退到 CPU 冒充异构成绩。

@@ -26,7 +26,7 @@ bash scripts/sim_radar.sh --side B --no-gazebo-gui --compare-map
 
 ## 推理选择
 
-默认 `serial` 按帧处理，帧内多个装甲区域仍异步推理。`pipeline` 可以让相邻帧重叠执行，请先在目标设备完成多轮配对复测后再考虑开启，收益不稳定或帧龄退化时保留原调度。[测试与回退方法](docs/SETUP.md) · [调度实测报告](docs/OPENVINO_SCHEDULING_REPORT.md)
+默认按帧处理（`serial`），帧内装甲推理仍可并发。试用跨帧调度（`pipeline`）时，请在目标设备上用相同录像和请求池配对测试。帧龄变大或结果不一致时保留原方案。[测试与回退方法](docs/SETUP.md) · [调度实测报告](docs/OPENVINO_SCHEDULING_REPORT.md)
 
 ## 致谢
 

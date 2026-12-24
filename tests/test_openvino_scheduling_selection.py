@@ -612,3 +612,77 @@ def test_cpp_strict_unavailable_device_and_clean_serial_restart(tmp_path: Path):
     rep = json.loads(cmp_proc.stdout)
     assert cmp_proc.returncode == 0 and rep["ok"] is True and rep["diffs"] == []
     assert rep["measured_slots_a"] > 0
+
+
+@pytest.mark.parametrize("problem", [
+    "different_pool", "missing_p99", "invalid_fourth", "duplicate_repeat", "different_device",
+    "missing_steady_fps", "strict_mismatch", "missing_effective_pool",
+])
+def test_reject_incomplete_or_mismatched_rounds(problem):
+    pairs = [_pair(i, "CPU+CPU", 100, 105, 10, 75, 80, 12) for i in range(3)]
+    candidate = pairs[1]["pipeline"]
+    if problem == "different_pool":
+        candidate.update(pool_size=4, requested_pool_size=4, effective_pool_size=4)
+    elif problem == "missing_p99":
+        candidate["e2e_wall_ms_p99"] = None
+    elif problem == "invalid_fourth":
+        pairs.append(_pair(3, "CPU+CPU", 100, 105, 10, 75, 80, 12, valid=False))
+    elif problem == "duplicate_repeat":
+        pairs[2] = pairs[0]
+    elif problem == "different_device":
+        candidate["car_device"] = "GPU"
+    elif problem == "missing_steady_fps":
+        candidate.pop("steady_fps")
+    elif problem == "strict_mismatch":
+        candidate["strict_device"] = True
+    elif problem == "missing_effective_pool":
+        candidate.pop("effective_pool_size")
+    result = bench.evaluate_paired_selection({"CPU+CPU": pairs})
+    if problem in ("invalid_fourth", "duplicate_repeat"):
+        assert result["status"] != "validated"
+    else:
+        assert result["selected_schedule"] == "serial"
+
+
+@pytest.mark.parametrize("problem", ["source_shift", "seq_gap", "clock_reversal", "warmup_only"])
+def test_frame_alignment_after_warmup(tmp_path, problem):
+    frames = _valid_frame_rows(4)
+    timeline = _valid_timeline_entries(4)
+    for n, frame in enumerate(frames):
+        frame.update(stream_generation=1, seq=n + 1)
+    if problem == "source_shift":
+        for r in timeline:
+            r["source_frame_idx"] += 1
+    elif problem == "seq_gap":
+        timeline[-1]["seq"] += 1
+    elif problem == "clock_reversal":
+        for field in timeline[2]:
+            if field.endswith("_mono_ms"):
+                timeline[2][field] -= 160
+    elif problem == "warmup_only":
+        for r in frames[1:]:
+            r["targets"] = {}
+    fp, tp = tmp_path / "frames.jsonl", tmp_path / "timeline.jsonl"
+    _write_frames(fp, frames)
+    _write_timeline(tp, timeline)
+    result = bench._summarize_frames(fp, tp, warmup_frames=1, expected_total_frames=4)
+    if problem == "warmup_only":
+        assert result.get("steady_measured_slots", result["measured_slots"]) == 0
+    else:
+        assert not result["timeline_valid"]
+
+
+@pytest.mark.parametrize("schedule,pool,effective,optimal,ok", [
+    ("serial", 0, 8, 8, True), ("serial", 0, 16, 8, False),
+    ("serial", 16, 16, 8, True), ("serial", 8, 16, 8, False),
+    ("pipeline", 16, 16, 16, False), ("serial", 0, 16, None, False),
+])
+def test_deployment_requires_matching_schedule_and_pool(schedule, pool, effective, optimal, ok):
+    cfg = dict(schedule_mode=schedule, armor_pool_size=pool)
+    rounds = [dict(serial=dict(effective_pool_size=effective, optimal_requests=optimal))]
+    assert bench._deployment_conditions_match(cfg, rounds) is ok
+
+
+def test_explicit_missing_deployment_config_is_rejected(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        bench._parse_deploy_layout(tmp_path / "missing.yaml")

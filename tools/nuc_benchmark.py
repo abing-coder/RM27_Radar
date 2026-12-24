@@ -49,8 +49,9 @@ ROLLBACK_CMD = (
 NUC_RETEST_CMD = (
     "python3 tools/nuc_benchmark.py --mode paired --video raw/ultra2025_radar_data/ultra2025_match.mp4 "
     "--start-frame 1500 --warmup-frames 20 --frames 150 --repeats 3 --pool-size 16 "
-    "--layouts CPU+CPU,GPU+CPU,GPU+NPU --deploy-config configs/competition.yaml "
-    "--cpp-bin ./cpp/build/radar_vision_cpp --out-dir .runtime/nuc_bench_225h"
+    "--layouts CPU+CPU,GPU+CPU,GPU+NPU "
+    + ("--deploy-config configs/competition.yaml " if (ROOT / "configs/competition.yaml").is_file() else "")
+    + "--cpp-bin ./cpp/build/radar_vision_cpp --out-dir .runtime/nuc_bench_225h"
 )
 FLOAT_EPS = 1e-9
 
@@ -87,9 +88,9 @@ class SelectionThresholds:
     max_single_repeat_regress_pct: float = 10.0
 
     def validate(self) -> None:
-        if isinstance(self.min_repeats, bool) or self.min_repeats < 1:
+        if type(self.min_repeats) is not int or self.min_repeats < 1:
             raise ValueError("min_repeats must be a positive integer")
-        if isinstance(self.min_measure_frames, bool) or self.min_measure_frames < 1:
+        if type(self.min_measure_frames) is not int or self.min_measure_frames < 1:
             raise ValueError("min_measure_frames must be a positive integer")
         for name, upper in (
             ("min_p95_improve_pct", 100.0),
@@ -199,8 +200,8 @@ def _check_pool_integrity(manifest: dict[str, Any], requested_pool: int) -> tupl
     eff = manifest.get("effective_armor_pool_size")
     if eff is None:
         eff = (manifest.get("armor_compile_report") or {}).get("effective_pool_size")
-    if isinstance(eff, bool) or not isinstance(eff, int):
-        return False, None
+    if type(eff) is not int or eff <= 0:
+        return True, None
     if requested_pool > 0 and eff != requested_pool:
         return True, eff
     return False, eff
@@ -285,6 +286,30 @@ def choose_best(rows: list[dict[str, Any]], *, thresholds: SelectionThresholds |
     return min(finalists, key=_sort_key)
 
 
+def _formal_series(pairs, layout, schedule):
+    """Keep rounds intact. A filtered list could pair unrelated AB/BA runs."""
+    rows = []
+    for idx, pair in enumerate(pairs):
+        row = pair.get(schedule)
+        if not row or not _row_is_eligible(row):
+            return []
+        if (pair.get("repeat") != idx or pair.get("order") != ("AB" if idx % 2 == 0 else "BA")
+                or row.get("repeat", idx) != idx or row.get("order", pair["order"]) != pair["order"]
+                or row.get("schedule") != schedule
+                or f"{row.get('car_device')}+{row.get('armor_device')}" != layout):
+            return []
+        pool = row.get("effective_pool_size")
+        if (type(pool) is not int or pool <= 0 or row.get("pool_size") not in (0, pool)
+                or row.get("requested_pool_size") != row.get("pool_size")
+                or not _is_finite_pos(row.get("steady_fps"))
+                or not _is_finite_pos(row.get("e2e_wall_ms_p99"))):
+            return []
+        if rows and (_pair_key(row) != _pair_key(rows[0]) or pool != rows[0]["effective_pool_size"]):
+            return []
+        rows.append(row)
+    return rows
+
+
 def _compare_paired_series(
     cand_rows: list[dict[str, Any]],
     ref_rows: list[dict[str, Any]],
@@ -313,10 +338,14 @@ def _compare_paired_series(
             continue
         s_p95 = float(r["e2e_wall_ms_p95"])
         c_p95 = float(c["e2e_wall_ms_p95"])
-        s_p99 = float(r.get("e2e_wall_ms_p99") if r.get("e2e_wall_ms_p99") is not None else s_p95)
-        c_p99 = float(c.get("e2e_wall_ms_p99") if c.get("e2e_wall_ms_p99") is not None else c_p95)
-        s_fps = float(r.get("steady_fps") if r.get("steady_fps") is not None else r["wall_fps"])
-        c_fps = float(c.get("steady_fps") if c.get("steady_fps") is not None else c["wall_fps"])
+        if (c["pool_size"] != r["pool_size"] or c["effective_pool_size"] != r["effective_pool_size"]
+                or (c["schedule"] != r["schedule"] and
+                    (c["car_device"], c["armor_device"]) == (r["car_device"], r["armor_device"])
+                    and _pair_key(c) != _pair_key(r))):
+            reasons.append(f"r{idx}:incompatible_conditions")
+            continue
+        s_p99, c_p99 = float(r["e2e_wall_ms_p99"]), float(c["e2e_wall_ms_p99"])
+        s_fps, c_fps = float(r["steady_fps"]), float(c["steady_fps"])
         if not all(_is_finite_pos(v) for v in (s_p95, c_p95, s_p99, c_p99, s_fps, c_fps)):
             reasons.append(f"r{idx}:non_positive_or_non_finite_metric")
             continue
@@ -392,8 +421,7 @@ def evaluate_paired_selection(
     comparisons: dict[str, Any] = {}
 
     base_pairs = repeats_by_layout.get(baseline_layout) or []
-    base_serial = [p["serial"] for p in base_pairs if p.get("serial") is not None]
-    valid_base_serial = [r for r in base_serial if _row_is_eligible(r)]
+    valid_base_serial = _formal_series(base_pairs, baseline_layout, "serial")
     if not valid_base_serial:
         return {
             "status": "no_valid_baseline",
@@ -427,11 +455,11 @@ def evaluate_paired_selection(
     for layout, pairs in repeats_by_layout.items():
         if layout == baseline_layout:
             continue
-        ser_rows = [p["serial"] for p in pairs if p.get("serial") is not None]
+        ser_rows = _formal_series(pairs, layout, "serial")
         if not ser_rows:
-            rejection_reasons[f"{layout}_serial"] = ["missing_serial_repeats"]
+            rejection_reasons[f"{layout}_serial"] = ["missing_or_invalid_serial_repeats"]
             continue
-        if all(_row_is_eligible(r) for r in ser_rows) and len(ser_rows) >= th.min_repeats:
+        if len(ser_rows) == len(valid_base_serial):
             valid_serial_by_layout[layout] = ser_rows
         cmp_res = _compare_paired_series(ser_rows, valid_base_serial, th)
         comparisons[f"{layout}_serial_vs_{baseline_layout}_serial"] = cmp_res
@@ -445,8 +473,8 @@ def evaluate_paired_selection(
 
     # Stage 2: cross-frame pipeline vs same-layout serial.
     win_pairs = repeats_by_layout.get(selected_layout) or []
-    win_serial = [p["serial"] for p in win_pairs if p.get("serial") is not None]
-    win_pipe = [p["pipeline"] for p in win_pairs if p.get("pipeline") is not None]
+    win_serial = valid_serial_by_layout[selected_layout]
+    win_pipe = _formal_series(win_pairs, selected_layout, "pipeline")
     selected_schedule = "serial"
     if win_pipe:
         pipe_cmp = _compare_paired_series(win_pipe, win_serial, th)
@@ -456,7 +484,7 @@ def evaluate_paired_selection(
         else:
             rejection_reasons[f"{selected_layout}_pipeline"] = pipe_cmp["reasons"]
     else:
-        rejection_reasons[f"{selected_layout}_pipeline"] = ["missing_pipeline_repeats"]
+        rejection_reasons[f"{selected_layout}_pipeline"] = ["missing_or_invalid_pipeline_repeats"]
 
     deploy_verified = bool(
         deploy_layout
@@ -570,6 +598,7 @@ def _summarize_frames(
     _, measured_slots = cmp_replay.count_sample_slots(frame_rows)
 
     steady_rows = frame_rows[warmup_frames:]
+    _, steady_measured = cmp_replay.count_sample_slots(steady_rows)
     car_ms = [float(r.get("car_ms") or 0.0) for r in steady_rows]
     armor_ms = [float(r.get("armor_ms") or 0.0) for r in steady_rows]
     post_ms = [float(r.get("post_ms") or 0.0) for r in steady_rows]
@@ -639,6 +668,27 @@ def _summarize_frames(
             valid = False
             tl_error = tl_error or f"missing_timeline_event:{len(tl_entries)}!={expected_total_frames}"
 
+    # These are deterministic, single-generation video trials. Cross-check both
+    # streams before dropping warmup rows, including continuity across the cut.
+    if valid and len(tl_entries) == len(frame_rows) and tl_entries:
+        first = tl_entries[0]
+        start = frame_rows[0].get("start_frame", frame_rows[0].get("source_frame_idx"))
+        if type(start) is not int:
+            valid, tl_error = False, "missing_start_frame"
+        else:
+            for i, (frame, event) in enumerate(zip(frame_rows, tl_entries)):
+                expected = {"seq": first["seq"] + i, "stream_generation": first["stream_generation"],
+                            "source_frame_idx": start + i}
+                if (frame.get("frame_idx") != i + 1 or frame.get("source_frame_idx") != start + i
+                        or any(event.get(k) != v or frame.get(k, v) != v for k, v in expected.items())):
+                    valid, tl_error = False, f"frame_timeline_mismatch:{i}"
+                    break
+                if i and any(event[k] < tl_entries[i-1][k] for k in stamp_keys):
+                    valid, tl_error = False, f"cross_frame_time_reversal:{i}"
+                    break
+    elif len(tl_entries) != len(frame_rows):
+        valid, tl_error = False, tl_error or "frame_timeline_length_mismatch"
+
     first_frame_e2e_ms: float | None = None
     warmup_window_ms: float | None = None
     steady_ages: list[float] = []
@@ -671,6 +721,7 @@ def _summarize_frames(
         "timeline_valid": bool(valid and steady_ages and frames_seq_ok),
         "timeline_error": tl_error,
         "measured_slots": measured_slots,
+        "steady_measured_slots": steady_measured,
         "first_frame_e2e_ms": first_frame_e2e_ms,
         "warmup_window_ms": warmup_window_ms,
         "e2e_wall_ms_p50": _percentile(steady_ages, 0.50) if valid else None,
@@ -809,6 +860,7 @@ def _run_single_trial(
         clamped, eff_pool = _check_pool_integrity(manifest, pool)
         row["pool_clamped"] = clamped
         row["effective_pool_size"] = eff_pool
+        row["optimal_requests"] = (manifest.get("armor_compile_report") or {}).get("optimal_requests")
         car_ok = _verified_device(manifest, "car", car_d)
         armor_ok = _verified_device(manifest, "armor", armor_d)
         row["device_fallback"] = not (car_ok and armor_ok)
@@ -824,13 +876,21 @@ def _run_single_trial(
             and manifest.get("drops") == 0
             and row["runtime_errors"] == 0
             and manifest.get("schedule_mode") == sched
+            and manifest.get("strict_device") is strict
+            and manifest.get("record_raw") is rec_raw
+            and manifest.get("record_overlay") is rec_overlay
+            and manifest.get("requested_armor_pool_size") == pool
             and not clamped
             and car_ok
             and armor_ok
-            and row["measured_slots"] > 0
+            and row["steady_measured_slots"] > 0
         )
         if not row["validated"]:
             reasons = []
+            if (manifest.get("strict_device") is not strict or manifest.get("record_raw") is not rec_raw
+                    or manifest.get("record_overlay") is not rec_overlay
+                    or manifest.get("requested_armor_pool_size") != pool):
+                reasons.append("session_options_mismatch")
             if clamped:
                 reasons.append(f"pool_clamped:{eff_pool}!={pool}")
             if not (car_ok and armor_ok):
@@ -839,8 +899,8 @@ def _run_single_trial(
                 reasons.append("clock_domain_invalid")
             if not row["timeline_valid"]:
                 reasons.append(row["timeline_error"] or "timeline_invalid")
-            if row["measured_slots"] <= 0:
-                reasons.append("no_measured_slots")
+            if row["steady_measured_slots"] <= 0:
+                reasons.append("no_steady_measured_slots")
             if manifest.get("drops") != 0:
                 reasons.append(f"drops={manifest.get('drops')}")
             if row["runtime_errors"] != 0:
@@ -883,9 +943,9 @@ def _parse_layouts(raw: str | None, avail: set[str]) -> list[str]:
         items = [x.strip().upper() for x in raw.split(",") if x.strip()]
         for item in items:
             parts = item.split("+")
-            if len(parts) != 2 or not all(parts):
+            if len(parts) != 2 or any(d not in {"CPU", "GPU", "NPU"} for d in parts):
                 raise ValueError(f"Invalid layout '{item}' (expected CAR+ARMOR, e.g. GPU+NPU)")
-        return items
+        return list(dict.fromkeys(["CPU+CPU", *items]))
     layouts = list(DEFAULT_MANDATORY_LAYOUTS)
     for opt in OPTIONAL_DEVICE_LAYOUTS:
         c, a = opt.split("+")
@@ -895,14 +955,36 @@ def _parse_layouts(raw: str | None, avail: set[str]) -> list[str]:
 
 
 def _parse_deploy_layout(deploy_cfg_path: Path | None) -> str | None:
-    if deploy_cfg_path is None or not deploy_cfg_path.is_file():
+    if deploy_cfg_path is None:
         return None
     data = yaml.safe_load(deploy_cfg_path.read_text(encoding="utf-8")) or {}
     inf = data.get("inference") or {}
+    if not isinstance(inf, dict) or not any(k in inf for k in ("openvino_device", "car_openvino_device", "armor_openvino_device")):
+        raise ValueError("Deployment YAML must specify OpenVINO devices")
     base = str(inf.get("openvino_device") or "CPU").strip().upper()
     car = str(inf.get("car_openvino_device") or base).strip().upper()
     armor = str(inf.get("armor_openvino_device") or base).strip().upper()
     return f"{car}+{armor}"
+
+
+def _deployment_conditions_match(inference, rounds):
+    """A fixed-pool trial may differ from a deployment using device defaults."""
+    if not rounds or inference.get("schedule_mode", "serial") != "serial":
+        return False
+    requested = inference.get("armor_pool_size", 0)
+    if type(requested) is not int or not 0 <= requested <= 32:
+        return False
+    for pair in rounds:
+        row = pair.get("serial") or {}
+        expected = requested
+        if not requested:
+            optimal = row.get("optimal_requests")
+            if type(optimal) is not int or optimal <= 0:
+                return False
+            expected = min(16, optimal)  # See the automatic pool limit in openvino_detector.cpp
+        if row.get("effective_pool_size") != expected:
+            return False
+    return True
 
 
 def _prepare_effective_config(
@@ -1163,6 +1245,10 @@ def run_benchmark(
     else:
         target_layouts = _parse_layouts(layouts, avail)
         deploy_layout = _parse_deploy_layout(deploy_config)
+        deploy_inf = None
+        if deploy_config is not None:
+            deploy_inf = yaml.safe_load(deploy_config.read_text(encoding="utf-8"))["inference"]
+            provenance["deployment_config_sha256"] = _sha256_file(deploy_config)
         # Optional quick pre-screen to skip broken layouts before repeated runs.
         active_layouts = list(target_layouts)
         if screen_frames > 0:
@@ -1304,12 +1390,19 @@ def run_benchmark(
             deploy_layout=deploy_layout,
             thresholds=th,
         )
+        if decision["deployment_baseline_verified"] and not _deployment_conditions_match(
+                deploy_inf, repeats_by_layout[deploy_layout]):
+            decision["deployment_baseline_verified"] = False
+            decision["recommend_overwrite_deploy"] = False
+            decision["rejection_reasons"]["deploy_baseline"] = ["deployment_schedule_or_pool_mismatch"]
         sel_layout = decision["selected_layout"]
         sel_sched = decision["selected_schedule"]
         rec_name: str | None = None
         rec_kind = "none"
         if decision["status"] == "validated" and frames < th.min_measure_frames:
             decision["status"] = "insufficient_samples"
+            decision["recommend_overwrite_deploy"] = False
+            decision["deployment_baseline_verified"] = False
             decision.setdefault("rejection_reasons", {})["measure_frames"] = [
                 f"measure_frames:{frames}<{th.min_measure_frames}"
             ]

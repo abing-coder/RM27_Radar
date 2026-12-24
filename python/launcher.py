@@ -1242,7 +1242,7 @@ class MatchLauncher(QMainWindow):
                 "回退命令: ./cpp/build/radar_vision_cpp --config configs/offline_video_template.yaml "
                 "--schedule serial --car-device CPU --armor-device CPU\n"
             )
-            if md.is_file():
+            if code == 0 and md.is_file():
                 self.diag_output.setPlainText(banner + f"(exit_code={code})\n\n" + md.read_text(encoding="utf-8"))
             else:
                 self.diag_output.appendPlainText(f"\n[初筛结束] exit_code={code}\n{banner}")
