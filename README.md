@@ -15,7 +15,7 @@ bash scripts/sim_radar.sh --side B --no-gazebo-gui --compare-map
 
 默认从蓝方观察。青色圈是实际位置，橙色点是视觉实测。改用 `--side R` 看红方视角，加 `--freeze` 固定车辆。按 Ctrl+C 退出。
 
-[查看对照图示例](docs/images/match_2027_compare.png) · [路线、车模与无界面测试](sim/README.md)
+[查看对照图示例](docs/images/match_2027_compare.png) · [路线、车模、无界面测试与遮挡复查](sim/README.md)
 
 ## 测试自己的视频
 
