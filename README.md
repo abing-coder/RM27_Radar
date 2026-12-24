@@ -28,6 +28,12 @@ bash scripts/package_v1.sh --out-dir .runtime/dist
 
 ---
 
+## V1.0 复核后的运行说明
+
+- 控制台选蓝方、Ultra 2025 示例录像和起始帧 1500。已知录像按文件指纹匹配同级 calibration 目录，缺失时明确报错。其他视频请使用与实际拍摄机位匹配的标定。
+- `python3 tools/nuc_benchmark.py --frames 60 --start-frame 1500` 默认使用本地 Ultra 录像。可指定 `--video 视频 --config 对应离线配置`。已纳入车体 GPU、装甲 NPU 的串行与流水对照。仅在会话、实测、设备与输出一致性均通过后按帧龄 P95 和吞吐选择，结果仅写运行目录。开发机默认保持串行，尚无新版本 225H 实机数据。
+- [复核结果和限制](docs/RM27_V1_DELIVERY_REPORT.md#8-双分支独立复核)及[完整验收任务](docs/GEMINI_V1_ACCEPTANCE.md)包含同配置误差、身份错绑、时钟修复与后续实测要求。
+
 ## 单目定位与双分支同步
 
 [单目雷达站 V1.0 整体交付任务书](docs/GEMINI_RM27_V1.md) 列出当前基础、待接通功能和开发机验收条件。H5 用开发机 CPU 完成视频与仿真验证。225H 的 GPU/NPU 流水、工业相机和现场精度仍待上机验证。

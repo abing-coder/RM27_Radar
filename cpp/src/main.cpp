@@ -503,7 +503,7 @@ int main(int argc, char** argv) {
       std::cout << "[Warmup] Completed " << cfg.warmup_frames << " isolated warmup frames and reset state\n";
     }
     radar::FrameSource source(cfg);
-    source.set_headless_no_throttle(headless);
+    source.set_headless_no_throttle(headless && (control_file_path.empty() || cli_offline_det));
     radar::TelemetryPublisher telemetry(cfg);
     if (cfg.runtime_profile == "competition" && !telemetry.is_ready()) {
       std::cerr << "[StartupCheck] FAILED: telemetry publisher not ready ("
@@ -548,7 +548,10 @@ int main(int argc, char** argv) {
       }
     }
     std::ofstream timeline_ofs;
-    if (!timeline_jsonl_path.empty()) {
+    // A session already owns timeline.jsonl. Never open it with two truncating writers.
+    if (!timeline_jsonl_path.empty() && (session_dir.empty() ||
+        fs::weakly_canonical(fs::absolute(timeline_jsonl_path)) !=
+        fs::weakly_canonical(fs::absolute(fs::path(session_dir) / "timeline.jsonl")))) {
       fs::path tp(timeline_jsonl_path);
       if (!tp.parent_path().empty()) fs::create_directories(tp.parent_path());
       timeline_ofs.open(timeline_jsonl_path, std::ios::out | std::ios::trunc);
@@ -600,9 +603,11 @@ int main(int argc, char** argv) {
     bool ui_dirty = false;
     bool windows_initialized = false;
 
+    std::mutex result_mtx;
     auto emit_frame = [&](const radar::FrameEnvelope& env,
                           const radar::AlgorithmFrameResult& res,
                           const radar::PipelineTimelineEntry& tl) {
+      std::lock_guard<std::mutex> result_lock(result_mtx);
       ++frame_idx;
       last_res = res;
       last_src_idx = env.source_frame_idx;
@@ -788,7 +793,7 @@ int main(int argc, char** argv) {
       radar::FrameMetadata meta;
       if (!source.next_frame(raw_frame, meta)) return false;
       bool reset_req = pending_reset_flag;
-      if (meta.reset_required) {
+      if (meta.reset_required && !pending_reset_flag) {
         ++active_gen;
         reset_req = true;
         if (on_gen_reset) on_gen_reset(active_gen);
@@ -860,6 +865,7 @@ int main(int argc, char** argv) {
         if (paused.load() && step_budget.load() <= 0) {
           const double nm = steady_now_sec();
           if (!status_json_path.empty() && nm - last_paused_status_mono >= 0.25) {
+            std::lock_guard<std::mutex> result_lock(result_mtx);
             auto sj = build_status_json(true, true, cfg, pipeline, source, last_res,
                                         frame_idx, last_src_idx, active_gen, 0.0,
                                         last_clock_domain, publish_disabled, 0, warnings);
@@ -880,10 +886,6 @@ int main(int argc, char** argv) {
       async_stats = runner.stats();
       if (async_stats.runtime_errors > 0) warnings.push_back("async_pipeline_error:" + async_stats.last_error);
     } else {
-      const auto t0_serial = std::chrono::steady_clock::now();
-      auto mono_ms_since_t0 = [&]() -> double {
-        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0_serial).count();
-      };
       auto on_gen_reset = [&](uint64_t) { pipeline.reset(); };
       double last_paused_status_mono = 0.0;
       while (!g_stop.load()) {
@@ -893,6 +895,7 @@ int main(int argc, char** argv) {
         if (paused.load() && step_budget.load() <= 0) {
           const double nm = steady_now_sec();
           if (!status_json_path.empty() && nm - last_paused_status_mono >= 0.25) {
+            std::lock_guard<std::mutex> result_lock(result_mtx);
             auto sj = build_status_json(true, true, cfg, pipeline, source, last_res,
                                         frame_idx, last_src_idx, active_gen, 0.0,
                                         last_clock_domain, publish_disabled, 0, warnings);
@@ -912,19 +915,19 @@ int main(int argc, char** argv) {
         tl.stream_generation = env.stream_generation;
         tl.seq = env.seq;
         tl.source_frame_idx = env.source_frame_idx;
-        tl.capture_mono_ms = mono_ms_since_t0();
+        tl.capture_mono_ms = env.capture_mono_sec * 1000.0;
         tl.inflight_at_car_start = 1;
-        tl.car_start_mono_ms = mono_ms_since_t0();
+        tl.car_start_mono_ms = steady_now_sec() * 1000.0;
 
         double car_ms = 0.0;
         auto car_dets = pipeline.detect_cars(env.frame, &car_ms);
-        tl.car_end_mono_ms = mono_ms_since_t0();
+        tl.car_end_mono_ms = steady_now_sec() * 1000.0;
         tl.stateful_start_mono_ms = tl.car_end_mono_ms;
         const bool render_this = need_visuals || snap_requested.load();
         auto res = pipeline.process_with_cars(env.frame, car_dets, car_ms, env.track_ts_sec, render_this);
-        tl.stateful_end_mono_ms = mono_ms_since_t0();
+        tl.stateful_end_mono_ms = steady_now_sec() * 1000.0;
         tl.publish_mono_ms = tl.stateful_end_mono_ms;
-        tl.e2e_wall_ms = tl.publish_mono_ms - tl.car_start_mono_ms;
+        tl.e2e_wall_ms = tl.publish_mono_ms - tl.capture_mono_ms;
 
         emit_frame(env, res, tl);
         refresh_ui_and_keys(on_gen_reset);

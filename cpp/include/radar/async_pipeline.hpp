@@ -78,12 +78,12 @@ nlohmann::json async_stats_to_json(const AsyncPipelineStats& s);
 //   - Stateful stage strictly executes in capture order, one frame at a time, and
 //     only for the current stream_generation.
 //   - Callbacks never mutate shared tracker/identity state.
-template <typename CarResultT, typename FrameResultT>
+template <typename CarResultT, typename FrameResultT, typename EnvelopeT = FrameEnvelope>
 class AsyncPipelineRunner {
  public:
-  using DetectFn = std::function<CarResultT(const FrameEnvelope&)>;
-  using StatefulFn = std::function<FrameResultT(const FrameEnvelope&, const CarResultT&, double)>;
-  using PublishFn = std::function<void(const FrameEnvelope&, const FrameResultT&, const PipelineTimelineEntry&)>;
+  using DetectFn = std::function<CarResultT(EnvelopeT&)>;
+  using StatefulFn = std::function<FrameResultT(const EnvelopeT&, const CarResultT&, double)>;
+  using PublishFn = std::function<void(const EnvelopeT&, const FrameResultT&, const PipelineTimelineEntry&)>;
 
   AsyncPipelineRunner(AsyncPipelineConfig cfg,
                       DetectFn detect_fn,
@@ -96,7 +96,6 @@ class AsyncPipelineRunner {
     cfg_.max_inflight_frames = std::max<size_t>(1, cfg_.max_inflight_frames);
     cfg_.prefetch_car_frames = std::max<size_t>(1, cfg_.prefetch_car_frames);
     cfg_.realtime_latest_queue = std::max<size_t>(1, cfg_.realtime_latest_queue);
-    t0_ = std::chrono::steady_clock::now();
   }
 
   ~AsyncPipelineRunner() { drain_and_stop(); }
@@ -110,25 +109,29 @@ class AsyncPipelineRunner {
     stateful_thread_ = std::thread(&AsyncPipelineRunner::stateful_loop, this);
   }
 
-  void submit(FrameEnvelope env) {
+  void submit(EnvelopeT env) {
     std::unique_lock<std::mutex> lk(mtx_);
     if (!running_ || !accepting_) return;
+    if (env.stream_generation > current_gen_) {
+      lk.unlock();
+      reset_generation(env.stream_generation);
+      lk.lock();
+      if (!accepting_) return;
+    }
     if (env.stream_generation < current_gen_) {
       ++stats_.stale_gen_dropped;
       return;
     }
-    if (env.stream_generation > current_gen_) {
-      current_gen_ = env.stream_generation;
-      in_q_.clear();
-      car_done_q_.clear();
-      prev_stateful_end_ms_ = -1.0;
-    }
     if (cfg_.offline_deterministic) {
-      while (running_ && accepting_ && (in_q_.size() + car_done_q_.size() + inflight_ >= cfg_.max_inflight_frames)) {
+      while (running_ && accepting_ && (in_q_.size() + inflight_ >= cfg_.max_inflight_frames)) {
         ++stats_.queue_waits;
         cv_.wait(lk);
       }
       if (!running_ || !accepting_) return;
+      if (env.stream_generation < current_gen_) {
+        ++stats_.stale_gen_dropped;
+        return;
+      }
       in_q_.push_back(std::move(env));
     } else {
       if (in_q_.size() >= cfg_.realtime_latest_queue) {
@@ -142,14 +145,16 @@ class AsyncPipelineRunner {
   }
 
   void reset_generation(uint64_t new_gen) {
+    std::lock_guard<std::mutex> fence(publish_mtx_);
     std::lock_guard<std::mutex> lk(mtx_);
-    if (new_gen > current_gen_) {
-      current_gen_ = new_gen;
-    }
+    if (new_gen <= current_gen_) return;
+    current_gen_ = new_gen;
+    // Completed car requests remain counted until consumed or discarded.
+    inflight_ -= car_done_q_.size();
     stats_.stale_gen_dropped += in_q_.size() + car_done_q_.size();
     in_q_.clear();
     car_done_q_.clear();
-    prev_stateful_end_ms_ = -1.0;
+    prev_stateful_start_ms_ = prev_stateful_end_ms_ = -1.0;
     cv_.notify_all();
   }
 
@@ -173,26 +178,26 @@ class AsyncPipelineRunner {
 
  private:
   struct CarDoneItem {
-    FrameEnvelope env;
+    EnvelopeT env;
     CarResultT car_res;
     PipelineTimelineEntry tl;
     double car_ms = 0.0;
   };
 
   double now_ms() const {
-    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0_).count();
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
   }
 
   void car_loop() {
     while (true) {
-      FrameEnvelope env;
+      EnvelopeT env;
       uint64_t gen_at_start = 0;
       int inflight_snap = 0;
       {
         std::unique_lock<std::mutex> lk(mtx_);
         cv_.wait(lk, [&]() {
           return (!accepting_ && in_q_.empty()) ||
-                 (!in_q_.empty() && car_done_q_.size() < cfg_.prefetch_car_frames);
+                 (!in_q_.empty() && inflight_ < cfg_.max_inflight_frames && car_done_q_.size() < cfg_.prefetch_car_frames);
         });
         if (in_q_.empty() && !accepting_) {
           car_done_eof_ = true;
@@ -267,7 +272,7 @@ class AsyncPipelineRunner {
   void stateful_loop() {
     while (true) {
       CarDoneItem item;
-      double prev_end = -1.0;
+      double prev_start = -1.0, prev_end = -1.0;
       {
         std::unique_lock<std::mutex> lk(mtx_);
         cv_.wait(lk, [&]() { return !car_done_q_.empty() || (car_done_eof_ && car_done_q_.empty()); });
@@ -282,12 +287,13 @@ class AsyncPipelineRunner {
           cv_.notify_all();
           continue;
         }
+        prev_start = prev_stateful_start_ms_;
         prev_end = prev_stateful_end_ms_;
         cv_.notify_all();
       }
 
       item.tl.stateful_start_mono_ms = now_ms();
-      if (prev_end >= 0.0 && item.tl.car_start_mono_ms < prev_end) {
+      if (prev_end >= 0.0 && item.tl.car_start_mono_ms < prev_end && item.tl.car_end_mono_ms > prev_start) {
         item.tl.overlapped_with_prev = true;
       }
 
@@ -301,9 +307,9 @@ class AsyncPipelineRunner {
         err = e.what();
       }
       item.tl.stateful_end_mono_ms = now_ms();
-      item.tl.publish_mono_ms = item.tl.stateful_end_mono_ms;
-      item.tl.e2e_wall_ms = item.tl.publish_mono_ms - item.tl.car_start_mono_ms;
 
+      // The old generation must finish publishing before a seek returns.
+      std::lock_guard<std::mutex> fence(publish_mtx_);
       bool stale_after = false;
       {
         std::lock_guard<std::mutex> lk(mtx_);
@@ -318,6 +324,7 @@ class AsyncPipelineRunner {
           ++stats_.stale_gen_dropped;
           stale_after = true;
         } else {
+          prev_stateful_start_ms_ = item.tl.stateful_start_mono_ms;
           prev_stateful_end_ms_ = item.tl.stateful_end_mono_ms;
           if (item.tl.overlapped_with_prev) ++stats_.overlapped_frames;
           ++stats_.published;
@@ -326,6 +333,8 @@ class AsyncPipelineRunner {
         cv_.notify_all();
       }
       if (!stale_after) {
+        item.tl.publish_mono_ms = now_ms();
+        item.tl.e2e_wall_ms = item.tl.publish_mono_ms - item.tl.capture_mono_ms;
         publish_fn_(item.env, fres, item.tl);
       }
     }
@@ -335,17 +344,17 @@ class AsyncPipelineRunner {
   DetectFn detect_fn_;
   StatefulFn stateful_fn_;
   PublishFn publish_fn_;
-  std::chrono::steady_clock::time_point t0_;
 
   mutable std::mutex mtx_;
+  std::mutex publish_mtx_;
   std::condition_variable cv_;
   bool running_ = false;
   bool accepting_ = false;
   bool car_done_eof_ = false;
   uint64_t current_gen_ = 1;
   size_t inflight_ = 0;
-  double prev_stateful_end_ms_ = -1.0;
-  std::deque<FrameEnvelope> in_q_;
+  double prev_stateful_start_ms_ = -1.0, prev_stateful_end_ms_ = -1.0;
+  std::deque<EnvelopeT> in_q_;
   std::deque<CarDoneItem> car_done_q_;
   AsyncPipelineStats stats_;
 

@@ -188,3 +188,50 @@ def test_v1_session_report_no_gt_never_prints_zero_error(tmp_path: Path):
     md = (sdir / "session_report.md").read_text(encoding="utf-8")
     assert "未提供" in md
     assert "0.0 cm" not in md and "0.00 cm" not in md
+
+
+def test_nuc_matrix_includes_competition_and_fallback():
+    from tools import nuc_benchmark as bench
+    layouts = {(car, armor, schedule, strict)
+               for _, car, armor, schedule, _, _, strict in bench.CASES}
+    for armor in ("NPU", "CPU"):
+        for schedule in ("pipeline", "serial"):
+            assert ("GPU", armor, schedule, True) in layouts
+
+
+def test_benchmark_does_not_recommend_fast_incorrect_or_incomplete_case():
+    from tools import nuc_benchmark as bench
+    ref = dict(status="ok", wall_fps=10, e2e_wall_ms_p95=50, parity_ok=True,
+               validated=True, record_overlay=False)
+    for override in (dict(parity_ok=False), dict(validated=False), dict(record_overlay=True),
+                     dict(status="unavailable"), dict(e2e_wall_ms_p95=None)):
+        bad = dict(ref, wall_fps=100, **override)
+        assert bench.choose_best([bad, ref]) is ref
+        assert bench.choose_best([bad]) is None
+    assert bench.choose_best([dict(ref, wall_fps=20, e2e_wall_ms_p95=200), ref]) is ref
+
+
+def test_ultra_calibration_scoped_to_known_offline_input(tmp_path, monkeypatch):
+    import launch_policy as policy
+    cfg = {"global": {"state": "B", "map_season": "2027", "camera_mode": "test",
+                      "test": {"video_path": "ultra2025_match.mp4"}},
+           "runtime": {"profile": "demo"}}
+    video = tmp_path / "ultra2025_match.mp4"
+    video.write_bytes(b"known-data")
+    assert policy.video_profile(cfg, tmp_path) == cfg
+    monkeypatch.setattr(policy, "ULTRA_VIDEO_HASH", hashlib.sha256(video.read_bytes()).hexdigest())
+    with pytest.raises(FileNotFoundError):
+        policy.video_profile(cfg, tmp_path)
+    folder = tmp_path / "calibration"
+    folder.mkdir()
+    for name in ("blue.npy", "map.jpg", "map_blue.jpg", "map_mask.ultra2025.png"):
+        (folder / name).touch()
+    result = policy.video_profile(cfg, tmp_path)
+    assert result["global"]["map_season"] == "ultra2025"
+    assert result["paths"]["calibration"]["blue"].endswith("calibration/blue.npy")
+    assert cfg["global"]["map_season"] == "2027"
+    cfg["global"]["state"] = "R"
+    with pytest.raises(ValueError):
+        policy.video_profile(cfg, tmp_path)
+    cfg["runtime"]["profile"] = "competition"
+    assert policy.video_profile(cfg, tmp_path) == cfg
