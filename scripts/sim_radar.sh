@@ -243,6 +243,8 @@ Options:
   --armor-emissive F    Optional armor dot-matrix emissive scale override
   --save-dir DIR        Save the final annotated camera and map images
   --frames N            Exit after N vision frames
+  --schedule MODE       serial (default) or pipeline
+  --timeline-jsonl PATH Record per-frame monotonic stage times
   --sim-localization M  --shared-neural only: legacy, crown, or fused (default)
   --shared-neural       Shared 2026 CAD, S98 HD and two trained OpenVINO detectors (simulation only)
   --neural-dir DIR      Local model directory for --shared-neural (default: ASSET_CACHE_DIR/neural_v1/models)
@@ -263,6 +265,18 @@ EOF
   esac
 done
 
+if [[ -n "$SCHEDULE_MODE" && ! "$SCHEDULE_MODE" =~ ^(serial|pipeline)$ ]]; then
+  echo "Error: --schedule expects serial or pipeline" >&2
+  exit 1
+fi
+if [[ -n "${RM27_GZ_CLOCK_RATE:-}" ]]; then
+  # gazebo_ros declares a double. YAML would otherwise parse 100 as an integer.
+  if [[ ! "$RM27_GZ_CLOCK_RATE" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+    echo "Error: RM27_GZ_CLOCK_RATE expects a non-negative decimal number" >&2
+    exit 1
+  fi
+  if [[ "$RM27_GZ_CLOCK_RATE" != *.* ]]; then RM27_GZ_CLOCK_RATE+=".0"; fi
+fi
 if [[ -n "$MAX_FRAMES" && ! "$MAX_FRAMES" =~ ^[1-9][0-9]*$ ]]; then
   echo "Error: --frames expects a positive integer" >&2
   exit 1
@@ -509,7 +523,9 @@ cleanup() {
     rm -rf "$RUN_DIR"
   fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 GZSERVER_LOG="$RUN_DIR/gzserver.log"
 GZCLIENT_LOG="$RUN_DIR/gzclient.log"
@@ -657,7 +673,12 @@ else
     echo "[sim_radar] Windows: 'img' (雷达相机第一视角) + 'map_main' (2D 战术地图)"
   fi
   echo "[sim_radar] Starting radar_vision_cpp ${VISION_ARGS[*]}"
-  "$BIN" "${VISION_ARGS[@]}"
+  # Bash can dispatch TERM during wait. Keep the vision child in this run's cleanup list.
+  "$BIN" "${VISION_ARGS[@]}" &
+  VISION_PID=$!
+  PIDS+=("$VISION_PID")
+  wait "$VISION_PID"
+  unset 'PIDS[-1]'
   if [[ "$COMPARE_MAP" == true && -n "$SAVE_DIR" ]]; then
     # Allow a pending GT bracket to settle before taking the observer snapshot.
     sleep 0.7

@@ -141,3 +141,41 @@ def build_readiness_status(
         "tx_written": bool(last_ack.get("written") is True),
         "referee_confirmed": snap.get("last_referee_packet_at") is not None,
     }
+
+
+ULTRA_VIDEO_HASH = "ada5a15e31df26761d33f4fcb424ffe254315ddb70722442a019e7d00a751341"
+
+
+def video_profile(config: dict[str, Any], project_root: Path) -> dict[str, Any]:
+    """Match the known blue demo recording only. Never change a calibration job."""
+    import hashlib
+
+    g = config.get("global", {})
+    if config.get("runtime", {}).get("profile") != "demo" or g.get("camera_mode") != "test":
+        return config
+    path = Path(g.get("test", {}).get("video_path") or "")
+    video = project_root / path
+    if path.name != "ultra2025_match.mp4" or not video.is_file():
+        return config
+    digest = hashlib.sha256()
+    with video.open("rb") as src:
+        for chunk in iter(lambda: src.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != ULTRA_VIDEO_HASH:
+        return config
+    if g.get("state") != "B":
+        raise ValueError("Ultra 2025 示例仅提供蓝方标定，请选择蓝方。")
+    if g.get("map_season") == "ultra2025":
+        return config
+    folder = path.parent / "calibration"
+    maps = {"red": str(folder / "map.jpg"), "blue": str(folder / "map_blue.jpg"),
+            "mask": str(folder / "map_mask.ultra2025.png"), "backup": str(folder / "map.jpg")}
+    blue = str(folder / "blue.npy")
+    for asset in (blue, *maps.values()):
+        if not (project_root / asset).is_file():
+            raise FileNotFoundError(f"Ultra 2025 缺少配套标定或地图文件 {asset}")
+    return _deep_merge(config, {
+        "global": {"map_season": "ultra2025"},
+        "paths": {"map_images": maps, "map_presets": {"ultra2025": maps},
+                  "calibration": {"season": "ultra2025", "blue": blue}},
+    })

@@ -21,6 +21,9 @@ std::vector<ControlCommand> ControlFileReader::poll() {
   ifs.seekg(offset_, std::ios::beg);
   std::string line;
   while (std::getline(ifs, line)) {
+    // Read only complete commands. A concurrent writer can be midway through a line.
+    if (ifs.eof()) break;
+    offset_ = ifs.tellg();
     if (line.empty()) continue;
     try {
       auto j = nlohmann::json::parse(line);
@@ -32,13 +35,9 @@ std::vector<ControlCommand> ControlFileReader::poll() {
       cmd.tag = j.value("tag", "");
       if (!cmd.action.empty()) out.push_back(std::move(cmd));
     } catch (...) {
-      // Ignore partial or malformed command line until next newline.
+      // Discard malformed complete lines.
     }
   }
-  ifs.clear();
-  ifs.seekg(0, std::ios::end);
-  const std::streamoff new_pos = ifs.tellg();
-  if (new_pos >= 0) offset_ = new_pos;
   return out;
 }
 

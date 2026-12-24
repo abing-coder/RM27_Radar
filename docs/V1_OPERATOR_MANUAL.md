@@ -45,9 +45,13 @@ bash scripts/start_launcher.sh
 ```
 
 ### 3.2 离线视频会话录制
+
+控制台选择蓝方和本地 `ultra2025_match.mp4`，起始帧设为 1500。只有匹配已知 SHA-256 的示例录像会加载同级 calibration 目录中的蓝方标定与地图。其他录像需配套标定。控制台支持倍速、暂停、单步和跳转。无控制文件的无界面批处理或显式 `--offline-deterministic` 不限速。停止后重新启动保留旧会话。
+
+命令行可先运行下方的基准命令生成 `.runtime/nuc_benchmark/effective_bench.yaml`。也可以直接使用指定了 `global.test.video_path` 的离线配置。空路径模板只运行静态图。
 ```bash
 ./cpp/build/radar_vision_cpp \
-  --config configs/offline_video_template.yaml \
+  --config .runtime/nuc_benchmark/effective_bench.yaml \
   --headless \
   --frames 150 \
   --start-frame 1500 \

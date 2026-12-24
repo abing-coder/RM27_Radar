@@ -5,6 +5,7 @@
 #include "radar/ov_runtime.hpp"
 #include "radar/roi_scheduler.hpp"
 #include "radar/session_writer.hpp"
+#include "radar/runtime_control.hpp"
 #include "radar/tracker.hpp"
 
 #include <chrono>
@@ -128,7 +129,10 @@ void test_async_pipeline_order_overlap_and_stale_gen() {
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
         return car_res + 1;
       },
-      /*publish_fn=*/[&](const FrameEnvelope& env, const int& /*res*/, const PipelineTimelineEntry& /*tl*/) {
+      /*publish_fn=*/[&](const FrameEnvelope& env, const int& /*res*/, const PipelineTimelineEntry& tl) {
+        check(tl.capture_mono_ms <= tl.car_start_mono_ms, "capture and inference must use the same steady clock");
+        check(std::abs(tl.e2e_wall_ms - (tl.publish_mono_ms - tl.capture_mono_ms)) < 0.001,
+              "frame age must include input queue time");
         emitted_seqs.push_back(env.seq);
         emitted_gens.push_back(env.stream_generation);
       });
@@ -138,6 +142,8 @@ void test_async_pipeline_order_overlap_and_stale_gen() {
     FrameEnvelope env;
     env.stream_generation = 1;
     env.seq = s;
+    env.capture_mono_sec = std::chrono::duration<double>(
+        std::chrono::steady_clock::now().time_since_epoch()).count() - 0.02;
     env.capture_time_ns = static_cast<int64_t>(s * 33333333LL);
     env.frame = cv::Mat(16, 16, CV_8UC3, cv::Scalar(0, 0, 0));
     runner.submit(std::move(env));
@@ -182,6 +188,30 @@ void test_async_pipeline_order_overlap_and_stale_gen() {
   check(runner2.stats().stale_gen_dropped >= 1, "stale_gen_dropped counter must record dropped gen-1 result");
 }
 
+void test_realtime_inflight_bound() {
+  AsyncPipelineConfig cfg;
+  cfg.offline_deterministic = false;
+  cfg.max_inflight_frames = 1;
+  cfg.realtime_latest_queue = 8;
+  std::vector<uint64_t> seqs;
+  AsyncPipelineRunner<int, int> runner(
+      cfg, [](const FrameEnvelope&) { return 1; },
+      [](const FrameEnvelope&, const int& v, double) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(8));
+        return v;
+      },
+      [&](const FrameEnvelope& e, const int&, const PipelineTimelineEntry&) { seqs.push_back(e.seq); });
+  runner.start();
+  for (int i = 1; i <= 6; ++i) {
+    FrameEnvelope f;
+    f.seq = i;
+    runner.submit(std::move(f));
+  }
+  runner.drain_and_stop();
+  check(runner.stats().inflight_peak == 1, "real-time mode must respect max_inflight_frames");
+  check(seqs.size() == 6, "drain all admitted frames");
+}
+
 void test_ov_runtime_cache_isolation_and_strict_device() {
   const std::string k1 = build_isolated_cache_key("car", "1x3x640x640", "f32", "CPU", "2026.4.1");
   const std::string k2 = build_isolated_cache_key("car", "1x3x640x640", "f32", "GPU", "2026.4.1");
@@ -222,9 +252,27 @@ void test_session_writer_bounded_and_disabled_publish(const fs::path& tmp_dir) {
     rec.capture_time_ns = i * 33333333LL;
     rec.stream_generation = 1;
     rec.row_json = "{\"frame_idx\":" + std::to_string(i) + ",\"targets\":{}}";
+    rec.timeline_json = rec.row_json;
     writer.enqueue(std::move(rec));
+    if (i == 1) {
+      for (int n = 0; n < 200 && writer.stats().written_frames == 0; ++n)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      for (const auto name : {"frames.jsonl", "timeline.jsonl"}) {
+        std::ifstream live(tmp_dir / name);
+        std::string line;
+        check(std::getline(live, line) && !live.eof() && !line.empty(), "complete record visible before close");
+      }
+    }
   }
   writer.close("{\"schema\":\"rm27.session_manifest.v1\",\"frames_processed\":5}");
+  const auto path = tmp_dir / "control.jsonl";
+  ControlFileReader reader(path.string());
+  std::ofstream(path) << R"({"action":"ste)";
+  check(reader.poll().empty(), "do not consume a partial control line");
+  std::ofstream(path, std::ios::app) << "p\"}\n";
+  auto commands = reader.poll();
+  check(commands.size() == 1 && commands.front().action == "step", "complete a split step command exactly once");
+  check(reader.poll().empty(), "do not replay step commands");
   check(fs::is_regular_file(tmp_dir / "frames.jsonl"), "frames.jsonl must exist");
   check(fs::is_regular_file(tmp_dir / "session_manifest.json"), "session_manifest.json must exist");
 }
@@ -234,6 +282,7 @@ void test_session_writer_bounded_and_disabled_publish(const fs::path& tmp_dir) {
 int main() {
   test_roi_scheduler_over_16_and_no_spurious_decay();
   test_async_pipeline_order_overlap_and_stale_gen();
+  test_realtime_inflight_bound();
   test_ov_runtime_cache_isolation_and_strict_device();
   fs::path tmp = fs::temp_directory_path() / "rm27_v1_session_writer_test";
   fs::remove_all(tmp);

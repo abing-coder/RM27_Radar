@@ -75,6 +75,7 @@ from launch_policy import (
     default_offline_config_path,
     find_cpp_binary,
     resolve_vision_launch_command,
+    video_profile,
     write_effective_config,
 )
 from preflight_check import run_preflight_check
@@ -703,12 +704,13 @@ class MatchLauncher(QMainWindow):
         self.sim_side = QComboBox()
         self.sim_side.addItems(["B", "R"])
         self.sim_scene = QComboBox()
-        self.sim_scene.addItems(["match_2027", "legacy"])
+        self.sim_scene.addItems(["match_2027", "rules_2027_8car", "candidate_c2", "legacy"])
         self.sim_schedule = QComboBox()
         self.sim_schedule.addItems(["serial", "pipeline"])
         self.sim_frames = QSpinBox()
         self.sim_frames.setRange(0, 5000)
         self.sim_frames.setValue(60)
+        self.sim_frames.setSpecialValueText("不限")
         self.sim_nogui = QCheckBox("无 Gazebo 窗口")
         self.sim_nogui.setChecked(True)
         self.btn_run_sim = QPushButton("启动仿真脚本")
@@ -725,6 +727,41 @@ class MatchLauncher(QMainWindow):
         row.addWidget(self.btn_run_sim)
         v.addLayout(row)
         lay.addWidget(sec)
+
+        options = QHBoxLayout()
+        self.sim_profile = QComboBox()
+        self.sim_profile.addItem("基础车模 · 通用权重", "basic")
+        self.sim_profile.addItem("共享 CAD · 仿真权重 · 融合投影", "shared")
+        self.sim_camera = QComboBox()
+        self.sim_camera.addItems(["rm27_s98_hd_offset", "rm27_s98_hd", "rm27_s98", "legacy_4p3m"])
+        self.sim_freeze = QCheckBox("冻结")
+        self.sim_identity = QCheckBox("换轨复核 cA_H1（实验）")
+        self.sim_compare = QCheckBox("真值对照地图")
+        self.sim_compare.setChecked(True)
+        self.btn_stop_sim = QPushButton("停止仿真")
+        self.btn_stop_sim.setEnabled(False)
+        self.btn_stop_sim.clicked.connect(self._stop_simulation)
+        for control in (self.sim_profile, self.sim_camera, self.sim_freeze, self.sim_identity, self.sim_compare, self.btn_stop_sim):
+            options.addWidget(control)
+        lay.addLayout(options)
+        cache = Path(os.environ.get("RM27_ASSET_CACHE_DIR") or Path.home() / ".cache/rm27-radar-assets")
+        weights = cache / "neural_v1/models"
+        required = [cache / "shared_2026/manifest.json", weights / "manifest.json"]
+        required.extend(weights / f"{tag}.{ext}" for tag in ("car", "armor") for ext in ("xml", "bin", "yaml"))
+        missing = [str(path) for path in required if not path.is_file()]
+        if self.is_sim_branch and not missing:
+            self.sim_profile.setCurrentIndex(1)
+        else:
+            self.sim_camera.setCurrentText("legacy_4p3m")
+            self.sim_profile.model().item(1).setEnabled(False)
+            if self.is_sim_branch:
+                label = QLabel("缺少共享仿真资产，已选择基础车模。请按 sim/README.md 准备 " + missing[0])
+                label.setWordWrap(True)
+                lay.addWidget(label)
+        if not self.is_sim_branch:
+            sec.setEnabled(False)
+            for i in range(options.count()):
+                options.itemAt(i).widget().setEnabled(False)
 
         self.sim_output = QPlainTextEdit()
         self.sim_output.setReadOnly(True)
@@ -875,7 +912,16 @@ class MatchLauncher(QMainWindow):
         if raw:
             p = Path(raw)
             return p if p.is_absolute() else (PROJECT_ROOT / p)
-        return SESSIONS_ROOT / f"run_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        return SESSIONS_ROOT / f"run_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
+
+    def _video_overrides(self) -> dict[str, Any] | None:
+        overrides = self._build_overrides()
+        overrides["runtime"] = self.base_cfg["runtime"]
+        try:
+            return video_profile(overrides, PROJECT_ROOT)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "视频标定", str(exc))
+            return None
 
     def _start_vision(self) -> None:
         if self._is_running():
@@ -890,9 +936,14 @@ class MatchLauncher(QMainWindow):
             return
 
         sdir = self._make_session_dir()
+        if any((sdir / f).exists() for f in ("effective_config.yaml", "frames.jsonl", "session_manifest.json")):
+            sdir = sdir / datetime.now().strftime("run_%Y%m%d_%H%M%S_%f")
         sdir.mkdir(parents=True, exist_ok=True)
+        overrides = self._video_overrides()
+        if overrides is None:
+            return
         eff_path = write_effective_config(
-            self.base_cfg, sdir / "effective_config.yaml", self._build_overrides(), project_root=PROJECT_ROOT
+            self.base_cfg, sdir / "effective_config.yaml", overrides, project_root=PROJECT_ROOT
         )
         pf = run_preflight_check(eff_path, repo_root=PROJECT_ROOT, allow_sim_modes=self.is_sim_branch)
         if not pf["ok"]:
@@ -937,8 +988,7 @@ class MatchLauncher(QMainWindow):
         if self._is_running():
             self._send_control({"action": "restart"})
         elif self.last_restart_args:
-            exe, args, env = self.last_restart_args
-            self._launch_main(exe, args, env, "vision")
+            self._start_vision()
 
     def _start_calibration(self) -> None:
         if self._is_running():
@@ -1002,8 +1052,9 @@ class MatchLauncher(QMainWindow):
             return
         self._send_control({"action": "stop"})
         assert self.process is not None
-        self.process.terminate()
-        QTimer.singleShot(3000, lambda: self.process.kill() if self._is_running() else None)
+        proc = self.process
+        proc.terminate()
+        QTimer.singleShot(3000, lambda: proc.kill() if self.process is proc and self._is_running() else None)
 
     def _toggle_pause(self) -> None:
         self.active_paused = not self.active_paused
@@ -1074,8 +1125,11 @@ class MatchLauncher(QMainWindow):
 
     def _run_preflight_ui(self) -> None:
         sdir = PROJECT_ROOT / ".runtime"
+        overrides = self._video_overrides()
+        if overrides is None:
+            return
         eff = write_effective_config(
-            self.base_cfg, sdir / "diag_effective.yaml", self._build_overrides(), project_root=PROJECT_ROOT
+            self.base_cfg, sdir / "diag_effective.yaml", overrides, project_root=PROJECT_ROOT
         )
         rep = run_preflight_check(eff, repo_root=PROJECT_ROOT, allow_sim_modes=self.is_sim_branch)
         checks = rep.get("checks") or []
@@ -1109,7 +1163,10 @@ class MatchLauncher(QMainWindow):
             return
         out_dir = PROJECT_ROOT / ".runtime" / "nuc_benchmark"
         self.diag_output.setPlainText("正在运行 OpenVINO / NUC 基准矩阵（约 15-40 秒）…")
-        self._start_aux(sys.executable, [str(PROJECT_ROOT / "tools" / "nuc_benchmark.py"), "--out-dir", str(out_dir), "--frames", "40"], "bench")
+        args = [str(PROJECT_ROOT / "tools" / "nuc_benchmark.py"), "--out-dir", str(out_dir), "--frames", "40"]
+        if self.video_path.text().strip():
+            args.extend(["--video", self.video_path.text().strip(), "--start-frame", str(self.start_frame.value())])
+        self._start_aux(sys.executable, args, "bench")
 
     def _run_simulation_ui(self) -> None:
         if not self.is_sim_branch:
@@ -1122,12 +1179,28 @@ class MatchLauncher(QMainWindow):
             "--side", self.sim_side.currentText(),
             "--scene", self.sim_scene.currentText(),
             "--schedule", self.sim_schedule.currentText(),
-            "--frames", str(int(self.sim_frames.value())),
         ]
+        if self.sim_profile.currentData() == "shared":
+            args.append("--shared-neural")
+        # The camera override must follow the preset.
+        args.extend(["--camera-profile", self.sim_camera.currentText()])
+        if self.sim_frames.value():
+            args.extend(["--frames", str(self.sim_frames.value())])
+        if self.sim_identity.isChecked():
+            args.extend(["--identity-overlay-yaml", "configs/sim_identity_ca_h1.yaml"])
+        if self.sim_freeze.isChecked():
+            args.append("--freeze")
+        args.append("--compare-map" if self.sim_compare.isChecked() else "--no-compare-map")
         if self.sim_nogui.isChecked():
             args.append("--no-gazebo-gui")
         self.sim_output.clear()
+        self.sim_output.appendPlainText("bash " + " ".join(args))
+        self.btn_stop_sim.setEnabled(True)
         self._start_aux("bash", args, "sim")
+
+    def _stop_simulation(self) -> None:
+        if self.aux_process is not None and self.aux_kind == "sim":
+            self.aux_process.terminate()
 
     def _start_aux(self, exe: str, args: list[str], kind: str) -> None:
         self.aux_process = QProcess(self)
@@ -1150,9 +1223,10 @@ class MatchLauncher(QMainWindow):
     def _aux_finished(self, code: int, _status) -> None:
         if self.aux_kind == "bench":
             md = PROJECT_ROOT / ".runtime" / "nuc_benchmark" / "benchmark_summary.md"
-            if md.is_file():
+            if code == 0 and md.is_file():
                 self.diag_output.setPlainText(md.read_text(encoding="utf-8"))
         elif self.aux_kind == "sim":
+            self.btn_stop_sim.setEnabled(False)
             self.sim_output.appendPlainText(f"\n[仿真结束] exit_code={code}")
         if self.aux_process is not None:
             self.aux_process.deleteLater()
@@ -1237,11 +1311,22 @@ class MatchLauncher(QMainWindow):
 
     def closeEvent(self, event) -> None:
         if self._is_running():
-            self.process.kill()
-            self.process.waitForFinished(1000)
+            proc = self.process
+            self._stop_main_process()
+            if not proc.waitForFinished(4000) and self.process is proc and self._is_running():
+                event.ignore()
+                return
         if self.aux_process is not None and self.aux_process.state() != QProcess.NotRunning:
-            self.aux_process.kill()
-            self.aux_process.waitForFinished(1000)
+            if self.aux_kind == "sim":
+                proc = self.aux_process
+                self._stop_simulation()
+                if not proc.waitForFinished(5000) and self.aux_process is proc:
+                    event.ignore()
+                    return
+            else:
+                QMessageBox.information(self, "诊断运行中", "请在设备基准结束后关闭窗口。")
+                event.ignore()
+                return
         event.accept()
 
 

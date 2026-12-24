@@ -115,7 +115,8 @@ void SessionWriter::worker_loop() {
         if (!frames_ofs.is_open() || !frames_ofs.good()) {
           throw std::runtime_error("frames.jsonl stream error (disk full or permission denied)");
         }
-        frames_ofs << rec.row_json << "\n";
+        frames_ofs << rec.row_json << '\n' << std::flush;
+        if (!frames_ofs) throw std::runtime_error("cannot flush frames.jsonl");
       }
       if (!rec.csv_rows.empty() && csv_ofs.is_open() && csv_ofs.good()) {
         csv_ofs << rec.csv_rows;
@@ -125,9 +126,8 @@ void SessionWriter::worker_loop() {
           tl_ofs.open(base / "timeline.jsonl", std::ios::out | std::ios::trunc);
           tl_opened = true;
         }
-        if (tl_ofs.is_open() && tl_ofs.good()) {
-          tl_ofs << rec.timeline_json << "\n";
-        }
+        tl_ofs << rec.timeline_json << '\n' << std::flush;
+        if (!tl_ofs) throw std::runtime_error("cannot flush timeline.jsonl");
       }
       if (cfg_.record_raw && !rec.raw_frame.empty()) {
         if (!raw_writer.isOpened()) {

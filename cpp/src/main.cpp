@@ -507,7 +507,7 @@ int main(int argc, char** argv) {
     const bool publish_disabled = (cfg.referee_transport == "disabled");
     radar::RadarVisionPipeline pipeline(cfg);
     radar::FrameSource source(cfg);
-    source.set_headless_no_throttle(headless);
+    source.set_headless_no_throttle(headless && (control_file_path.empty() || cli_offline_det));
     radar::TelemetryPublisher telemetry(cfg);
     radar::FrameClockTracker clock_tracker;
     radar::ControlFileReader control_reader(control_file_path);
@@ -552,7 +552,10 @@ int main(int argc, char** argv) {
       }
     }
     std::ofstream timeline_ofs;
-    if (!timeline_jsonl_path.empty()) {
+    // A session already owns timeline.jsonl. Never open it with two truncating writers.
+    if (!timeline_jsonl_path.empty() && (session_dir.empty() ||
+        fs::weakly_canonical(fs::absolute(timeline_jsonl_path)) !=
+        fs::weakly_canonical(fs::absolute(fs::path(session_dir) / "timeline.jsonl")))) {
       fs::path tp(timeline_jsonl_path);
       if (!tp.parent_path().empty()) fs::create_directories(tp.parent_path());
       timeline_ofs.open(timeline_jsonl_path, std::ios::out | std::ios::trunc);
@@ -607,12 +610,19 @@ int main(int argc, char** argv) {
     bool ui_dirty = false;
     bool windows_initialized = false;
 
-    auto emit_frame = [&](const radar::FrameEnvelope& env,
+    std::mutex result_mtx;
+    struct SimEnvelope : radar::FrameEnvelope {
+      radar::FrameMeta meta;
+      int64_t clock_at_read_ns = -1;
+      int64_t proc_start_sim_ns = -1;
+    };
+    auto emit_frame = [&](const SimEnvelope& env,
                           const radar::AlgorithmFrameResult& res,
                           const radar::PipelineTimelineEntry& tl,
                           double proc_start_mono,
                           int64_t proc_start_sim_ns,
                           double proc_done_mono) {
+      std::lock_guard<std::mutex> result_lock(result_mtx);
       ++frame_idx;
       last_res = res;
       last_src_idx = env.source_frame_idx;
@@ -642,11 +652,7 @@ int main(int argc, char** argv) {
 
       if (!cfg.sim_eval_topic.empty()) {
         radar::SimEvalFrameInfo eval_info;
-        eval_info.meta.proc_seq = env.seq;
-        eval_info.meta.rx_seq = env.seq;
-        eval_info.meta.image_stamp_ns = env.capture_time_ns;
-        eval_info.meta.has_image_stamp = (env.capture_time_ns >= 0);
-        eval_info.meta.rx_mono_sec = env.capture_mono_sec;
+        eval_info.meta = env.meta;
         eval_info.sim_epoch = env.sim_epoch;
         eval_info.fps = fps;
         eval_info.inference_ms = res.diagnostics.total_ms;
@@ -663,8 +669,8 @@ int main(int argc, char** argv) {
         } else if (env.capture_time_ns < 0) {
           eval_info.has_avail_sim_stamp = false;
           eval_info.avail_time_source = "missing_image_stamp";
-        } else if (clock_tracker.has_clock() &&
-                   done_clock_ns < clock_tracker.last_clock_ns() - 500000000LL) {
+        } else if (env.clock_at_read_ns >= 0 &&
+                   done_clock_ns < env.clock_at_read_ns - 500000000LL) {
           eval_info.has_avail_sim_stamp = false;
           eval_info.avail_time_source = "clock_rollback_during_infer";
         } else if (done_clock_ns < env.capture_time_ns) {
@@ -837,7 +843,7 @@ int main(int argc, char** argv) {
           });
         }
         nlohmann::json row = {
-            {"proc_seq", env.seq}, {"rx_seq", env.seq}, {"sim_epoch", env.sim_epoch},
+            {"proc_seq", env.seq}, {"rx_seq", env.meta.rx_seq}, {"sim_epoch", env.sim_epoch},
             {"image_stamp_ns", env.capture_time_ns}, {"run_id", cfg.sim_run_id},
             {"side", (cfg.side == 'R') ? "red" : "blue"}, {"image_file", fname_buf},
             {"point_source", cfg.point_source}, {"car_x_ratio", cfg.car_x_ratio},
@@ -1043,7 +1049,7 @@ int main(int argc, char** argv) {
       else if (key == 's') handle_control_action({"snapshot", 0, 1.0, false, "manual"}, on_gen_reset);
     };
 
-    auto read_next_envelope = [&](radar::FrameEnvelope& env,
+    auto read_next_envelope = [&](SimEnvelope& env,
                                   std::function<void(uint64_t)> on_gen_reset) -> bool {
       cv::Mat raw_frame;
       radar::FrameMeta meta;
@@ -1086,7 +1092,7 @@ int main(int argc, char** argv) {
             ts = upd.track_ts_sec;
           }
         } else if (meta.has_image_stamp) {
-          if (meta.reset_required) {
+          if (meta.reset_required && !pending_reset_flag) {
             ++active_gen;
             reset_req = true;
             if (on_gen_reset) on_gen_reset(active_gen);
@@ -1099,7 +1105,9 @@ int main(int argc, char** argv) {
         env.source_frame_idx = meta.source_frame_idx;
         env.capture_time_ns = capture_ns;
         env.track_ts_sec = ts;
-        env.capture_mono_sec = now_mono;
+        env.meta = meta;
+        env.clock_at_read_ns = clock_tracker.has_clock() ? clock_tracker.last_clock_ns() : -1;
+        env.capture_mono_sec = meta.rx_mono_sec > 0.0 ? meta.rx_mono_sec : now_mono;
         env.sim_epoch = sim_epoch;
         env.reset_required = reset_req;
         env.clock_domain = clock_dom;
@@ -1124,23 +1132,20 @@ int main(int argc, char** argv) {
 
       uint64_t last_stateful_gen = active_gen;
       std::mutex gen_mtx;
-      std::atomic<int64_t> last_proc_sim_ns{-1};
       const bool collect_diag = !sim_diag_dir.empty();
 
-      radar::AsyncPipelineRunner<std::vector<radar::CarDetection>, radar::AlgorithmFrameResult> runner(
+      radar::AsyncPipelineRunner<std::vector<radar::CarDetection>, radar::AlgorithmFrameResult, SimEnvelope> runner(
           acfg,
-          [&](const radar::FrameEnvelope& env) -> std::vector<radar::CarDetection> {
+          [&](SimEnvelope& env) -> std::vector<radar::CarDetection> {
+            source.latest_clock_ns(env.proc_start_sim_ns);
             if (debug_delay_ms > 0) {
               std::this_thread::sleep_for(std::chrono::milliseconds(debug_delay_ms));
             }
             return pipeline.detect_cars(env.frame, nullptr);
           },
-          [&](const radar::FrameEnvelope& env,
+          [&](const SimEnvelope& env,
               const std::vector<radar::CarDetection>& car_dets,
               double car_ms) -> radar::AlgorithmFrameResult {
-            int64_t sim_ns = -1;
-            source.latest_clock_ns(sim_ns);
-            last_proc_sim_ns.store(sim_ns, std::memory_order_relaxed);
             bool need_reset = env.reset_required;
             {
               std::lock_guard<std::mutex> lk(gen_mtx);
@@ -1153,11 +1158,11 @@ int main(int argc, char** argv) {
             const bool render_this = need_visuals || snap_requested.load();
             return pipeline.process_with_cars(env.frame, car_dets, car_ms, env.track_ts_sec, render_this, collect_diag);
           },
-          [&](const radar::FrameEnvelope& env,
+          [&](const SimEnvelope& env,
               const radar::AlgorithmFrameResult& res,
               const radar::PipelineTimelineEntry& tl) {
             emit_frame(env, res, tl, tl.car_start_mono_ms * 1e-3,
-                       last_proc_sim_ns.load(std::memory_order_relaxed),
+                       env.proc_start_sim_ns,
                        tl.stateful_end_mono_ms * 1e-3);
           });
 
@@ -1173,6 +1178,7 @@ int main(int argc, char** argv) {
         if (paused.load() && step_budget.load() <= 0) {
           const double nm = steady_now_sec();
           if (!status_json_path.empty() && nm - last_paused_status_mono >= 0.25) {
+            std::lock_guard<std::mutex> result_lock(result_mtx);
             auto sj = build_status_json(true, true, cfg, pipeline, source, last_res,
                                         frame_idx, last_src_idx, active_gen, 0.0,
                                         last_clock_domain, publish_disabled, 0, warnings);
@@ -1183,7 +1189,7 @@ int main(int argc, char** argv) {
           continue;
         }
         if (step_budget.load() > 0) step_budget.fetch_sub(1);
-        radar::FrameEnvelope env;
+        SimEnvelope env;
         if (!read_next_envelope(env, on_gen_reset)) break;
         runner.submit(std::move(env));
         ++submitted_count;
@@ -1196,10 +1202,6 @@ int main(int argc, char** argv) {
       }
     } else {
       const bool collect_diag = !sim_diag_dir.empty();
-      const auto t0_serial = std::chrono::steady_clock::now();
-      auto mono_ms_since_t0 = [&]() -> double {
-        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0_serial).count();
-      };
       auto on_gen_reset = [&](uint64_t) { pipeline.reset_tracking_state(); };
       double last_paused_status_mono = 0.0;
       while (!g_stop.load()) {
@@ -1211,6 +1213,7 @@ int main(int argc, char** argv) {
         if (paused.load() && step_budget.load() <= 0) {
           const double nm = steady_now_sec();
           if (!status_json_path.empty() && nm - last_paused_status_mono >= 0.25) {
+            std::lock_guard<std::mutex> result_lock(result_mtx);
             auto sj = build_status_json(true, true, cfg, pipeline, source, last_res,
                                         frame_idx, last_src_idx, active_gen, 0.0,
                                         last_clock_domain, publish_disabled, 0, warnings);
@@ -1221,7 +1224,7 @@ int main(int argc, char** argv) {
           continue;
         }
         if (step_budget.load() > 0) step_budget.fetch_sub(1);
-        radar::FrameEnvelope env;
+        SimEnvelope env;
         if (!read_next_envelope(env, on_gen_reset)) break;
         if (debug_delay_ms > 0) {
           std::this_thread::sleep_for(std::chrono::milliseconds(debug_delay_ms));
@@ -1232,9 +1235,9 @@ int main(int argc, char** argv) {
         tl.stream_generation = env.stream_generation;
         tl.seq = env.seq;
         tl.source_frame_idx = env.source_frame_idx;
-        tl.capture_mono_ms = mono_ms_since_t0();
+        tl.capture_mono_ms = env.capture_mono_sec * 1000.0;
         tl.inflight_at_car_start = 1;
-        tl.car_start_mono_ms = mono_ms_since_t0();
+        tl.car_start_mono_ms = steady_now_sec() * 1000.0;
 
         const double proc_start_mono = steady_now_sec();
         int64_t proc_start_sim_ns = -1;
@@ -1242,13 +1245,13 @@ int main(int argc, char** argv) {
 
         double car_ms = 0.0;
         auto car_dets = pipeline.detect_cars(env.frame, &car_ms);
-        tl.car_end_mono_ms = mono_ms_since_t0();
+        tl.car_end_mono_ms = steady_now_sec() * 1000.0;
         tl.stateful_start_mono_ms = tl.car_end_mono_ms;
         const bool render_this = need_visuals || snap_requested.load();
         auto res = pipeline.process_with_cars(env.frame, car_dets, car_ms, env.track_ts_sec, render_this, collect_diag);
-        tl.stateful_end_mono_ms = mono_ms_since_t0();
+        tl.stateful_end_mono_ms = steady_now_sec() * 1000.0;
         tl.publish_mono_ms = tl.stateful_end_mono_ms;
-        tl.e2e_wall_ms = tl.publish_mono_ms - tl.car_start_mono_ms;
+        tl.e2e_wall_ms = tl.publish_mono_ms - tl.capture_mono_ms;
         const double proc_done_mono = steady_now_sec();
 
         emit_frame(env, res, tl, proc_start_mono, proc_start_sim_ns, proc_done_mono);

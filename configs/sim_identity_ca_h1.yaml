@@ -1,0 +1,9 @@
+# Optional profile for scripts/sim_radar.sh --identity-overlay-yaml.
+# Identity checks use vision tracks only. Keep independent from simulation GT.
+vehicle_tracker:
+  suspicious_reacq_lost_seconds: 0.0
+identity:
+  per_label_freshness: true
+  release_stale_on_challenger: true
+  revoke_unverified_reacq: true
+  reset_filter_on_track_switch: true

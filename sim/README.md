@@ -1,5 +1,26 @@
 # RMUC 2027 雷达站 Gazebo 仿真平台（珠海科技学院 征途 Uprising 战队）
 
+## V1.0 同配置复核与对照地图
+
+控制台第 4 页可选场景、阵营、调度、机位、车模、冻结与真值对照。检测到共享 CAD 清单和完整仿真权重时优先选择共享方案，默认机位为 rm27_s98_hd_offset。无共享资产时可显式使用基础车模。帧数设为 0 可持续运行，停止按钮终止本次仿真。命令行省略 --frames 表示不限帧，未指定 --shared-neural 时仍为基础车模。实验身份开关默认关闭。
+
+以下命令复现第 8 节的采集条件。分别换用 B/R 与 serial/pipeline，每次使用不同运行目录、域和端口。Native GL 需要本机支持。选项 --camera-profile 放在 --shared-neural 后面。
+
+```bash
+d=$(mktemp -d)
+RM27_HEADLESS_NATIVE_GL=1 RM27_GZ_CLOCK_RATE=100 ROS_LOCALHOST_ONLY=1 GAZEBO_IP=127.0.0.1 \
+bash scripts/sim_radar.sh --headless --shared-neural --camera-profile rm27_s98_hd \
+  --scene match_2027 --side B --schedule serial --frames 650 --no-compare-map \
+  --run-dir "$d/run" --ros-domain-id 91 --gazebo-port 18991 \
+  --eval-jsonl "$d/eval.jsonl" --timeline-jsonl "$d/timeline.jsonl" \
+  --sim-diag-dir "$d/diag" --sim-diag-no-jpg
+```
+
+启用实验身份策略时加 `--identity-overlay-yaml configs/sim_identity_ca_h1.yaml`。移除即可回退。无界面保存对照图时用 `--compare-map --save-dir "$d/preview"` 替换 `--no-compare-map`，会增加渲染负载。[查看蓝方修复后第 60 帧](../docs/images/v1_recheck_compare_blue.png)。
+
+四次独立 650 帧巡逻的敌方实测配对均值为蓝串行 8.49 cm、蓝流水 43.32 cm、红串行 6.84 cm、红流水 5.69 cm。蓝流水出现持续身份错误。每格仅跑一次，不能作性能排名。下方原交付表使用基础车模、通用权重与八车合计口径，不能用于计算上述方案的提速或精度提升。[统计口径与同轨迹回放](../docs/RM27_V1_DELIVERY_REPORT.md#8-双分支独立复核)。
+
+
 本目录为 **珠海科技学院 征途 Uprising 战队** RM27 雷达视觉系统的 **Gazebo 11 + ROS 2 Humble** 仿真环境（开发于独立仿真分支），用于在不依赖实车与赛场硬件的情况下验证目标检测、装甲板识别、双层单应性投影与状态跟踪精度。
 
 ---
