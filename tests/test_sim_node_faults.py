@@ -370,3 +370,30 @@ def test_corrupt_get_entity_state_readback_rejected() -> None:
     assert snap["B1"].status == "ok"
     assert sum(node.evaluator.gt.rejected.values()) >= 3
     assert node.read_tracker.failure_count >= 3
+
+
+def test_term_finishes_spin_before_ros_context_shutdown():
+    import signal
+    mod, _ = _load_node_module()
+    events = []
+    node = types.SimpleNamespace(destroy_node=lambda: events.append("destroy"))
+    original = signal.getsignal(signal.SIGTERM)
+
+    def spin_once(timeout_sec):
+        assert 0 < timeout_sec <= 0.2
+        events.append("spin")
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler) and handler != original
+        handler(signal.SIGTERM, None)
+        assert events == ["spin"]
+
+    executor = types.SimpleNamespace(add_node=lambda n: None, spin_once=spin_once,
+                                     remove_node=lambda n: events.append("detach"))
+    signals = types.SimpleNamespace(SignalHandlerOptions=types.SimpleNamespace(NO=0))
+    mod.rclpy.get_global_executor = lambda: executor
+    mod.rclpy.shutdown = lambda: events.append("shutdown")
+    mod.SimPatrolAndEvalNode = lambda args: node
+    with patch.dict(sys.modules, {"rclpy.signals": signals}), patch.object(sys, "argv", ["patrol"]):
+        mod.main()
+    assert events == ["spin", "detach", "destroy", "shutdown"]
+    assert signal.getsignal(signal.SIGTERM) == original

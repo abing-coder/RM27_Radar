@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import math
 import os
+import signal
 import sys
 import threading
 import time
@@ -721,16 +722,37 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     args = build_arg_parser().parse_args()
-    rclpy.init()
-    node = SimPatrolAndEvalNode(args)
+    from rclpy.signals import SignalHandlerOptions
+
+    # Defer shutdown until spin_once exits. Humble can otherwise invalidate
+    # its wait set while a timer or service callback is still running.
+    stopping = False
+
+    def request_stop(_signum, _frame):
+        nonlocal stopping
+        stopping = True
+
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+    previous = {sig: signal.signal(sig, request_stop) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
+        node = SimPatrolAndEvalNode(args)
+        executor = rclpy.get_global_executor()
+        try:
+            executor.add_node(node)
+            while not stopping and rclpy.ok():
+                executor.spin_once(timeout_sec=0.1)
+        except (KeyboardInterrupt, ExternalShutdownException):
+            pass
+        finally:
+            executor.remove_node(node)
+            node.destroy_node()
     finally:
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        try:
+            if rclpy.ok():
+                rclpy.shutdown()
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
 
 
 if __name__ == "__main__":

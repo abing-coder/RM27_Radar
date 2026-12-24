@@ -30,7 +30,7 @@ bash scripts/package_v1.sh --out-dir .runtime/dist
 
 ## V1.0 复核后的运行说明
 
-仿真页提供共享 CAD / 基础车模、机位、冻结、对照地图和实验身份开关。安装共享资产后优先选择共享 CAD。使用 `bash scripts/sim_radar.sh --shared-neural --side B --no-gazebo-gui` 运行带真值对照的巡逻。详见 [仿真复核与截图](sim/README.md)。
+停止仿真时评估节点先退出 ROS 事件循环，再销毁节点并释放上下文。仿真页提供共享 CAD / 基础车模、机位、冻结、对照地图和实验身份开关。安装共享资产后优先选择共享 CAD。使用 `bash scripts/sim_radar.sh --shared-neural --side B --no-gazebo-gui` 运行带真值对照的巡逻。详见 [仿真复核与截图](sim/README.md)。
 
 - 控制台选蓝方、Ultra 2025 示例录像和起始帧 1500。已知录像按文件指纹匹配同级 calibration 目录，缺失时明确报错。其他视频请使用与实际拍摄机位匹配的标定。
 - `python3 tools/nuc_benchmark.py --frames 60 --start-frame 1500` 默认使用本地 Ultra 录像。可指定 `--video 视频 --config 对应离线配置`。已纳入车体 GPU、装甲 NPU 的串行与流水对照。仅在会话、实测、设备与输出一致性均通过后按帧龄 P95 和吞吐选择，结果仅写运行目录。开发机默认保持串行，尚无新版本 225H 实机数据。
