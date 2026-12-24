@@ -24,7 +24,7 @@ bash scripts/sim_radar.sh --side B --headless --frames 60 --compare-map \
 echo "$out"
 ```
 
-打开 `sim_compare.png` 查看最后一帧对照，用 `eval.jsonl` 逐帧核对。运行配置保存在 `run/sim.yaml`。并行运行时请另设独立的 `--ros-domain-id` 和 `--gazebo-port`。
+打开 `sim_compare.png` 查看最后一帧对照，用 `eval.jsonl` 逐帧核对。运行配置保存在 `run/sim.yaml`。并行运行时请另设独立的 `--ros-domain-id` 和 `--gazebo-port`。如需对比调度与帧龄，可加 `--schedule serial|pipeline`、`--timeline-jsonl "$out/timeline.jsonl"`，或通过 `RM27_RADAR_CPP_BIN` 指定对应分支的构建产物，详见[测试与回退方法](../docs/SETUP.md)。
 
 **怎么看误差**　均值只统计取得同帧真值的实测位置。错号会拉大误差，漏检也可能让均值看起来很小。请同时看配对数和覆盖率。没有有效配对时，空值不表示零误差。仿真结果不能代替实车测试。
 
