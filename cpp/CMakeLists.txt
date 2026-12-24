@@ -55,6 +55,7 @@ set(RADAR_SOURCES
   src/tracker.cpp
   src/blind_zone.cpp
   src/projector.cpp
+  src/plate_association.cpp
   src/pipeline.cpp
   src/media_clock.cpp
   src/frame_source.cpp
@@ -462,6 +463,7 @@ if(TARGET nlohmann_json::nlohmann_json)
     src/config.cpp
     src/projection_anchor.cpp
     src/projector.cpp
+    src/plate_association.cpp
     src/npy_loader.cpp
   )
   target_include_directories(test_monocular_occlusion_cpp PRIVATE

@@ -1,4 +1,5 @@
 #include "radar/pipeline.hpp"
+#include "radar/plate_association.hpp"
 #include "radar/projection_anchor.hpp"
 
 #include <opencv2/imgproc.hpp>
@@ -366,6 +367,32 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
   int out_of_roster_armors = 0;
   std::map<std::string, int> out_of_roster_labels;
 
+  std::map<int, bool> std_plate_compat_by_tid;
+  const bool use_assoc =
+      cfg_.projection_occlusion_aware &&
+      (cfg_.projection_occlusion_mode == "full" || cfg_.projection_occlusion_mode == "assoc_only");
+  if (use_assoc && !transforms.empty()) {
+    std::vector<Box> cboxes;
+    std::vector<int> tids;
+    cboxes.reserve(transforms.size());
+    tids.reserve(transforms.size());
+    for (size_t i = 0; i < transforms.size(); ++i) {
+      int tid = transforms[i].track_id;
+      tids.push_back(tid);
+      cboxes.push_back(track_by_id[tid]->measurement_box());
+    }
+    const auto assoc = associate_car_plates(cboxes, armor_dets);
+    for (size_t i = 0; i < tids.size(); ++i) {
+      std_plate_compat_by_tid[tids[i]] = assoc[i].compatible;
+      if (assoc[i].selected_plate.has_value()) {
+        armor_dets[i].clear();
+        armor_dets[i].push_back(*assoc[i].selected_plate);
+      } else if (!assoc[i].candidates.empty()) {
+        armor_dets[i].clear();
+      }
+    }
+  }
+
   for (size_t i = 0; i < transforms.size(); ++i) {
     int tid = transforms[i].track_id;
     VehicleTrack* tr = track_by_id[tid];
@@ -478,6 +505,12 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
       std::optional<Box> same_armor;
       if (auto ait = same_frame_armor_by_tid.find(tr->track_id); ait != same_frame_armor_by_tid.end()) {
         same_armor = ait->second;
+      }
+      if (use_assoc) {
+        if (auto cit = std_plate_compat_by_tid.find(tr->track_id);
+            cit != std_plate_compat_by_tid.end() && !cit->second) {
+          same_armor.reset();
+        }
       }
       const auto anchor = select_projection_anchor(mbox, same_armor, acfg, frame.cols, frame.rows);
       if (anchor.source_used == "armor_bottom" || anchor.source_used == "joint_armor_car") {

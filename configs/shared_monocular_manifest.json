@@ -52,6 +52,8 @@
     "cpp/src/media_clock.cpp",
     "cpp/include/radar/projection_anchor.hpp",
     "cpp/src/projection_anchor.cpp",
+    "cpp/include/radar/plate_association.hpp",
+    "cpp/src/plate_association.cpp",
     "cpp/include/radar/blind_zone.hpp",
     "cpp/src/blind_zone.cpp",
     "cpp/include/radar/kalman.hpp",
