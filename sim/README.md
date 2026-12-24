@@ -28,6 +28,6 @@ echo "$out"
 
 **怎么看误差**　均值只统计取得同帧真值的实测位置。错号会拉大误差，漏检也可能让均值看起来很小。请同时看配对数和覆盖率。没有有效配对时，空值不表示零误差。仿真结果不能代替实车测试。
 
-遮挡时即使编号正确，车框也可能跨越两辆车。用 `python3 -B docs/review/red_plate_probe.py` 可离线复查一组红方观测，需要 NumPy、SciPy 和 C++ 编译依赖。
+遮挡时即使编号正确，车框也可能跨越两辆车。用 `python3 -B docs/review/red_plate_probe.py` 可离线复查一组红方观测，需要 NumPy、SciPy 和 C++ 编译依赖。`--shared-neural` 默认的 `shared_fused` 定位已启用车板关联与地形门控选层；如需对照旧行为或一键回退，请追加 `--no-occlusion-aware`（或在配置中设 `projection.occlusion_aware: false`）。[单目遮挡实验报告](../docs/MONOCULAR_OCCLUSION_REPORT.md)
 
 [技术参考与历史实验](REFERENCE.md) · [机械模型与场地来源](../docs/ACKNOWLEDGMENTS.md)

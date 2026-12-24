@@ -28,6 +28,10 @@ bash scripts/sim_radar.sh --side B --no-gazebo-gui --compare-map
 
 默认按帧处理（`serial`），帧内装甲推理仍可并发。试用跨帧调度（`pipeline`）时，请在目标设备上用相同录像和请求池配对测试。帧龄变大或结果不一致时保留原方案。[测试与回退方法](docs/SETUP.md) · [调度实测报告](docs/OPENVINO_SCHEDULING_REPORT.md)
 
+## 遮挡定位开关
+
+仿真 `shared_fused` 模式默认启用车板关联与地形门控选层（可加 `--no-occlusion-aware` 回退），实车 `main` 分支保持默认关闭。[单目遮挡实验报告](docs/MONOCULAR_OCCLUSION_REPORT.md)
+
 ## 致谢
 
 本项目由珠海科技学院征途 Uprising 战队维护，基于[江南大学 SHARK](https://github.com/JNU-SHARK/shark-radar-vision) 的视觉工程开发。跟踪与身份分配参考了[香港科技大学 ENTERPRIZE](https://github.com/hkustenterprize/RM2025-Radar-Algorithm)，单目定位、身份平滑与盲区预测参考了[香港科技大学（广州）PnX](https://github.com/PnX-HKUSTGZ/RoboMaster-2026-Radar-Recognition)。
