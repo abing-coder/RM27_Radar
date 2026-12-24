@@ -96,7 +96,8 @@
     "tests/test_r1_video_determinism.py",
     "tests/test_r2_calibration_and_geometry.py",
     "tests/test_r3_ablation_and_sensitivity.py",
-    "tests/test_t0_identity_reacquisition.py"
+    "tests/test_t0_identity_reacquisition.py",
+    "tests/test_openvino_scheduling_selection.py"
   ],
   "hybrid_files": [
     "cpp/CMakeLists.txt",

@@ -150,6 +150,15 @@ OpenVinoProbeReport probe_openvino_devices(const std::string& cache_root) {
       entry.full_name = query_prop_str(core, dev, ov::device::full_name.name());
       entry.plugin_version = rep.ov_version;
       try {
+        auto versions = core.get_versions(dev);
+        auto it = versions.find(dev);
+        if (it == versions.end() && !versions.empty()) it = versions.begin();
+        if (it != versions.end() && it->second.buildNumber && std::string(it->second.buildNumber).size() > 0) {
+          entry.plugin_version = std::string(it->second.buildNumber);
+        }
+      } catch (...) {
+      }
+      try {
         auto props = core.get_property(dev, ov::supported_properties);
         std::ostringstream oss;
         for (size_t i = 0; i < props.size(); ++i) {
@@ -186,6 +195,11 @@ nlohmann::json probe_report_to_json(const OpenVinoProbeReport& report) {
       {"cache_root", report.cache_root},
       {"cache_writable", report.cache_writable},
       {"cache_error", report.cache_error},
+#ifdef RADAR_ENABLE_ROS2
+      {"ros2_enabled", true},
+#else
+      {"ros2_enabled", false},
+#endif
   };
 }
 
