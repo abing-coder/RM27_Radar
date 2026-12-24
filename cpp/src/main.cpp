@@ -991,7 +991,7 @@ int main(int argc, char** argv) {
           {"strict_device", cfg.strict_device},
           {"record_raw", record_raw},
           {"record_overlay", record_overlay},
-#ifdef RADAR_ENABLE_ROS2
+#ifdef RADAR_HAS_ROS2
           {"ros2_enabled", true},
 #else
           {"ros2_enabled", false},

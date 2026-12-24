@@ -195,7 +195,7 @@ nlohmann::json probe_report_to_json(const OpenVinoProbeReport& report) {
       {"cache_root", report.cache_root},
       {"cache_writable", report.cache_writable},
       {"cache_error", report.cache_error},
-#ifdef RADAR_ENABLE_ROS2
+#ifdef RADAR_HAS_ROS2
       {"ros2_enabled", true},
 #else
       {"ros2_enabled", false},

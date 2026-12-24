@@ -326,11 +326,11 @@ void test_runtime_error_failfast_drain_and_serial_restart() {
       std::vector<int> active;
       std::vector<VehicleTrack*> ptrs;
       std::map<int, Point2d> pos;
-      for (auto& t : tracks) {
-        if (t.observed) {
-          active.push_back(t.track_id);
-          ptrs.push_back(&t);
-          pos[t.track_id] = Point2d{1200.0 + f, 600.0};
+      for (VehicleTrack* t : tracks) {
+        if (t && t->observed) {
+          active.push_back(t->track_id);
+          ptrs.push_back(t);
+          pos[t->track_id] = Point2d{1200.0 + f, 600.0};
         }
       }
       ids.begin_frame(active, f);
@@ -343,8 +343,8 @@ void test_runtime_error_failfast_drain_and_serial_restart() {
         ids.add_evidence(ev, f, ts);
       }
       auto out = ids.assign(ptrs, pos, nullptr, nullptr, ts);
-      for (const auto& [name, slot] : out) {
-        if (slot.valid() && slot.track_id.has_value()) owners[name] = *slot.track_id;
+      for (const auto& [name, trk_ptr] : out) {
+        if (trk_ptr) owners[name] = trk_ptr->track_id;
       }
     }
     return owners;
