@@ -178,7 +178,13 @@ RadarConfig load_radar_config(const std::string& path) {
     cfg.armor_y_ratio = read_or(pr, "armor_y_ratio", 1.5);
     cfg.allow_out_of_roster_armor_geometry = read_or(pr, "allow_out_of_roster_armor_geometry", false);
     cfg.runtime_undistort = read_or(pr, "runtime_undistort", false);
-    cfg.projection_occlusion_aware = read_or(pr, "occlusion_aware", false);
+    if (auto oa = pr["occlusion_aware"]; oa && oa.IsDefined() && !oa.IsNull()) {
+      cfg.projection_occlusion_aware = oa.as<bool>();
+      cfg.projection_occlusion_aware_explicit = true;
+    } else {
+      cfg.projection_occlusion_aware = false;
+      cfg.projection_occlusion_aware_explicit = false;
+    }
     std::string om = read_or<std::string>(pr, "occlusion_mode", "full");
     if (om != "full" && om != "assoc_only" && om != "layer_only" && om != "plate_depth_only") {
       throw std::invalid_argument("unknown projection.occlusion_mode: " + om);

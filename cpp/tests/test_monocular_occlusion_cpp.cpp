@@ -207,6 +207,7 @@ void test_red_plate_cases(bool occlusion_aware, const std::string& mode_name) {
   cfg.map_backup = (root / "assets/maps/2027/image_2027.jpg").string();
   cfg.point_source = "shared_fused";
   cfg.projection_occlusion_aware = occlusion_aware;
+  cfg.projection_occlusion_aware_explicit = true;
   cfg.projection_occlusion_mode = mode_name;
 
   const radar::FieldProjector proj(cfg);
@@ -273,6 +274,73 @@ void test_red_plate_cases(bool occlusion_aware, const std::string& mode_name) {
   std::error_code ec;
   fs::remove(tmp_npy, ec);
 }
+
+void test_ground_edge_no_elevated_teleport() {
+  // Regression for ground robot near deck edge (e.g. ground margin ~ -140 cm,
+  // deck margin slightly positive ~ +13 cm): if ground refine_depth mildly misses
+  // |corr| > 35 while closer elevated plane barely passes, full mode must NOT jump to elevated.
+  const fs::path root = repo_root();
+  const fs::path cases_path = root / "docs/review/red_plate_cases.json";
+  std::ifstream ifs(cases_path);
+  check(ifs.is_open(), "cannot open docs/review/red_plate_cases.json");
+  if (!ifs.is_open()) return;
+  json data;
+  ifs >> data;
+
+  std::vector<double> hvals;
+  for (const auto& mat : data.at("homographies")) {
+    for (const auto& row : mat) {
+      for (const auto& v : row) hvals.push_back(v.get<double>());
+    }
+  }
+  const fs::path tmp_npy = fs::temp_directory_path() / "rm27_edge_guard_test.npy";
+  check(write_npy_2x3x3_f64(tmp_npy, hvals), "write temp homography npy");
+
+  radar::RadarConfig cfg;
+  cfg.side = 'R';
+  cfg.calib_red = tmp_npy.string();
+  cfg.map_mask = (root / "assets/maps/2027/map_mask27.png").string();
+  cfg.map_backup = (root / "assets/maps/2027/image_2027.jpg").string();
+  cfg.point_source = "shared_fused";
+  cfg.projection_occlusion_aware = true;
+  cfg.projection_occlusion_mode = "full";
+  const radar::FieldProjector proj(cfg);
+
+  // Invert homographies to pick a ground car point near the deck edge (~1972, 1053 in red referee coords).
+  // Red referee (rx, ry) -> map (x = 1500 - ry, y = rx).
+  auto make_H = [&](int idx) {
+    cv::Mat H(3, 3, CV_64F);
+    for (int r = 0; r < 3; ++r)
+      for (int c = 0; c < 3; ++c) H.at<double>(r, c) = hvals[idx * 9 + r * 3 + c];
+    return H;
+  };
+  const cv::Mat Hg = make_H(0);
+  const cv::Mat Hg_inv = Hg.inv();
+  auto map_to_px = [&](double mx, double my) {
+    cv::Mat v = (cv::Mat_<double>(3, 1) << mx, my, 1.0);
+    cv::Mat p = Hg_inv * v;
+    return radar::Point2d{p.at<double>(0) / p.at<double>(2), p.at<double>(1) / p.at<double>(2)};
+  };
+  // Car anchor on ground near deck edge; plate shifted 4 cm past ground 35 cm threshold along ray.
+  // Verify legacy selects ground, then test slight along-ray shift through full mode.
+  const radar::Point2d car_px = map_to_px(1500.0 - 1053.0, 1972.0);
+  const radar::Point2d plate_px = map_to_px(1500.0 - 1053.0, 1972.0 - 2.0);
+  const auto hit_leg = proj.project_image_point_detailed(
+      car_px.x, car_px.y, 3200, 2000, plate_px, true, std::nullopt, false, std::string("full"));
+  const auto hit_cand = proj.project_image_point_detailed(
+      car_px.x, car_px.y, 3200, 2000, plate_px, true, std::nullopt, true, std::string("full"));
+  check(hit_leg.valid && hit_leg.layer == "ground",
+        "deck-edge ground anchor must be ground under legacy");
+  check(hit_cand.valid && hit_cand.layer == "ground",
+        "deck-edge ground anchor must stay ground under candidate (got layer=" + hit_cand.layer +
+            " src=" + hit_cand.projection_source + ")");
+  if (hit_leg.valid && hit_cand.valid) {
+    check(dist_cm(hit_cand.referee_xy, hit_leg.referee_xy) < 20.0,
+          "deck-edge ground anchor must not jump toward elevated deck");
+  }
+  std::error_code ec;
+  fs::remove(tmp_npy, ec);
+}
 #endif
 
 }  // namespace
@@ -289,6 +357,7 @@ int main(int argc, char** argv) {
     test_red_plate_cases(/*occlusion_aware=*/false, "full");
   } else if (mode == "candidate") {
     test_red_plate_cases(/*occlusion_aware=*/true, "full");
+    test_ground_edge_no_elevated_teleport();
   } else {
     std::cerr << "Unknown --mode: " << mode << "\n";
     return 2;

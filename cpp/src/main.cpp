@@ -476,7 +476,10 @@ int main(int argc, char** argv) {
     if (!cli_armor_device.empty()) cfg.armor_openvino_device = cli_armor_device;
     if (cli_strict_device) cfg.strict_device = true;
     if (cli_armor_pool_size >= 0) cfg.armor_pool_size = cli_armor_pool_size;
-    if (cli_occlusion_aware >= 0) cfg.projection_occlusion_aware = (cli_occlusion_aware != 0);
+    if (cli_occlusion_aware >= 0) {
+      cfg.projection_occlusion_aware = (cli_occlusion_aware != 0);
+      cfg.projection_occlusion_aware_explicit = true;
+    }
     if (!cli_occlusion_mode.empty()) {
       if (cli_occlusion_mode != "full" && cli_occlusion_mode != "assoc_only" &&
           cli_occlusion_mode != "layer_only" && cli_occlusion_mode != "plate_depth_only") {
