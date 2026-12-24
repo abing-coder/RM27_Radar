@@ -18,6 +18,7 @@
     "tools/replay_identity_ablation.cpp",
     "docs/ACKNOWLEDGMENTS.md",
     "docs/SETUP.md",
+    "docs/OPENVINO_SCHEDULING_REPORT.md",
     "README.offline.md",
     "docs/GEMINI_OPENVINO_PLAN.md",
     "docs/MONOCULAR_DELIVERY_REPORT.md",

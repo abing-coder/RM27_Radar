@@ -20,7 +20,7 @@ bash scripts/start_launcher.sh
 
 ## 推理选择
 
-默认 `serial` 按帧处理，帧内多个装甲区域仍异步推理。`pipeline` 可以让相邻帧重叠执行。请在目标设备上比较结果一致性、帧龄和吞吐量，收益不稳定时保留原调度。[测试与回退方法](docs/SETUP.md)
+默认 `serial` 按帧处理，帧内多个装甲区域仍异步推理。`pipeline` 可以让相邻帧重叠执行，请先在目标设备完成多轮配对复测后再考虑开启，收益不稳定或帧龄退化时保留原调度。[测试与回退方法](docs/SETUP.md) · [调度实测报告](docs/OPENVINO_SCHEDULING_REPORT.md)
 
 ## 致谢
 
