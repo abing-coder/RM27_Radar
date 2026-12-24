@@ -70,8 +70,9 @@ for tf in compare_replay_outputs.py dual_branch_sync_check.py nuc_benchmark.py; 
 done
 
 # Docs & key images
-cp -a "$REPO_ROOT/README.md" "$STAGE/README.md"
-for df in docs/V1_OPERATOR_MANUAL.md docs/NUC_225H_OPERATOR_CARD.md docs/RM27_V1_DELIVERY_REPORT.md docs/MONOCULAR_OPERATOR_SOP.md; do
+cp -a "$REPO_ROOT/README.offline.md" "$STAGE/README.md"
+cp -a "$REPO_ROOT/LICENSE" "$REPO_ROOT/requirements-nuc.txt" "$STAGE/"
+for df in docs/SETUP.md docs/ACKNOWLEDGMENTS.md docs/V1_OPERATOR_MANUAL.md docs/NUC_225H_OPERATOR_CARD.md docs/RM27_V1_DELIVERY_REPORT.md docs/MONOCULAR_OPERATOR_SOP.md; do
   if [[ -f "$REPO_ROOT/$df" ]]; then
     mkdir -p "$STAGE/$(dirname "$df")"
     cp -a "$REPO_ROOT/$df" "$STAGE/$df"
