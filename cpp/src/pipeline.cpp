@@ -1,4 +1,5 @@
 #include "radar/pipeline.hpp"
+#include "radar/plate_association.hpp"
 #include "radar/projection_anchor.hpp"
 
 #include <opencv2/imgproc.hpp>
@@ -310,6 +311,8 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
   std::vector<ProjectionDetail> projected_batch;
   std::vector<RoiTransform> batch_transforms;
   std::vector<std::vector<ArmorDetection>> batch;
+  const bool use_assoc = cfg_.projection_occlusion_aware &&
+                         (cfg_.projection_occlusion_mode == "full" || cfg_.projection_occlusion_mode == "assoc_only");
   if (use_plate_team) {
     std::vector<std::pair<int, Box>> requests;
     for (size_t i = 0; i < car_dets.size(); ++i) {
@@ -319,20 +322,48 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
         frame, requests, static_cast<float>(cfg_.armor_roi.margin_ratio),
         static_cast<float>(cfg_.armor_conf_threshold), 0.20f, 8, batch_transforms,
         /*drain_all=*/cfg_.offline_drain_all_rois);
-    for (size_t i = 0; i < batch.size(); ++i) {
-      auto& car = car_dets[i];
-      car.plate_request = static_cast<int>(i);
-      auto& candidates = batch[i];
-      candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](const auto& a) {
-        const Box& b = car.box;
-        return std::abs(a.box.cx() - b.cx()) > 0.36f * b.width() ||
-               a.box.cy() < b.y1 + 0.55f * b.height() || a.box.cy() > b.y2 + 0.05f * b.height();
-      }), candidates.end());
-      if (candidates.empty()) continue;
-      candidates.resize(1);
-      const auto& plate = candidates.front();
-      if (plate.confidence >= cfg_.identity.min_confidence && is_official_roster_role(plate.class_name)) {
-        car.plate_team = plate.class_name.front();
+    if (use_assoc) {
+      std::vector<Box> cboxes;
+      cboxes.reserve(car_dets.size());
+      for (const auto& c : car_dets) cboxes.push_back(c.box);
+      const auto assoc = associate_car_plates(cboxes, batch);
+      for (size_t i = 0; i < batch.size(); ++i) {
+        auto& car = car_dets[i];
+        car.plate_request = static_cast<int>(i);
+        car.plate_assoc_compatible = assoc[i].compatible;
+        car.plate_assoc_reason = assoc[i].compat_reason;
+        if (collect_trace) {
+          for (const auto& dg : assoc[i].candidates) {
+            car.plate_candidates_summary.push_back(
+                dg.class_name + ":" + std::to_string(dg.confidence) +
+                (dg.kept ? ":kept" : (":" + dg.reject_reason)));
+          }
+        }
+        batch[i].clear();
+        if (assoc[i].selected_plate.has_value()) {
+          batch[i].push_back(*assoc[i].selected_plate);
+          const auto& plate = batch[i].front();
+          if (plate.confidence >= cfg_.identity.min_confidence && is_official_roster_role(plate.class_name)) {
+            car.plate_team = plate.class_name.front();
+          }
+        }
+      }
+    } else {
+      for (size_t i = 0; i < batch.size(); ++i) {
+        auto& car = car_dets[i];
+        car.plate_request = static_cast<int>(i);
+        auto& candidates = batch[i];
+        candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](const auto& a) {
+          const Box& b = car.box;
+          return std::abs(a.box.cx() - b.cx()) > 0.36f * b.width() ||
+                 a.box.cy() < b.y1 + 0.55f * b.height() || a.box.cy() > b.y2 + 0.05f * b.height();
+        }), candidates.end());
+        if (candidates.empty()) continue;
+        candidates.resize(1);
+        const auto& plate = candidates.front();
+        if (plate.confidence >= cfg_.identity.min_confidence && is_official_roster_role(plate.class_name)) {
+          car.plate_team = plate.class_name.front();
+        }
       }
     }
   }
@@ -353,7 +384,8 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
       }
       const auto anchor = select_projection_anchor(box, std::nullopt, acfg, frame.cols, frame.rows);
       auto position = projector_.project_image_point_detailed(
-          anchor.px.x, anchor.px.y, frame.cols, frame.rows, center);
+          anchor.px.x, anchor.px.y, frame.cols, frame.rows, center,
+          car_dets[i].plate_assoc_compatible);
       if (position.valid) car_dets[i].sim_position_cm = position.referee_xy;
       projected_batch.push_back(position);
     }
@@ -502,6 +534,32 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
   std::map<std::string, int> trace_raw_oor;
   std::map<std::string, int> trace_verifier_non_pub;
   std::map<std::string, int> trace_bound_illegal;
+
+  std::map<int, bool> std_plate_compat_by_tid;
+  std::map<int, std::string> std_plate_reason_by_tid;
+  if (!sim_reader_ && !use_plate_team && use_assoc && !transforms.empty()) {
+    std::vector<Box> cboxes;
+    std::vector<int> tids;
+    cboxes.reserve(transforms.size());
+    tids.reserve(transforms.size());
+    for (size_t i = 0; i < transforms.size(); ++i) {
+      int tid = transforms[i].track_id;
+      tids.push_back(tid);
+      cboxes.push_back(track_by_id[tid]->measurement_box());
+    }
+    const auto assoc = associate_car_plates(cboxes, armor_dets);
+    for (size_t i = 0; i < tids.size(); ++i) {
+      std_plate_compat_by_tid[tids[i]] = assoc[i].compatible;
+      std_plate_reason_by_tid[tids[i]] = assoc[i].compat_reason;
+      // Only overwrite armor_dets when a plate conflict/dedup occurred; preserve single-car raw dets.
+      if (assoc[i].selected_plate.has_value()) {
+        armor_dets[i].clear();
+        armor_dets[i].push_back(*assoc[i].selected_plate);
+      } else if (!assoc[i].candidates.empty()) {
+        armor_dets[i].clear();
+      }
+    }
+  }
 
   for (size_t i = 0; i < transforms.size(); ++i) {
     int tid = transforms[i].track_id;
@@ -717,6 +775,11 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
       if (auto ait = same_frame_armor_by_tid.find(tr->track_id); ait != same_frame_armor_by_tid.end()) {
         same_armor = ait->second;
       }
+      if (!use_plate_team && use_assoc) {
+        if (auto cit = std_plate_compat_by_tid.find(tr->track_id); cit != std_plate_compat_by_tid.end() && !cit->second) {
+          same_armor.reset();
+        }
+      }
       const auto anchor = select_projection_anchor(mbox, same_armor, acfg, frame.cols, frame.rows);
       if (anchor.source_used == "armor_bottom" || anchor.source_used == "joint_armor_car") {
         ++armors_used_for_projection;
@@ -931,6 +994,14 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
         ttr.raw_proj_referee_xy = pr.raw_referee_xy;
         ttr.raw_clipped_referee_xy = pr.referee_xy;
         ttr.projection_source = pr.projection_source;
+        if (use_plate_team && tr->plate_request >= 0 && static_cast<size_t>(tr->plate_request) < car_dets.size()) {
+          ttr.plate_assoc_compatible = car_dets[tr->plate_request].plate_assoc_compatible;
+          ttr.plate_assoc_reason = car_dets[tr->plate_request].plate_assoc_reason;
+          ttr.plate_candidates_summary = car_dets[tr->plate_request].plate_candidates_summary;
+        } else if (auto cit = std_plate_compat_by_tid.find(tr->track_id); cit != std_plate_compat_by_tid.end()) {
+          ttr.plate_assoc_compatible = cit->second;
+          ttr.plate_assoc_reason = std_plate_reason_by_tid[tr->track_id];
+        }
         ttr.has_plate_center_px = pr.has_plate_px;
         ttr.plate_center_px = pr.plate_center_px;
         ttr.has_proj_hypotheses = pr.has_ground_car || pr.has_elevated_car;

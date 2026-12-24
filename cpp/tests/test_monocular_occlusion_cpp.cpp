@@ -2,6 +2,7 @@
 // Supports --mode legacy (always passes; verifies baseline reproduction & diag fields)
 // and --mode candidate (fail-first in Step 1; verifies Step 2 fixes).
 #include "radar/config.hpp"
+#include "radar/plate_association.hpp"
 #include "radar/projector.hpp"
 
 #include <nlohmann/json.hpp>
@@ -29,26 +30,6 @@ void check(bool cond, const std::string& msg) {
   }
 }
 
-bool write_npy_2x3x3_f64(const fs::path& out, const std::vector<double>& vals) {
-  if (vals.size() != 18) return false;
-  std::string dict = "{'descr': '<f8', 'fortran_order': False, 'shape': (2, 3, 3), }";
-  // Pad header so total prefix (10 + len) is divisible by 64.
-  size_t pad = 64 - ((10 + dict.size() + 1) % 64);
-  if (pad == 64) pad = 0;
-  dict.append(pad, ' ');
-  dict.push_back('\n');
-  uint16_t hlen = static_cast<uint16_t>(dict.size());
-  std::ofstream ofs(out, std::ios::binary | std::ios::trunc);
-  if (!ofs.is_open()) return false;
-  const char magic[] = "\x93NUMPY\x01\x00";
-  ofs.write(magic, 8);
-  ofs.write(reinterpret_cast<const char*>(&hlen), 2);
-  ofs.write(dict.data(), static_cast<std::streamsize>(dict.size()));
-  ofs.write(reinterpret_cast<const char*>(vals.data()),
-            static_cast<std::streamsize>(vals.size() * sizeof(double)));
-  return ofs.good();
-}
-
 std::string repo_root() {
 #ifdef RADAR_REPO_ROOT
   return std::string(RADAR_REPO_ROOT);
@@ -57,8 +38,104 @@ std::string repo_root() {
 #endif
 }
 
-double dist_cm(const radar::Point2d& a, const radar::Point2d& b) {
-  return std::hypot(a.x - b.x, a.y - b.y);
+radar::ArmorDetection make_armor(const std::string& cls, float conf, float x1, float y1, float x2, float y2) {
+  radar::ArmorDetection a;
+  a.class_name = cls;
+  a.confidence = conf;
+  a.box = {x1, y1, x2, y2};
+  return a;
+}
+
+void test_plate_association_generic_cases() {
+  using radar::ArmorDetection;
+  using radar::Box;
+  using radar::PlatePriorHint;
+  using radar::associate_car_plates;
+
+  // 1. Overlapping same-color ROI dedup: one physical plate seen in both ROIs binds to at most one car.
+  {
+    std::vector<Box> cars = {{100, 100, 200, 200}, {140, 110, 240, 210}};
+    ArmorDetection p_shared = make_armor("B4", 0.90f, 165, 165, 195, 185);
+    auto res = associate_car_plates(cars, {{p_shared}, {p_shared}});
+    int claimed = (res[0].selected_plate.has_value() ? 1 : 0) +
+                  (res[1].selected_plate.has_value() ? 1 : 0);
+    check(claimed == 1, "overlapping same-color ROI must deduplicate one physical plate to one car");
+    check(res[0].selected_plate.has_value() || res[1].selected_plate.has_value(),
+          "one car must claim the shared plate");
+    int unclaimed_idx = res[0].selected_plate.has_value() ? 1 : 0;
+    check(res[unclaimed_idx].compat_reason == "no_plate", "unclaimed car must report no_plate");
+  }
+
+  // 2. Same-direction approach: two cars each with its own plate map 1-to-1 even with overlapping ROIs.
+  {
+    std::vector<Box> cars = {{100, 100, 200, 200}, {145, 120, 245, 220}};
+    ArmorDetection p1 = make_armor("B1", 0.88f, 130, 165, 155, 185);
+    ArmorDetection p4 = make_armor("B4", 0.91f, 185, 190, 210, 210);
+    auto res = associate_car_plates(cars, {{p1, p4}, {p1, p4}});
+    check(res[0].selected_plate && res[0].selected_plate->class_name == "B1" && res[0].compatible,
+          "same-direction approach car 0 must bind B1 compatibly");
+    check(res[1].selected_plate && res[1].selected_plate->class_name == "B4" && res[1].compatible,
+          "same-direction approach car 1 must bind B4 compatibly");
+  }
+
+  // 3. Overhang (plate below car bottom edge): kept for fallback, marked incompatible.
+  {
+    std::vector<Box> cars = {{1289.6f, 563.0f, 1415.2f, 676.1f}};
+    ArmorDetection p_over = make_armor("B4", 0.903f, 1306.6f, 667.4f, 1324.6f, 689.5f);
+    auto res = associate_car_plates(cars, {{p_over}});
+    check(res[0].selected_plate.has_value(), "overhang plate within 1.05*h must remain available for fallback");
+    check(!res[0].compatible && res[0].compat_reason == "plate_below_car_bottom",
+          "overhang plate must be flagged plate_below_car_bottom");
+  }
+
+  // 4. No plate: clean compatible=true, no_plate.
+  {
+    std::vector<Box> cars = {{100, 100, 200, 200}};
+    auto res = associate_car_plates(cars, {{}});
+    check(!res[0].selected_plate.has_value() && res[0].compatible && res[0].compat_reason == "no_plate",
+          "no_plate car must stay compatible with empty selection");
+  }
+
+  // 5. Multi-plate conflict inside single car ROI (no second car box to claim runner-up).
+  {
+    std::vector<Box> cars = {{100, 100, 200, 200}};
+    ArmorDetection p_a = make_armor("B1", 0.85f, 135, 165, 155, 185);
+    ArmorDetection p_b = make_armor("B4", 0.80f, 158, 168, 178, 188);
+    auto res = associate_car_plates(cars, {{p_a, p_b}});
+    check(res[0].selected_plate.has_value(), "multi-plate conflict should still emit winning candidate");
+    check(!res[0].compatible && res[0].compat_reason == "multi_plate_conflict",
+          "multi-plate conflict with unclaimed rival must flag multi_plate_conflict");
+  }
+
+  // 6. Frame-1 no-history conflict refusal: without prior hint, conflict is still flagged.
+  {
+    std::vector<Box> cars = {{100, 100, 200, 200}};
+    ArmorDetection p_a = make_armor("R1", 0.82f, 130, 165, 150, 185);
+    ArmorDetection p_b = make_armor("R4", 0.79f, 155, 165, 175, 185);
+    auto res = associate_car_plates(cars, {{p_a, p_b}}, radar::PlateAssocConfig{}, {});
+    check(!res[0].compatible && res[0].compat_reason == "multi_plate_conflict",
+          "frame-1 no-history conflict must refuse compatible binding");
+  }
+
+  // 7. Post-occlusion recovery: causal prior hint breaks tie, then clean single plate recovers ok.
+  {
+    std::vector<Box> cars = {{100, 100, 200, 200}};
+    PlatePriorHint hint;
+    hint.valid = true;
+    hint.last_label = "B4";
+    hint.last_team = 'B';
+    hint.last_plate_box = Box{142, 166, 162, 186};
+    ArmorDetection p_a = make_armor("B1", 0.84f, 135, 165, 155, 185);
+    ArmorDetection p_b = make_armor("B4", 0.83f, 142, 166, 162, 186);
+    auto res_occ = associate_car_plates(cars, {{p_a, p_b}}, radar::PlateAssocConfig{}, {hint});
+    check(res_occ[0].selected_plate && res_occ[0].selected_plate->class_name == "B4",
+          "causal prior hint should prefer matching B4 plate when tied");
+    ArmorDetection p_clean = make_armor("B4", 0.92f, 142, 166, 162, 186);
+    auto res_rec = associate_car_plates(cars, {{p_clean}}, radar::PlateAssocConfig{}, {hint});
+    check(res_rec[0].selected_plate && res_rec[0].selected_plate->class_name == "B4" &&
+              res_rec[0].compatible && res_rec[0].compat_reason == "ok",
+          "post-occlusion clean single plate must recover compatible=ok");
+  }
 }
 
 void test_standard_homography_diagnostics() {
@@ -81,6 +158,30 @@ void test_standard_homography_diagnostics() {
 }
 
 #ifdef RADAR_SIM_OCCLUSION_TESTS
+bool write_npy_2x3x3_f64(const fs::path& out, const std::vector<double>& vals) {
+  if (vals.size() != 18) return false;
+  std::string dict = "{'descr': '<f8', 'fortran_order': False, 'shape': (2, 3, 3), }";
+  // Pad header so total prefix (10 + len) is divisible by 64.
+  size_t pad = 64 - ((10 + dict.size() + 1) % 64);
+  if (pad == 64) pad = 0;
+  dict.append(pad, ' ');
+  dict.push_back('\n');
+  uint16_t hlen = static_cast<uint16_t>(dict.size());
+  std::ofstream ofs(out, std::ios::binary | std::ios::trunc);
+  if (!ofs.is_open()) return false;
+  const char magic[] = "\x93NUMPY\x01\x00";
+  ofs.write(magic, 8);
+  ofs.write(reinterpret_cast<const char*>(&hlen), 2);
+  ofs.write(dict.data(), static_cast<std::streamsize>(dict.size()));
+  ofs.write(reinterpret_cast<const char*>(vals.data()),
+            static_cast<std::streamsize>(vals.size() * sizeof(double)));
+  return ofs.good();
+}
+
+double dist_cm(const radar::Point2d& a, const radar::Point2d& b) {
+  return std::hypot(a.x - b.x, a.y - b.y);
+}
+
 void test_red_plate_cases(bool occlusion_aware, const std::string& mode_name) {
   const fs::path root = repo_root();
   const fs::path cases_path = root / "docs/review/red_plate_cases.json";
@@ -182,6 +283,7 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--mode" && i + 1 < argc) mode = argv[++i];
   }
   test_standard_homography_diagnostics();
+  test_plate_association_generic_cases();
 #ifdef RADAR_SIM_OCCLUSION_TESTS
   if (mode == "legacy") {
     test_red_plate_cases(/*occlusion_aware=*/false, "full");

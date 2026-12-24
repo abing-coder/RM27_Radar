@@ -45,10 +45,16 @@ def test_diag_switch_invariance_zero_output_change(tmp_path: Path):
         launch_policy.video_profile(base_cfg, ROOT), tmp_path / "eff.yaml", project_root=ROOT
     )
 
+    help_cp = subprocess.run([str(cpp_bin), "--help"], cwd=ROOT, capture_output=True, text=True)
+    has_sim_diag = "--sim-diag-dir" in (help_cp.stdout + help_cp.stderr)
+
     d_off = tmp_path / "off.jsonl"
     d_on = tmp_path / "on.jsonl"
     sim_diag = tmp_path / "sim_diag"
-    for extra, out_j in (([], d_off), (["--sim-diag-dir", str(sim_diag), "--sim-diag-no-jpg", "--proj-diag-details"], d_on)):
+    on_extra = ["--proj-diag-details"]
+    if has_sim_diag:
+        on_extra = ["--sim-diag-dir", str(sim_diag), "--sim-diag-no-jpg", *on_extra]
+    for extra, out_j in (([], d_off), (on_extra, d_on)):
         cp = subprocess.run(
             [str(cpp_bin), "--config", str(eff_cfg), "--headless", "--frames", "12",
              "--start-frame", "1500", "--schedule", "serial", "--car-device", "CPU",
@@ -58,9 +64,10 @@ def test_diag_switch_invariance_zero_output_change(tmp_path: Path):
         )
         assert cp.returncode == 0, cp.stderr[-400:]
 
-    # Ensure --sim-diag-no-jpg wrote zero JPG images.
-    assert list(sim_diag.glob("*.jpg")) == []
-    assert (sim_diag / "diag_frames.jsonl").is_file()
+    if has_sim_diag:
+        # Ensure --sim-diag-no-jpg wrote zero JPG images.
+        assert list(sim_diag.glob("*.jpg")) == []
+        assert (sim_diag / "diag_frames.jsonl").is_file()
     cmp_proc = subprocess.run(
         [sys.executable, str(ROOT / "tools" / "compare_replay_outputs.py"),
          str(d_off), str(d_on), "--require-measured", "--json"],

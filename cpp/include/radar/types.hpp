@@ -32,6 +32,9 @@ struct CarDetection {
   int plate_request = -1;  // Per-frame index into the pre-association ROI batch.
   char plate_team = 0;     // Zero leaves geometric association unchanged.
   std::optional<Point2d> sim_position_cm = std::nullopt;  // Vision only, no Gazebo state.
+  bool plate_assoc_compatible = true;
+  std::string plate_assoc_reason = "legacy";
+  std::vector<std::string> plate_candidates_summary;
 };
 
 struct ArmorDetection {

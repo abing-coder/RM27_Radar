@@ -56,6 +56,7 @@ set(RADAR_SOURCES
   src/tracker.cpp
   src/blind_zone.cpp
   src/projector.cpp
+  src/plate_association.cpp
   src/pipeline.cpp
   src/sim_dotmatrix.cpp
   src/frame_clock.cpp
@@ -215,6 +216,7 @@ add_executable(test_e1a_diagnostics_cpp
   src/tracker.cpp
   src/blind_zone.cpp
   src/projector.cpp
+  src/plate_association.cpp
   src/pipeline.cpp
   src/sim_dotmatrix.cpp
   src/telemetry.cpp
@@ -348,6 +350,7 @@ add_executable(test_role_contract_cpp
   src/tracker.cpp
   src/blind_zone.cpp
   src/projector.cpp
+  src/plate_association.cpp
   src/pipeline.cpp
   src/sim_dotmatrix.cpp
   src/telemetry.cpp
@@ -677,6 +680,7 @@ if(TARGET nlohmann_json::nlohmann_json)
     src/config.cpp
     src/projection_anchor.cpp
     src/projector.cpp
+    src/plate_association.cpp
     src/npy_loader.cpp
   )
   target_include_directories(test_monocular_occlusion_cpp PRIVATE
@@ -697,4 +701,5 @@ if(TARGET nlohmann_json::nlohmann_json)
     $<$<CONFIG:Release>:-O3>
   )
   add_test(NAME monocular_occlusion_legacy COMMAND test_monocular_occlusion_cpp --mode legacy)
+  add_test(NAME monocular_occlusion_candidate COMMAND test_monocular_occlusion_cpp --mode candidate)
 endif()
