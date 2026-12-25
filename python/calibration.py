@@ -79,12 +79,32 @@ camera_error = None
 state = 'B'
 
 
+def _default_config_path():
+    env = os.environ.get("RADAR_CONFIG_PATH")
+    if env:
+        return env
+    root_cfg = PROJECT_ROOT / "config.yaml"
+    if root_cfg.is_file():
+        return str(root_cfg)
+    return str(default_offline_config_path(PROJECT_ROOT))
+
+
+def _resolve_calib_target_from_config(cfg, side_key):
+    paths_cfg = cfg.get('paths', {}) or {}
+    season = str((cfg.get('global', {}) or {}).get('map_season', '') or '').strip()
+    presets = {str(k): v for k, v in (paths_cfg.get('map_presets', {}) or {}).items() if isinstance(v, dict)}
+    preset_key = 'calib_red' if side_key == 'red' else 'calib_blue'
+    if season and season in presets and presets[season].get(preset_key):
+        return str(presets[season][preset_key])
+    return str((paths_cfg.get('calibration') or {}).get(side_key, '') or '')
+
+
 def build_arg_parser():
     ap = argparse.ArgumentParser(description="RM27 雷达站两层单应性现场标定工具")
     ap.add_argument(
         "--config",
-        default=os.environ.get("RADAR_CONFIG_PATH") or str(default_offline_config_path(PROJECT_ROOT)),
-        help="YAML 配置文件路径（默认 configs/offline_video_template.yaml）",
+        default=_default_config_path(),
+        help="YAML 配置文件路径（默认根目录 config.yaml）",
     )
     ap.add_argument("--output", default=None, help="可写标定输出 .npy 路径（禁止覆盖受保护的示例/正式资产）")
     ap.add_argument("--video", default=None, help="覆盖测试视频路径（仅 camera_mode=test）")
@@ -571,7 +591,7 @@ class MyUI(QWidget):
 
     def load_side_assets(self):
         side_key = 'red' if self.state == 'R' else 'blue'
-        raw_save = config['paths']['calibration'][side_key]
+        raw_save = _resolve_calib_target_from_config(config, side_key)
         self.save_path = str(
             resolve_writable_calibration_path(
                 raw_save, side=self.state, repo_root=PROJECT_ROOT, output_override=self.output_override
@@ -1165,7 +1185,7 @@ def main(argv=None):
         raise ValueError(f"无效阵营: {state}")
 
     side_key = 'red' if state == 'R' else 'blue'
-    raw_calib_target = ((config.get('paths') or {}).get('calibration') or {}).get(side_key, '')
+    raw_calib_target = _resolve_calib_target_from_config(config, side_key)
     if args.output:
         resolved_out = resolve_writable_calibration_path(
             raw_calib_target, side=state, repo_root=PROJECT_ROOT, output_override=args.output

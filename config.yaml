@@ -5,7 +5,7 @@ runtime:
 
 global:
   state: 'B'  # 己方颜色 R/B，由手动标定窗口的“对方阵营”选项自动更新
-  map_season: '2027'  # 地图赛季切换: '2027' / '2026' / 'ultra2025'（留空或填 'custom' 则使用下方 paths.map_images）
+  map_season: 'ultra2025'  # 地图赛季切换: '2027' / '2026' / 'ultra2025'（留空或填 'custom' 则使用下方 paths.map_images）
   camera_mode: 'test'  # 'test':测试模式,'hik':海康相机,'video':USB相机（videocapture）
   # 多车同时识别：true=本帧所有车 ROI 拼接批量装甲板识别；false=仅对置信度最高的一辆车走装甲板与滤波
   multi_car_recognition: true
@@ -75,9 +75,9 @@ inference:
   armor_img_size: [1280, 1280]  # 装甲板模型输入 [高, 宽]，需与 armor 模型一致
   armor_canvas_size: [640, 640]  # 保持原 ROI 画布，推理前放大到 1280，使装甲板像素实际翻倍
   armor_conf_threshold: 0.32  # 适度提高远距离/暗装甲板召回，后续仍需连续帧与颜色确认
-  openvino_device: 'GPU'  # OpenVINO 推理设备: CPU / AUTO / GPU（Intel核显需安装OpenCL/Level-Zero驱动）
-  car_openvino_device: 'GPU'       # C++ 车辆检测设备（留空继承 openvino_device；Core Ultra 推荐 GPU）
-  armor_openvino_device: 'NPU'     # C++ 装甲板异步池设备（留空继承 openvino_device；Core Ultra 推荐 NPU，不可用自动回退 GPU/CPU）
+  openvino_device: 'CPU'  # OpenVINO 推理设备: CPU / AUTO / GPU（Intel核显需安装OpenCL/Level-Zero驱动）
+  car_openvino_device: 'CPU'       # C++ 车辆检测设备（留空继承 openvino_device；Core Ultra 实机可改 GPU）
+  armor_openvino_device: 'CPU'     # C++ 装甲板异步池设备（留空继承 openvino_device；Core Ultra 实机可改 NPU）
   openvino_cache_dir: '.runtime/ov_cache'  # OpenVINO 模型编译缓存目录，显著缩短 GPU/NPU 二次启动耗时
 
 armor_selection:
@@ -152,8 +152,8 @@ serial: # 串口
   timeout: 1
 
 referee:
-  # 比赛默认通过同机 ROS2 与无线电通信端通信；仅显式选择 legacy_serial 才打开本项目串口。
-  transport: 'radio_ros'  # radio_ros / legacy_serial / disabled
+  # 裸跑默认 config.yaml 强制零外发；正式比赛通信请显式使用 configs/competition.yaml。
+  transport: 'disabled'  # radio_ros / legacy_serial / disabled
   publish_policy: 'fresh_measured_only'  # fresh_measured_only / allow_hold_valid
   telemetry_rate_hz: 20.0  # ROS2 内部同步；裁判 0x0305 仍由无线电侧独立限为 4.8 Hz
 
@@ -200,6 +200,7 @@ paths:
       blue: 'raw/ultra2025_radar_data/calibration/map_blue.jpg'
       mask: 'raw/ultra2025_radar_data/calibration/map_mask.ultra2025.png'
       backup: 'raw/ultra2025_radar_data/calibration/map.jpg'
+      calib_blue: 'raw/ultra2025_radar_data/calibration/blue.npy'
   map_images:  # 自定义/兼容旧配置；当 global.map_season 命中 map_presets 时自动使用对应赛季地图
     red: 'assets/maps/2027/red.jpg'
     blue: 'assets/maps/2027/blue.jpg'

@@ -431,7 +431,8 @@ int main(int argc, char** argv) {
   std::signal(SIGINT, signal_handler);
   std::signal(SIGTERM, signal_handler);
 
-  std::string config_path = "configs/offline_video_template.yaml";
+  std::string config_path = "config.yaml";
+  bool config_explicit = false;
   std::string profile_override;
   int warmup_override = -1;
   bool headless = false;
@@ -470,7 +471,7 @@ int main(int argc, char** argv) {
   try {
     for (int i = 1; i < argc; ++i) {
       std::string arg = argv[i];
-      if (arg == "--config") config_path = require_arg(i, argc, argv, arg);
+      if (arg == "--config") { config_path = require_arg(i, argc, argv, arg); config_explicit = true; }
       else if (arg == "--profile") profile_override = require_arg(i, argc, argv, arg);
       else if (arg == "--warmup-frames") warmup_override = parse_int_strict(arg, require_arg(i, argc, argv, arg), 0, std::numeric_limits<int>::max());
       else if (arg == "--headless") headless = true;
@@ -509,7 +510,7 @@ int main(int argc, char** argv) {
       else if (arg == "--debug-delay-ms") debug_delay_ms = parse_int_strict(arg, require_arg(i, argc, argv, arg), 0, 60000);
       else if (arg == "--help" || arg == "-h") {
         std::cout << "Usage: " << argv[0]
-                  << " [--config configs/offline_video_template.yaml] [--video PATH | --image PATH]"
+                  << " [--config config.yaml] [--video PATH | --image PATH]"
                   << " [--profile competition|demo|offline] [--probe-devices]"
                   << " [--warmup-frames N] [--headless] [--frames N]"
                   << " [--schedule serial|pipeline] [--car-device DEV] [--armor-device DEV]"
@@ -544,6 +545,12 @@ int main(int argc, char** argv) {
       return 0;
     }
     if (!profile_override.empty()) cfg.runtime_profile = profile_override;
+    if (!config_explicit && (cfg.runtime_profile == "competition" || cfg.referee_transport != "disabled")) {
+      std::cerr << "[StartupCheck] FAILED: Default bare launch (config.yaml) forbids referee publish "
+                   "(profile=" << cfg.runtime_profile << ", transport=" << cfg.referee_transport
+                << "). Set referee.transport='disabled' in config.yaml, or pass --config explicitly.\n";
+      return 2;
+    }
     if (warmup_override >= 0) cfg.warmup_frames = warmup_override;
     if (has_cli_video || has_cli_image) {
       if (cfg.runtime_profile == "competition" || cfg.referee_transport != "disabled" || cfg.camera_mode != "test") {

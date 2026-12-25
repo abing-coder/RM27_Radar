@@ -26,7 +26,7 @@ cmake --build cpp/build --target radar_vision_cpp -j4
 
 ## 自己的录像
 
-将路径换成本地文件。以下两条命令任选一条，分别测试视频和静态图片。省略 `--config` 时默认使用离线模板。
+将路径换成本地文件。以下两条命令任选一条，分别测试视频和静态图片。省略 `--config` 时默认读取根目录 `config.yaml`（裸跑强制零外发，切换 `global.map_season` 可通过 `paths.map_presets` 自动绑定 `calib_red`/`calib_blue`）；`configs/offline_video_template.yaml` 保留为固定离线演示与打包模板。
 
 ```bash
 ./cpp/build/radar_vision_cpp --video /path/to/match.mp4 --start-frame 0
