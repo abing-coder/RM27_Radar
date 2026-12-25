@@ -227,6 +227,118 @@ def evaluate_holdout_cm(
     }
 
 
+def _eval_single_plane_holdout(
+    H: np.ndarray,
+    image_pts: Sequence[Sequence[float]],
+    map_pts: Sequence[Sequence[float]],
+    *,
+    side: str,
+    origin_x: float,
+    origin_y: float,
+    span_x: float,
+    span_y: float,
+    meta: Optional[Sequence[Mapping[str, Any]]] = None,
+) -> tuple[dict[str, Any], np.ndarray, np.ndarray, np.ndarray]:
+    img = np.asarray(image_pts, dtype=np.float64)
+    mp = np.asarray(map_pts, dtype=np.float64)
+    if img.size == 0 and mp.size == 0:
+        empty = _summarize_errors(np.array([], dtype=np.float64))
+        return (
+            {
+                "count": 0,
+                "error_cm": empty,
+                "map_unit": dict(empty),
+                "reproj_px": dict(empty),
+                "by_layer_cm": {},
+                "by_range_cm": {},
+                "by_region_cm": {},
+            },
+            np.array([], dtype=np.float64),
+            np.array([], dtype=np.float64),
+            np.array([], dtype=np.float64),
+        )
+    if img.ndim != 2 or mp.ndim != 2 or img.shape != mp.shape or img.shape[1] != 2:
+        raise CalibrationValidationError("invalid_holdout", "holdout arrays must have matching shape (M, 2)")
+    base = evaluate_holdout_cm(
+        H, img, mp, side=side, origin_x=origin_x, origin_y=origin_y, span_x=span_x, span_y=span_y, holdout_meta=meta
+    )
+    hom = np.concatenate([img, np.ones((img.shape[0], 1), dtype=np.float64)], axis=1)
+    proj_h = hom @ H.T
+    proj_map = proj_h[:, :2] / proj_h[:, 2:3]
+    map_unit_errs = np.linalg.norm(proj_map - mp, axis=1)
+    pred_cm = map_point_to_referee_cm(proj_map, side, origin_x, origin_y, span_x, span_y)
+    gt_cm = map_point_to_referee_cm(mp, side, origin_x, origin_y, span_x, span_y)
+    cm_errs = np.linalg.norm(pred_cm - gt_cm, axis=1)
+
+    px_errs = np.array([], dtype=np.float64)
+    try:
+        H_inv = np.linalg.inv(H)
+        mp_hom = np.concatenate([mp, np.ones((mp.shape[0], 1), dtype=np.float64)], axis=1)
+        inv_h = mp_hom @ H_inv.T
+        if np.all(np.isfinite(inv_h[:, 2])) and np.all(np.abs(inv_h[:, 2]) >= 1e-9):
+            proj_img = inv_h[:, :2] / inv_h[:, 2:3]
+            px_errs = np.linalg.norm(proj_img - img, axis=1)
+    except np.linalg.LinAlgError:
+        px_errs = np.array([], dtype=np.float64)
+
+    return (
+        {
+            "count": int(cm_errs.size),
+            "error_cm": base["error_cm"],
+            "map_unit": _summarize_errors(map_unit_errs),
+            "reproj_px": _summarize_errors(px_errs),
+            "by_layer_cm": base["by_layer_cm"],
+            "by_range_cm": base["by_range_cm"],
+            "by_region_cm": base["by_region_cm"],
+        },
+        cm_errs,
+        map_unit_errs,
+        px_errs,
+    )
+
+
+def evaluate_two_plane_holdout(
+    matrices: np.ndarray,
+    ground_holdout_image_pts: Sequence[Sequence[float]],
+    ground_holdout_map_pts: Sequence[Sequence[float]],
+    elevated_holdout_image_pts: Sequence[Sequence[float]],
+    elevated_holdout_map_pts: Sequence[Sequence[float]],
+    *,
+    side: str,
+    origin_x: float = 0.0,
+    origin_y: float = 0.0,
+    span_x: float = FIELD_WIDTH_CM,
+    span_y: float = FIELD_LENGTH_CM,
+    ground_meta: Optional[Sequence[Mapping[str, Any]]] = None,
+    elevated_meta: Optional[Sequence[Mapping[str, Any]]] = None,
+) -> dict[str, Any]:
+    """Evaluate independent holdout accuracy on both homography planes, separating px, map_unit, and cm."""
+    arr = np.asarray(matrices, dtype=np.float64)
+    if arr.shape != (2, 3, 3) or not np.all(np.isfinite(arr)):
+        raise CalibrationValidationError("invalid_matrices", f"expected finite (2,3,3) array, got {arr.shape}")
+    g_res, g_cm, g_mu, g_px = _eval_single_plane_holdout(
+        arr[0], ground_holdout_image_pts, ground_holdout_map_pts,
+        side=side, origin_x=origin_x, origin_y=origin_y, span_x=span_x, span_y=span_y, meta=ground_meta,
+    )
+    e_res, e_cm, e_mu, e_px = _eval_single_plane_holdout(
+        arr[1], elevated_holdout_image_pts, elevated_holdout_map_pts,
+        side=side, origin_x=origin_x, origin_y=origin_y, span_x=span_x, span_y=span_y, meta=elevated_meta,
+    )
+    all_cm = np.concatenate([g_cm, e_cm]) if (g_cm.size or e_cm.size) else np.array([], dtype=np.float64)
+    all_mu = np.concatenate([g_mu, e_mu]) if (g_mu.size or e_mu.size) else np.array([], dtype=np.float64)
+    all_px = np.concatenate([g_px, e_px]) if (g_px.size or e_px.size) else np.array([], dtype=np.float64)
+    return {
+        "ground": g_res,
+        "elevated": e_res,
+        "overall": {
+            "count": int(all_cm.size),
+            "error_cm": _summarize_errors(all_cm),
+            "map_unit": _summarize_errors(all_mu),
+            "reproj_px": _summarize_errors(all_px),
+        },
+    }
+
+
 def solve_homography(
     image_pts: Sequence[Sequence[float]],
     map_pts: Sequence[Sequence[float]],

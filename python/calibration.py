@@ -63,22 +63,116 @@ from calibration_solver import (
     solve_homography,
 )
 
+from launch_policy import CONTROLLED_YAML_RELPATHS, default_offline_config_path
+
 import argparse
 import yaml
 
-_cli_parser = argparse.ArgumentParser(add_help=False)
-_cli_parser.add_argument("--config", default=os.environ.get("RADAR_CONFIG_PATH", "config.yaml"))
-_cli_args, _qt_remaining_argv = _cli_parser.parse_known_args()
-CONFIG_PATH = _cli_args.config
+PROTECTED_CALIB_PREFIXES = (
+    "assets/calibration",
+    "raw/ultra2025_radar_data/calibration",
+)
 
-with open(CONFIG_PATH, "r", encoding="utf-8") as f:  # 指定 UTF-8 编码
-    config = yaml.safe_load(f)
+CONFIG_PATH = None
+config = {}
+camera_image = None
+camera_error = None
+state = 'B'
+
+
+def build_arg_parser():
+    ap = argparse.ArgumentParser(description="RM27 雷达站两层单应性现场/仿真标定工具")
+    ap.add_argument(
+        "--config",
+        default=os.environ.get("RADAR_CONFIG_PATH") or str(default_offline_config_path(PROJECT_ROOT)),
+        help="YAML 配置文件路径（默认 configs/offline_video_template.yaml）",
+    )
+    ap.add_argument("--output", default=None, help="可写标定输出 .npy 路径（禁止覆盖受保护的示例/正式资产）")
+    ap.add_argument("--video", default=None, help="覆盖测试视频路径（仅 camera_mode=test）")
+    ap.add_argument("--image", default=None, help="覆盖测试图片路径并清除遗留录像路径（仅 camera_mode=test）")
+    ap.add_argument("--start-frame", type=int, default=None, help="覆盖视频起始帧号")
+    ap.add_argument("--side", choices=("R", "B"), default=None, help="覆盖己方阵营 R/B")
+    ap.add_argument("--first-frame-timeout", type=float, default=10.0, help="相机首帧等待超时时间（秒）")
+    ap.add_argument("--no-update-config", action="store_true", help="保存标定或切换阵营时不写回 YAML")
+    ap.add_argument("--check-input-only", action="store_true", help="仅校验输入源与输出路径后退出，不打开 Qt 窗口")
+    return ap
+
+
+def load_calibration_config(config_path):
+    p = Path(config_path)
+    if not p.is_file():
+        raise FileNotFoundError(f"配置文件不存在: {config_path}")
+    with open(p, "r", encoding="utf-8") as f:
+        loaded = yaml.safe_load(f)
+    if not isinstance(loaded, dict):
+        raise ValueError(f"配置文件根节点必须是映射: {config_path}")
+    return loaded
+
+
+def is_protected_config_path(config_path, repo_root=PROJECT_ROOT):
+    target = Path(config_path).resolve()
+    root = Path(repo_root).resolve()
+    protected = {(root / rel).resolve() for rel in CONTROLLED_YAML_RELPATHS}
+    return target in protected
+
+
+def is_protected_calibration_path(target_path, repo_root=PROJECT_ROOT):
+    target = Path(target_path).resolve()
+    root = Path(repo_root).resolve()
+    if is_protected_config_path(target, repo_root=root):
+        return True
+    for prefix in PROTECTED_CALIB_PREFIXES:
+        base = (root / prefix).resolve()
+        try:
+            target.relative_to(base)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def resolve_writable_calibration_path(target_path, *, side, repo_root=PROJECT_ROOT, output_override=None):
+    chosen = output_override if output_override else target_path
+    if not chosen:
+        raise ValueError("标定输出路径为空")
+    chosen_path = Path(chosen)
+    resolved = chosen_path.resolve() if chosen_path.is_absolute() else (Path(repo_root).resolve() / chosen_path).resolve()
+    if output_override and not chosen_path.is_absolute():
+        resolved = chosen_path.resolve()
+    if is_protected_calibration_path(resolved, repo_root=repo_root):
+        suggestion = f".runtime/calibration/calib_{'red' if side == 'R' else 'blue'}.npy"
+        raise ValueError(
+            f"Refusing to overwrite protected calibration path: {resolved} "
+            f"(请通过 --output {suggestion} 指定可写路径)"
+        )
+    return resolved
+
+
+def wait_for_first_frame(get_frame, *, timeout_s=10.0, poll_s=0.05, error_getter=None):
+    if timeout_s <= 0.0:
+        raise ValueError(f"timeout_s 必须大于 0，实际为 {timeout_s}")
+    deadline = time.monotonic() + float(timeout_s)
+    while True:
+        if error_getter is not None:
+            err = error_getter()
+            if err:
+                raise RuntimeError(str(err))
+        frame = get_frame()
+        if frame is not None:
+            return frame
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Timed out waiting for first frame after {timeout_s:.1f}s")
+        time.sleep(min(poll_s, max(0.005, deadline - time.monotonic())))
 
 
 def update_config_state(selected_state, config_path=None):
     """Update global.state atomically while preserving the existing YAML comments."""
     if config_path is None:
         config_path = CONFIG_PATH
+    if not config_path:
+        raise ValueError("未指定配置文件路径")
+    if is_protected_config_path(config_path, repo_root=PROJECT_ROOT):
+        raise ValueError(f"Refusing to modify controlled YAML config: {Path(config_path).resolve()}")
     if selected_state not in ('R', 'B'):
         raise ValueError(f"无效的己方阵营: {selected_state}")
 
@@ -127,7 +221,21 @@ def update_config_state(selected_state, config_path=None):
         if os.path.exists(temporary_path):
             os.remove(temporary_path)
 
-    config.setdefault('global', {})['state'] = selected_state
+    if isinstance(config, dict):
+        config.setdefault('global', {})['state'] = selected_state
+
+
+def _decode_image_file_strict(img_path):
+    p = Path(img_path)
+    if not p.is_file():
+        raise FileNotFoundError(f"测试图片不存在或不是常规文件: {img_path}")
+    data = p.read_bytes()
+    if not data:
+        raise ValueError(f"测试图片为空文件: {img_path}")
+    image = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if image is None or image.size == 0:
+        raise ValueError(f"测试图片解码失败: {img_path}")
+    return image
 
 
 def _load_hik_sdk():
@@ -157,191 +265,215 @@ def _load_hik_sdk():
         globals()[name] = getattr(mv, name)
 
 
-def read_test_calibration_image():
-    test_cfg = config.get('global', {}).get('test', {})
-    video_path = test_cfg.get('video_path') if isinstance(test_cfg, dict) else ''
-    if video_path and os.path.exists(video_path):
-        cap = cv2.VideoCapture(video_path)
-        if cap.isOpened():
-            start_frame = int(test_cfg.get('start_frame', 0) or 0)
-            if start_frame > 0:
-                cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
-            ret, frame = cap.read()
-            cap.release()
-            if ret:
-                print(f"标定使用测试视频帧: {video_path}, start_frame={start_frame}, shape={frame.shape}")
-                return frame
-        else:
-            print(f"测试视频无法打开，回退到静态图片: {video_path}")
+def read_test_calibration_image(cfg=None, *, video_override=None, image_override=None, start_frame_override=None):
+    active_cfg = config if cfg is None else cfg
+    if video_override is not None and image_override is not None:
+        raise ValueError("--video 与 --image 互斥，不能同时指定")
+    test_cfg = (active_cfg.get('global') or {}).get('test') or {}
+    if not isinstance(test_cfg, dict):
+        test_cfg = {}
 
-    image = cv2.imread(config['paths']['test_img'])
-    if image is not None:
-        print(f"标定使用静态图片: {config['paths']['test_img']}, shape={image.shape}")
+    if image_override is not None:
+        if not str(image_override).strip():
+            raise ValueError("--image 不能为空")
+        image = _decode_image_file_strict(image_override)
+        print(f"标定使用显式静态图片: {image_override}, shape={image.shape}")
+        return image
+
+    if video_override is not None:
+        if not str(video_override).strip():
+            raise ValueError("--video 不能为空")
+        video_path = str(video_override)
+    else:
+        video_path = str(test_cfg.get('video_path') or '')
+
+    if video_path:
+        vp = Path(video_path)
+        if not vp.is_file():
+            raise FileNotFoundError(f"测试视频不存在或不是常规文件: {video_path}")
+        if vp.stat().st_size == 0:
+            raise ValueError(f"测试视频为空文件: {video_path}")
+        start_frame = int(start_frame_override) if start_frame_override is not None else int(test_cfg.get('start_frame', 0) or 0)
+        if start_frame < 0:
+            raise ValueError(f"start_frame 不能为负数: {start_frame}")
+        cap = cv2.VideoCapture(str(vp))
+        if not cap.isOpened():
+            raise RuntimeError(f"无法打开测试视频: {video_path}")
+        try:
+            total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+            if total <= 0:
+                raise ValueError(f"测试视频无有效帧（可能损坏）: {video_path}")
+            if start_frame >= total:
+                raise ValueError(f"start_frame={start_frame} 越界（总帧数 {total}）: {video_path}")
+            if start_frame > 0:
+                seek_ok = cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
+                actual = cap.get(cv2.CAP_PROP_POS_FRAMES)
+                if not seek_ok or abs(actual - float(start_frame)) > 1.5:
+                    raise RuntimeError(f"视频跳帧失败: requested={start_frame}, actual={actual}")
+            ret, frame = cap.read()
+            if not ret or frame is None or frame.size == 0:
+                raise RuntimeError(f"读取测试视频帧失败: {video_path} frame={start_frame}")
+            print(f"标定使用测试视频帧: {video_path}, start_frame={start_frame}, shape={frame.shape}")
+            return frame
+        finally:
+            cap.release()
+
+    test_img_path = str(((active_cfg.get('paths') or {}).get('test_img')) or '')
+    if not test_img_path:
+        raise ValueError("未配置 global.test.video_path 且 paths.test_img 为空")
+    image = _decode_image_file_strict(test_img_path)
+    print(f"标定使用静态图片: {test_img_path}, shape={image.shape}")
     return image
 
 
 # 海康相机图像获取线程
 def hik_camera_get():
-    _load_hik_sdk()
-    # 获得设备信息
-    global camera_image
-    deviceList = MV_CC_DEVICE_INFO_LIST()
-    tlayerType = MV_GIGE_DEVICE | MV_USB_DEVICE
+    global camera_image, camera_error
+    try:
+        _load_hik_sdk()
+        deviceList = MV_CC_DEVICE_INFO_LIST()
+        tlayerType = MV_GIGE_DEVICE | MV_USB_DEVICE
 
-    # ch:枚举设备 | en:Enum device
-    # nTLayerType [IN] 枚举传输层 ，pstDevList [OUT] 设备列表
-    while 1:
         ret = MvCamera.MV_CC_EnumDevices(tlayerType, deviceList)
         if ret != 0:
-            print("enum devices fail! ret[0x%x]" % ret)
-            # sys.exit()
-
+            raise RuntimeError("enum devices fail! ret[0x%x]" % ret)
         if deviceList.nDeviceNum == 0:
-            print("find no device!")
-            # sys.exit()
-        else:
-            print("Find %d devices!" % deviceList.nDeviceNum)
-            break
+            raise RuntimeError("find no hikvision device!")
+        print("Find %d devices!" % deviceList.nDeviceNum)
 
-    for i in range(0, deviceList.nDeviceNum):
-        mvcc_dev_info = cast(deviceList.pDeviceInfo[i], POINTER(MV_CC_DEVICE_INFO)).contents
-        if mvcc_dev_info.nTLayerType == MV_GIGE_DEVICE:
-            print("\ngige device: [%d]" % i)
-            # 输出设备名字
-            strModeName = ""
-            for per in mvcc_dev_info.SpecialInfo.stGigEInfo.chModelName:
-                strModeName = strModeName + chr(per)
-            print("device model name: %s" % strModeName)
-            print("serial number: %s" % hik_device_serial(mvcc_dev_info))
-            # 输出设备ID
-            nip1 = ((mvcc_dev_info.SpecialInfo.stGigEInfo.nCurrentIp & 0xff000000) >> 24)
-            nip2 = ((mvcc_dev_info.SpecialInfo.stGigEInfo.nCurrentIp & 0x00ff0000) >> 16)
-            nip3 = ((mvcc_dev_info.SpecialInfo.stGigEInfo.nCurrentIp & 0x0000ff00) >> 8)
-            nip4 = (mvcc_dev_info.SpecialInfo.stGigEInfo.nCurrentIp & 0x000000ff)
-            print("current ip: %d.%d.%d.%d\n" % (nip1, nip2, nip3, nip4))
-        # 输出USB接口的信息
-        elif mvcc_dev_info.nTLayerType == MV_USB_DEVICE:
-            print("\nu3v device: [%d]" % i)
-            strModeName = ""
-            for per in mvcc_dev_info.SpecialInfo.stUsb3VInfo.chModelName:
-                if per == 0:
+        for i in range(0, deviceList.nDeviceNum):
+            mvcc_dev_info = cast(deviceList.pDeviceInfo[i], POINTER(MV_CC_DEVICE_INFO)).contents
+            if mvcc_dev_info.nTLayerType == MV_GIGE_DEVICE:
+                strModeName = "".join(chr(per) for per in mvcc_dev_info.SpecialInfo.stGigEInfo.chModelName if per != 0)
+                print(f"\ngige device: [{i}] {strModeName} serial={hik_device_serial(mvcc_dev_info)}")
+            elif mvcc_dev_info.nTLayerType == MV_USB_DEVICE:
+                strModeName = "".join(chr(per) for per in mvcc_dev_info.SpecialInfo.stUsb3VInfo.chModelName if per != 0)
+                print(f"\nu3v device: [{i}] {strModeName} serial={hik_device_serial(mvcc_dev_info)}")
+
+        serial_cfg = config.get('camera_params', {}).get('device_serial')
+        allow_fallback = bool(config.get('runtime', {}).get('allow_serial_fallback', False))
+        if serial_cfg and not allow_fallback:
+            matched_idx = None
+            for i in range(0, deviceList.nDeviceNum):
+                info = cast(deviceList.pDeviceInfo[i], POINTER(MV_CC_DEVICE_INFO)).contents
+                if hik_device_serial(info) == str(serial_cfg).strip():
+                    matched_idx = i
                     break
-                strModeName = strModeName + chr(per)
-            print("device model name: %s" % strModeName)
-
-            strSerialNumber = hik_device_serial(mvcc_dev_info)
-            print("user serial number: %s" % strSerialNumber)
-    serial_cfg = config.get('camera_params', {}).get('device_serial')
-    nConnectionNum = select_hik_device_index(deviceList, serial_wanted=serial_cfg, default_index=0)
-
-    # ch:创建相机实例 | en:Creat Camera Object
-    cam = MvCamera()
-
-    # ch:选择设备并创建句柄 | en:Select device and create handle
-    # cast(typ, val)，这个函数是为了检查val变量是typ类型的，但是这个cast函数不做检查，直接返回val
-    stDeviceList = cast(deviceList.pDeviceInfo[int(nConnectionNum)], POINTER(MV_CC_DEVICE_INFO)).contents
-
-    ret = cam.MV_CC_CreateHandle(stDeviceList)
-    if ret != 0:
-        print("create handle fail! ret[0x%x]" % ret)
-        sys.exit()
-
-    # ch:打开设备 | en:Open device
-    ret = cam.MV_CC_OpenDevice(MV_ACCESS_Exclusive, 0)
-    if ret != 0:
-        print("open device fail! ret[0x%x]" % ret)
-        sys.exit()
-
-    print(get_Value(cam, param_type="float_value", node_name="ExposureTime"),
-          get_Value(cam, param_type="float_value", node_name="Gain"),
-          get_Value(cam, param_type="enum_value", node_name="TriggerMode"),
-          get_Value(cam, param_type="float_value", node_name="AcquisitionFrameRate"))
-
-    # 设置设备的一些参数
-    set_Value(cam, param_type="float_value", node_name="ExposureTime", node_value=config['camera_params']['exposure_time'])  # 曝光时间
-    set_Value(cam, param_type="float_value", node_name="Gain", node_value=config['camera_params']['gain'])  # 增益值
-    # 开启设备取流
-    start_grab_and_get_data_size(cam)
-    # 主动取流方式抓取图像
-    stParam = MVCC_INTVALUE_EX()
-
-    memset(byref(stParam), 0, sizeof(MVCC_INTVALUE_EX))
-    ret = cam.MV_CC_GetIntValueEx("PayloadSize", stParam)
-    if ret != 0:
-        print("get payload size fail! ret[0x%x]" % ret)
-        sys.exit()
-    nDataSize = stParam.nCurValue
-    pData = (c_ubyte * nDataSize)()
-    stFrameInfo = MV_FRAME_OUT_INFO_EX()
-
-    memset(byref(stFrameInfo), 0, sizeof(stFrameInfo))
-    while True:
-        ret = cam.MV_CC_GetOneFrameTimeout(pData, nDataSize, stFrameInfo, 1000)
-        if ret == 0:
-            image = np.asarray(pData)
-            # 处理海康相机的图像格式为OPENCV处理的格式
-            camera_image = image_control(data=image, stFrameInfo=stFrameInfo)
+            if matched_idx is None:
+                raise RuntimeError(f"未找到指定序列号海康相机: {serial_cfg}")
+            nConnectionNum = matched_idx
         else:
-            print("no data[0x%x]" % ret)
+            nConnectionNum = select_hik_device_index(deviceList, serial_wanted=serial_cfg, default_index=0)
+
+        cam = MvCamera()
+        stDeviceList = cast(deviceList.pDeviceInfo[int(nConnectionNum)], POINTER(MV_CC_DEVICE_INFO)).contents
+        ret = cam.MV_CC_CreateHandle(stDeviceList)
+        if ret != 0:
+            raise RuntimeError("create handle fail! ret[0x%x]" % ret)
+        ret = cam.MV_CC_OpenDevice(MV_ACCESS_Exclusive, 0)
+        if ret != 0:
+            raise RuntimeError("open device fail! ret[0x%x]" % ret)
+
+        print(get_Value(cam, param_type="float_value", node_name="ExposureTime"),
+              get_Value(cam, param_type="float_value", node_name="Gain"),
+              get_Value(cam, param_type="enum_value", node_name="TriggerMode"),
+              get_Value(cam, param_type="float_value", node_name="AcquisitionFrameRate"))
+
+        set_Value(cam, param_type="float_value", node_name="ExposureTime", node_value=config['camera_params']['exposure_time'])
+        set_Value(cam, param_type="float_value", node_name="Gain", node_value=config['camera_params']['gain'])
+        start_grab_and_get_data_size(cam)
+        stParam = MVCC_INTVALUE_EX()
+        memset(byref(stParam), 0, sizeof(MVCC_INTVALUE_EX))
+        ret = cam.MV_CC_GetIntValueEx("PayloadSize", stParam)
+        if ret != 0:
+            raise RuntimeError("get payload size fail! ret[0x%x]" % ret)
+        nDataSize = stParam.nCurValue
+        pData = (c_ubyte * nDataSize)()
+        stFrameInfo = MV_FRAME_OUT_INFO_EX()
+        memset(byref(stFrameInfo), 0, sizeof(stFrameInfo))
+        while True:
+            ret = cam.MV_CC_GetOneFrameTimeout(pData, nDataSize, stFrameInfo, 1000)
+            if ret == 0:
+                image = np.asarray(pData)
+                camera_image = image_control(data=image, stFrameInfo=stFrameInfo)
+            else:
+                print("no data[0x%x]" % ret)
+    except Exception as exc:
+        camera_error = str(exc)
 
 
 def video_capture_get():
-    global camera_image
-    cam = cv2.VideoCapture(1)
-    while True:
-        ret, img = cam.read()
-        if ret:
-            camera_image = img
-            time.sleep(0.016)  # 60fps
+    global camera_image, camera_error
+    cam = cv2.VideoCapture(0)
+    if not cam.isOpened():
+        camera_error = "无法打开 USB 相机 index=0"
+        return
+    try:
+        while True:
+            ret, img = cam.read()
+            if ret and img is not None:
+                camera_image = img
+                time.sleep(0.016)
+    except Exception as exc:
+        camera_error = str(exc)
+    finally:
+        cam.release()
 
 
 def ros2_camera_get():
-    global camera_image
-    import rclpy
-    from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
-    from sensor_msgs.msg import Image
-
-    topic = config.get('global', {}).get('ros2_image_topic', '/radar/camera/image_raw')
-    if not rclpy.ok():
-        rclpy.init()
-    node = rclpy.create_node('uprising_radar_calibration_sub')
-    qos = QoSProfile(
-        reliability=ReliabilityPolicy.BEST_EFFORT,
-        history=HistoryPolicy.KEEP_LAST,
-        depth=5,
-    )
-
-    def _cb(msg: Image):
-        global camera_image
-        arr = np.frombuffer(msg.data, dtype=np.uint8)
-        channels = 4 if msg.encoding in ('rgba8', 'bgra8') else (1 if msg.encoding == 'mono8' else 3)
-        img = arr.reshape((msg.height, msg.step // channels, channels))[:, :msg.width]
-        if msg.encoding == 'rgb8':
-            camera_image = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
-        elif msg.encoding == 'bgr8':
-            camera_image = img.copy()
-        elif msg.encoding == 'rgba8':
-            camera_image = cv2.cvtColor(img, cv2.COLOR_RGBA2BGR)
-        elif msg.encoding == 'bgra8':
-            camera_image = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
-        elif msg.encoding == 'mono8':
-            camera_image = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-
-    node.create_subscription(Image, topic, _cb, qos)
+    global camera_image, camera_error
+    node = None
     try:
+        import rclpy
+        from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
+        from sensor_msgs.msg import Image
+
+        topic = config.get('global', {}).get('ros2_image_topic', '/radar/camera/image_raw')
+        if not rclpy.ok():
+            rclpy.init()
+        node = rclpy.create_node('uprising_radar_calibration_sub')
+        qos = QoSProfile(
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=5,
+        )
+
+        def _cb(msg: Image):
+            global camera_image
+            arr = np.frombuffer(msg.data, dtype=np.uint8)
+            channels = 4 if msg.encoding in ('rgba8', 'bgra8') else (1 if msg.encoding == 'mono8' else 3)
+            img = arr.reshape((msg.height, msg.step // channels, channels))[:, :msg.width]
+            if msg.encoding == 'rgb8':
+                camera_image = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+            elif msg.encoding == 'bgr8':
+                camera_image = img.copy()
+            elif msg.encoding == 'rgba8':
+                camera_image = cv2.cvtColor(img, cv2.COLOR_RGBA2BGR)
+            elif msg.encoding == 'bgra8':
+                camera_image = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+            elif msg.encoding == 'mono8':
+                camera_image = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+
+        node.create_subscription(Image, topic, _cb, qos)
         while rclpy.ok():
             rclpy.spin_once(node, timeout_sec=0.05)
+    except Exception as exc:
+        camera_error = str(exc)
     finally:
-        node.destroy_node()
+        if node is not None:
+            node.destroy_node()
 
 
 color = [(255, 255, 255), (0, 255, 0), (0, 0, 255)]
 
 
 class MyUI(QWidget):
-    def __init__(self):
+    def __init__(self, *, output_override=None, config_path=None, update_config_enabled=True):
         super().__init__()
         self.capturing = True
+        self.output_override = output_override
+        self.config_path = config_path or CONFIG_PATH
+        self.update_config_enabled = bool(update_config_enabled)
         self.points_per_layer = max(4, int(config.get('calibration', {}).get('points_per_layer', 4)))
         self.preset_path = DEFAULT_PRESET_PATH
         self.dragging_point = None
@@ -484,7 +616,12 @@ class MyUI(QWidget):
 
     def load_side_assets(self):
         side_key = 'red' if self.state == 'R' else 'blue'
-        self.save_path = config['paths']['calibration'][side_key]
+        raw_save = config['paths']['calibration'][side_key]
+        self.save_path = str(
+            resolve_writable_calibration_path(
+                raw_save, side=self.state, repo_root=PROJECT_ROOT, output_override=self.output_override
+            )
+        )
         paths_cfg = config.get('paths', {}) or {}
         resolved_maps = dict(paths_cfg.get('map_images', {}) or {})
         season = str((config.get('global', {}) or {}).get('map_season', '') or '').strip()
@@ -519,7 +656,8 @@ class MyUI(QWidget):
 
         self.state = selected_state
         self.load_side_assets()
-        update_config_state(self.state)
+        if self.update_config_enabled and self.config_path and not is_protected_config_path(self.config_path, repo_root=PROJECT_ROOT):
+            update_config_state(self.state, config_path=self.config_path)
         self.redraw_points()
         opponent_name = '红方' if opponent_state == 'R' else '蓝方'
         own_name = '蓝方' if self.state == 'B' else '红方'
@@ -995,8 +1133,14 @@ class MyUI(QWidget):
             elevated_points_count=self.points_per_layer,
         )
         try:
+            safe_save = str(
+                resolve_writable_calibration_path(
+                    self.save_path, side=self.state, repo_root=PROJECT_ROOT, output_override=self.output_override
+                )
+            )
+            points_save_path = safe_save.replace('.npy', '_points.npz')
             meta_path = save_calibration_bundle_atomic(
-                self.save_path,
+                safe_save,
                 np.array(matrices, dtype=np.float64),
                 meta,
                 points_npz_path=points_save_path,
@@ -1006,7 +1150,8 @@ class MyUI(QWidget):
                     'map_points': np.array(self.map_points, dtype=np.float32),
                 },
             )
-            update_config_state(self.state)
+            if self.update_config_enabled and self.config_path and not is_protected_config_path(self.config_path, repo_root=PROJECT_ROOT):
+                update_config_state(self.state, config_path=self.config_path)
         except Exception as exc:
             msg = f"保存标定失败（旧标定已保留）：{exc}"
             self.append_text(msg)
@@ -1044,29 +1189,87 @@ class MyUI(QWidget):
         self.left_bottom_text.setTextCursor(cursor)
 
 
-if __name__ == '__main__':
-    camera_mode = config['global']['camera_mode']  # 'test':测试模式,'hik':海康相机,'video':USB相机（videocapture）
+def main(argv=None):
+    global CONFIG_PATH, config, camera_image, camera_error, state
+    ap = build_arg_parser()
+    args, qt_remaining = ap.parse_known_args(argv)
+    CONFIG_PATH = args.config
+    config = load_calibration_config(CONFIG_PATH)
     camera_image = None
-    state = config['global']['state']  # R:红方/B:蓝方
+    camera_error = None
+    camera_mode = str((config.get('global') or {}).get('camera_mode') or 'test').strip().lower()
+    state = str(args.side or (config.get('global') or {}).get('state') or 'B').strip().upper()
+    if state not in ('R', 'B'):
+        raise ValueError(f"无效阵营: {state}")
+
+    side_key = 'red' if state == 'R' else 'blue'
+    raw_calib_target = ((config.get('paths') or {}).get('calibration') or {}).get(side_key, '')
+    if args.output:
+        resolved_out = resolve_writable_calibration_path(
+            raw_calib_target, side=state, repo_root=PROJECT_ROOT, output_override=args.output
+        )
+    elif args.check_input_only:
+        resolved_out = Path(raw_calib_target) if raw_calib_target else None
+    else:
+        resolved_out = resolve_writable_calibration_path(
+            raw_calib_target, side=state, repo_root=PROJECT_ROOT, output_override=None
+        )
 
     if camera_mode == 'test':
-        camera_image = read_test_calibration_image()
+        camera_image = read_test_calibration_image(
+            config,
+            video_override=args.video,
+            image_override=args.image,
+            start_frame_override=args.start_frame,
+        )
     elif camera_mode == 'hik':
-        # 海康相机图像获取线程
         thread_camera = threading.Thread(target=hik_camera_get, daemon=True)
         thread_camera.start()
+        camera_image = wait_for_first_frame(
+            lambda: camera_image,
+            timeout_s=args.first_frame_timeout,
+            error_getter=lambda: camera_error,
+        )
     elif camera_mode == 'video':
-        # USB相机图像获取线程
         thread_camera = threading.Thread(target=video_capture_get, daemon=True)
         thread_camera.start()
+        camera_image = wait_for_first_frame(
+            lambda: camera_image,
+            timeout_s=args.first_frame_timeout,
+            error_getter=lambda: camera_error,
+        )
     elif camera_mode == 'ros2':
-        # ROS 2 图像订阅线程（用于 Gazebo 仿真/ROS 相机）
         thread_camera = threading.Thread(target=ros2_camera_get, daemon=True)
         thread_camera.start()
+        camera_image = wait_for_first_frame(
+            lambda: camera_image,
+            timeout_s=args.first_frame_timeout,
+            error_getter=lambda: camera_error,
+        )
+    else:
+        raise ValueError(f"不支持的标定相机模式: {camera_mode}")
 
-    while camera_image is None:
-        print("等待图像。。。")
-        time.sleep(0.5)
-    app = QApplication([sys.argv[0]] + _qt_remaining_argv)
-    myui = MyUI()
-    sys.exit(app.exec_())
+    if args.check_input_only:
+        protected = (
+            is_protected_calibration_path(resolved_out, repo_root=PROJECT_ROOT)
+            if resolved_out is not None
+            else False
+        )
+        print(
+            f"[CalibrationCheck] OK config={CONFIG_PATH} mode={camera_mode} side={state} "
+            f"shape={camera_image.shape[1]}x{camera_image.shape[0]} "
+            f"target={resolved_out} target_protected={protected}"
+        )
+        return 0
+
+    app = QApplication([sys.argv[0]] + qt_remaining)
+    myui = MyUI(
+        output_override=args.output,
+        config_path=CONFIG_PATH,
+        update_config_enabled=(not args.no_update_config),
+    )
+    return app.exec_()
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
