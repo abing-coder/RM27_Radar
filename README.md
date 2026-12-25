@@ -14,7 +14,7 @@ cmake --build cpp/build --target radar_vision_cpp -j4
 bash scripts/start_launcher.sh
 ```
 
-在「运行总控与主视图」选择「离线视频文件」，打开录像，选择己方阵营后点击「启动」。离线模板默认使用 CPU，关闭裁判通信。更换机位后需要重新标定，否则地图位置可能偏移。
+在「运行总控与主视图」选择「离线视频文件」，打开录像，选择己方阵营后点击「启动」。离线模板默认使用 CPU，关闭裁判通信。当前双层场地标定不强制提供相机内参。更换机位后需重新标定，标定和运行时应使用相同的图像尺寸与畸变处理方式。
 
 接入相机前请先做[设备检查与标定](docs/SETUP.md)。需要虚拟场地和真值对照时，切换到 `sim/gazebo` 分支后直接运行 `bash scripts/sim_radar.sh` 或在控制台仿真页启动高真实度仿真。
 
@@ -26,7 +26,7 @@ bash scripts/start_launcher.sh
 
 实车默认关闭可选的车板关联策略（`projection.occlusion_aware: false`），可通过 `--occlusion-aware` 试用并用 `--no-occlusion-aware` 回退。[单目遮挡实验报告](docs/MONOCULAR_OCCLUSION_REPORT.md)
 
-车辆重新出现后，车框可能先恢复，编号仍沿用旧值。排查位置突跳时，请同时核对车号、装甲识别结果和实测状态。默认关闭可选的身份冲突门控（`algorithm.identity.reacq_conflict_guard: false`），设回 `false` 即可回退。[身份恢复与对照报告](docs/MONOCULAR_REACQUISITION_REPORT.md)
+车辆重新出现后，车框可能先恢复，编号仍沿用旧值。排查位置突跳时，请同时核对车号、装甲识别结果和实测状态。默认关闭可选的身份冲突门控（`algorithm.identity.reacq_conflict_guard: false`），若同时改动其他身份保护项，回退时请恢复整份原配置。[身份恢复与对照报告](docs/MONOCULAR_REACQUISITION_REPORT.md)
 
 ## 致谢
 
