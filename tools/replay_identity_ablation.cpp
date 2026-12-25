@@ -45,6 +45,62 @@ int main(int argc, char** argv) try {
   std::ifstream opt_in(argv[2]);
   if (!opt_in) throw std::runtime_error(std::string("missing options file: ") + argv[2]);
   const json ocfg = json::parse(opt_in);
+  if (!ocfg.is_object()) {
+    throw std::invalid_argument("replay options JSON must be an object");
+  }
+  static const std::set<std::string> kAllowedOptionKeys = {
+      "mode",
+      "high_confidence",
+      "low_confidence",
+      "tracker_confirm_hits",
+      "remove_seconds",
+      "restrict_lost_low_conf_reacq",
+      "max_lost_low_reacq_seconds",
+      "lost_low_reacq_max_cost",
+      "suspicious_reacq_lost_seconds",
+      "low_conf_position_keep_max_cost",
+      "require_fresh_evidence_for_confirm",
+      "min_total_evidence",
+      "max_evidence_age_frames",
+      "gate_color_conflict",
+      "gate_motion_unreachable",
+      "max_rebind_speed_cm_s",
+      "rebind_margin_cm",
+      "max_motion_gate_age_s",
+      "reset_filter_on_track_switch",
+      "filter_reset_gap_s",
+      "filter_unconfirmable_before_assign",
+      "evidence_strength_prior",
+      "min_label_evidence_frames",
+      "unmatched_cost",
+      "history_window_frames",
+      "switch_margin",
+      "stale_label_timeout_s",
+      "per_label_freshness",
+      "release_stale_on_challenger",
+      "challenger_holder_stale_s",
+      "challenger_max_age_s",
+      "challenger_min_frames",
+      "challenger_min_score",
+      "revoke_unverified_reacq",
+      "max_unverified_low_conf_frames",
+      "reacq_stale_evidence_s",
+      "filter_unconfirmable_confirmed_when_stale",
+      "revoke_on_out_of_roster_conflict",
+      "out_of_roster_conflict_min_frames",
+      "out_of_roster_holder_stale_s",
+      "reacq_conflict_guard",
+      "decay",
+      "min_confidence",
+      "min_margin",
+      "confirm_hits",
+      "switch_hits",
+  };
+  for (auto it = ocfg.begin(); it != ocfg.end(); ++it) {
+    if (kAllowedOptionKeys.count(it.key()) == 0) {
+      throw std::invalid_argument("unknown replay option: " + it.key());
+    }
+  }
 
   const std::string mode = jget<std::string>(ocfg, "mode", "identity_only");
   const double high_thr = jget<double>(ocfg, "high_confidence", 0.18);
@@ -94,6 +150,7 @@ int main(int argc, char** argv) try {
       jget<int>(ocfg, "out_of_roster_conflict_min_frames", 5);
   id_opts.out_of_roster_holder_stale_s =
       jget<double>(ocfg, "out_of_roster_holder_stale_s", 1.5);
+  id_opts.reacq_conflict_guard = jget<bool>(ocfg, "reacq_conflict_guard", false);
 
   IdentityManager ids({"B1", "B3", "B4", "B7", "R1", "R3", "R4", "R7"},
                       jget<double>(ocfg, "decay", 0.85),
@@ -282,10 +339,10 @@ int main(int argc, char** argv) try {
       ids.begin_frame(decay, seq);
       for (const auto& t : row.at("tracks")) {
         for (const auto& a : t.at("armors")) {
-          if (!a.at("color_committed").get<bool>()) continue;
+          const bool committed = a.at("color_committed").get<bool>();
           const std::string rlbl = a.at("resolved_label").get<std::string>();
           if (!a.at("in_roster").get<bool>()) {
-            if (!rlbl.empty()) {
+            if (committed && !rlbl.empty()) {
               ids.add_out_of_roster_evidence(
                   t.at("track_id"), rlbl, rlbl[0], seq, ts);
             }
@@ -295,7 +352,7 @@ int main(int argc, char** argv) try {
           ev.track_id = t.at("track_id");
           ev.label = rlbl;
           ev.confidence = a.at("confidence");
-          ev.color_committed = true;
+          ev.color_committed = committed;
           ids.add_evidence(ev, seq, ts);
         }
       }
@@ -343,7 +400,7 @@ int main(int argc, char** argv) try {
         bool has_proj = false;
         Point2d proj_xy;
         bool armor_queried = false;
-        std::vector<std::pair<std::string, double>> armors;
+        std::vector<std::tuple<std::string, double, bool>> armors;
         std::vector<std::string> oor_armors;
       };
       std::vector<SrcTrackInfo> src_tracks;
@@ -359,11 +416,11 @@ int main(int argc, char** argv) try {
         }
         info.armor_queried = t.at("armor_queried").get<bool>();
         for (const auto& a : t.at("armors")) {
-          if (!a.at("color_committed").get<bool>()) continue;
+          const bool committed = a.at("color_committed").get<bool>();
           const std::string rlbl = a.at("resolved_label").get<std::string>();
           if (a.at("in_roster").get<bool>()) {
-            info.armors.emplace_back(rlbl, a.at("confidence").get<double>());
-          } else if (!rlbl.empty()) {
+            info.armors.emplace_back(rlbl, a.at("confidence").get<double>(), committed);
+          } else if (committed && !rlbl.empty()) {
             info.oor_armors.push_back(rlbl);
           }
         }
@@ -379,7 +436,7 @@ int main(int argc, char** argv) try {
       constexpr double kMinReplayIoU = 0.50;
       constexpr double kUnmatchedCost = 0.5001;
       constexpr double kInfeasibleCost = 10.0;
-      std::vector<std::tuple<int, std::string, double>> pending_evs;
+      std::vector<std::tuple<int, std::string, double, bool>> pending_evs;
       std::vector<std::pair<int, std::string>> pending_oor;
       std::set<size_t> matched_src;
       std::set<size_t> matched_obs;
@@ -406,9 +463,9 @@ int main(int argc, char** argv) try {
           matched_src.insert(static_cast<size_t>(cj));
           if (info.has_proj) positions[tr->track_id] = info.proj_xy;
           if (info.armor_queried) armor_queried_tids.insert(tr->track_id);
-          for (const auto& [lbl, conf] : info.armors) {
-            pending_evs.emplace_back(tr->track_id, lbl, conf);
-            if (!lbl.empty() && (lbl[0] == 'R' || lbl[0] == 'B')) {
+          for (const auto& [lbl, conf, committed] : info.armors) {
+            pending_evs.emplace_back(tr->track_id, lbl, conf, committed);
+            if (committed && !lbl.empty() && (lbl[0] == 'R' || lbl[0] == 'B')) {
               committed_colors[tr->track_id] = lbl[0];
             }
           }
@@ -426,12 +483,12 @@ int main(int argc, char** argv) try {
         }
       }
       ids.begin_frame(decay, seq);
-      for (const auto& [tid, lbl, conf] : pending_evs) {
+      for (const auto& [tid, lbl, conf, committed] : pending_evs) {
         ArmorEvidence ev{};
         ev.track_id = tid;
         ev.label = lbl;
         ev.confidence = conf;
-        ev.color_committed = true;
+        ev.color_committed = committed;
         ids.add_evidence(ev, seq, ts);
       }
       for (const auto& [tid, olbl] : pending_oor) {

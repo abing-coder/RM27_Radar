@@ -409,6 +409,7 @@ void IdentityManager::begin_frame(const std::vector<int>& track_ids, int frame_i
   for (auto& [tid, st] : track_states_) {
     (void)tid;
     st.fresh_labels.clear();
+    st.uncommitted_conflict_labels.clear();
   }
   for (int tid : track_ids) {
     auto& st = state_for(tid);
@@ -482,19 +483,32 @@ int IdentityManager::count_recent_distinct_frames(const IdentityTrackState& st,
   return static_cast<int>(distinct_frames.size());
 }
 
-void IdentityManager::add_evidence(const ArmorEvidence& evidence, int frame_idx, double timestamp_s) {
-  if (!evidence.color_committed) return;
+AddEvidenceResult IdentityManager::add_evidence(const ArmorEvidence& evidence, int frame_idx, double timestamp_s) {
+  if (!std::isfinite(evidence.confidence)) {
+    return AddEvidenceResult{false, "nonfinite_conf"};
+  }
+  if (std::find(class_names_.begin(), class_names_.end(), evidence.label) == class_names_.end()) {
+    return AddEvidenceResult{false, "not_in_roster"};
+  }
   auto& st = state_for(evidence.track_id);
   auto it = st.scores.find(evidence.label);
-  if (it == st.scores.end()) return;
+  if (it == st.scores.end()) {
+    return AddEvidenceResult{false, "not_in_roster"};
+  }
   const double clamped_conf = std::clamp(evidence.confidence, 0.0, 1.0);
+  if (!evidence.color_committed) {
+    if (clamped_conf >= min_confidence_) {
+      st.uncommitted_conflict_labels.insert(evidence.label);
+    }
+    return AddEvidenceResult{false, "uncommitted_color"};
+  }
   const int ef = (frame_idx >= 0) ? frame_idx : current_frame_idx_;
   if (frame_idx >= 0) {
     current_frame_idx_ = std::max(current_frame_idx_, frame_idx);
   }
   // U1: block duplicate/stale frame votes at or before a revocation boundary.
   if (auto rit = st.revoked_at_frame.find(evidence.label); rit != st.revoked_at_frame.end()) {
-    if (ef <= rit->second) return;
+    if (ef <= rit->second) return AddEvidenceResult{false, "revoked_boundary"};
     st.post_revoke_scores[evidence.label] += clamped_conf;
     auto plit = st.post_revoke_last_frame.find(evidence.label);
     if (plit == st.post_revoke_last_frame.end() || plit->second != ef) {
@@ -546,6 +560,7 @@ void IdentityManager::add_evidence(const ArmorEvidence& evidence, int frame_idx,
     st.label_evidence_frames[evidence.label] += 1;
     st.label_last_frame[evidence.label] = ef;
   }
+  return AddEvidenceResult{true, ""};
 }
 
 void IdentityManager::add_out_of_roster_evidence(int track_id,
@@ -777,6 +792,8 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
   std::set<std::string> challenged_labels;
   std::map<std::string, std::set<int>> challenged_holders;
   std::map<std::string, std::set<int>> verified_challengers;
+  std::set<int> conflict_paused_tids;
+  std::map<int, std::string> conflict_revoked_ready;
   std::map<int, VehicleTrack*> elig_by_id;
   for (VehicleTrack* t : eligible) elig_by_id[t->track_id] = t;
 
@@ -785,6 +802,7 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
     VehicleTrack* tr = eligible[i];
     const int tid = tr->track_id;
     auto& st = state_for(tid);
+    st.conflict_paused_frame = -1;
     const std::string check_lbl = st.confirmed_label;
     std::string stale_r;
     if (evidence_stale_or_insufficient(st, &stale_r, timestamp, check_lbl)) {
@@ -858,6 +876,80 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
               std::max(1, options_.out_of_roster_conflict_min_frames)) {
             revoke_label(tid, st, cur_lbl, current_frame_idx_, timestamp);
             best_gate_reason[tid] = "out_of_roster_conflict";
+          }
+        }
+      }
+    }
+    if (options_.reacq_conflict_guard && !st.confirmed_label.empty()) {
+      const std::string cur = st.confirmed_label;
+      const bool cur_fresh = (st.fresh_labels.count(cur) > 0);
+      if (!cur_fresh && label_age_exceeds(st, cur, timestamp, options_.reacq_stale_evidence_s)) {
+        char ccol = '\0';
+        if (committed_colors) {
+          if (auto cit = committed_colors->find(tid); cit != committed_colors->end()) ccol = cit->second;
+        }
+        int last_cur_frame = -1;
+        if (auto fit = st.label_last_frame.find(cur); fit != st.label_last_frame.end()) {
+          last_cur_frame = fit->second;
+        }
+        const double conflict_window_s = std::max(2.0, options_.reacq_stale_evidence_s * 3.0);
+        int best_c_frames = 0;
+        double best_c_score = -1.0;
+        std::string best_other;
+        for (const auto& other : st.fresh_labels) {
+          if (other == cur) continue;
+          if (options_.gate_color_conflict && (ccol == 'R' || ccol == 'B') &&
+              !other.empty() && other[0] != ccol) {
+            continue;
+          }
+          double sc = 0.0;
+          if (auto sit = st.scores.find(other); sit != st.scores.end()) sc = sit->second;
+          if (sc < min_confidence_) continue;
+          int rev_other_frame = -1;
+          if (auto rit = st.revoked_at_frame.find(other); rit != st.revoked_at_frame.end()) {
+            rev_other_frame = rit->second;
+          }
+          const int min_f = std::max(last_cur_frame, rev_other_frame);
+          std::set<int> distinct_c;
+          if (auto rcit = st.label_recent_frames.find(other); rcit != st.label_recent_frames.end()) {
+            for (const auto& [rf, rt] : rcit->second) {
+              if (rf <= min_f) continue;
+              if (timestamp >= 0.0 && std::isfinite(timestamp) && rt >= 0.0 && timestamp >= rt) {
+                if ((timestamp - rt) > conflict_window_s) continue;
+              }
+              distinct_c.insert(rf);
+            }
+          }
+          const int c_frames = static_cast<int>(distinct_c.size());
+          if (c_frames > best_c_frames || (c_frames == best_c_frames && sc > best_c_score)) {
+            best_c_frames = c_frames;
+            best_c_score = sc;
+            best_other = other;
+          }
+        }
+        if (best_c_frames >= std::max(2, confirm_hits_)) {
+          revoke_label(tid, st, cur, current_frame_idx_, timestamp);
+          best_gate_reason[tid] = "reacq_committed_conflict_revoke";
+          conflict_revoked_ready[tid] = best_other;
+        } else if (best_c_frames >= 1) {
+          st.conflict_paused_frame = current_frame_idx_;
+          conflict_paused_tids.insert(tid);
+          best_gate_reason[tid] = "reacq_committed_conflict_pause";
+        } else {
+          bool has_uncomm_conflict = false;
+          for (const auto& u : st.uncommitted_conflict_labels) {
+            if (u == cur) continue;
+            if (options_.gate_color_conflict && (ccol == 'R' || ccol == 'B') &&
+                !u.empty() && u[0] != ccol) {
+              continue;
+            }
+            has_uncomm_conflict = true;
+            break;
+          }
+          if (has_uncomm_conflict) {
+            st.conflict_paused_frame = current_frame_idx_;
+            conflict_paused_tids.insert(tid);
+            best_gate_reason[tid] = "reacq_uncommitted_conflict_pause";
           }
         }
       }
@@ -974,6 +1066,10 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
     }
 
     for (int j = 0; j < m; ++j) {
+      if (conflict_paused_tids.count(tid) > 0) {
+        costs[i][j] = 1e6;
+        continue;
+      }
       const std::string& cname = class_names_[j];
       const bool is_challenged_holder =
           (challenged_holders.count(cname) > 0 && challenged_holders.at(cname).count(tid) > 0);
@@ -1011,6 +1107,20 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
       dbg.raw_scores = st.scores;
       dbg.total_evidence = st.total_evidence();
       dbg.last_evidence_frame = st.last_evidence_frame;
+      if (!st.confirmed_label.empty()) {
+        if (auto fit = st.label_last_frame.find(st.confirmed_label); fit != st.label_last_frame.end()) {
+          dbg.last_confirmed_label_evidence_frame = fit->second;
+        }
+        if (timestamp >= 0.0 && std::isfinite(timestamp)) {
+          if (auto tit = st.label_last_time_s.find(st.confirmed_label);
+              tit != st.label_last_time_s.end() && timestamp >= tit->second) {
+            dbg.last_confirmed_label_age_s = timestamp - tit->second;
+          }
+        }
+      }
+      dbg.last_reacq_gap_s = t->last_reacq_gap_s;
+      dbg.reacq_unverified = t->reacq_unverified;
+      dbg.conflict_paused = (st.conflict_paused_frame >= 0 && st.conflict_paused_frame == current_frame_idx_);
       dbg.confirmed_before = st.confirmed_label;
       dbg.confirmed_after = st.confirmed_label;
       dbg.candidate_label = st.candidate_label;
@@ -1040,6 +1150,8 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
         (st.revoked_at_frame.count(cname) > 0);
     const bool is_verified_challenger =
         (verified_challengers.count(cname) > 0 && verified_challengers.at(cname).count(tid) > 0);
+    const bool is_conflict_ready =
+        (conflict_revoked_ready.count(tid) > 0 && conflict_revoked_ready.at(tid) == cname);
     const bool slot_owned_by_other =
         (slots_[cname].track_id.has_value() && *slots_[cname].track_id != tid);
     const bool has_valid_proj = (world_positions.count(tid) > 0);
@@ -1072,6 +1184,22 @@ std::map<std::string, VehicleTrack*> IdentityManager::assign(
       st.post_revoke_scores.erase(cname);
       dbg_reject = "challenger_takeover";
       handoff_reason = "challenger_takeover";
+    } else if (is_conflict_ready && valid_ev && has_valid_proj && has_fresh) {
+      if (slot_owned_by_other && owner_still_measurable) {
+        dbg_reject = "slot_owned_by_measurable_neighbor";
+      } else {
+        st.confirmed_label = cname;
+        st.candidate_label.clear();
+        st.candidate_count = 0;
+        st.last_confirm_step_frame = current_frame_idx_;
+        st.revoked_at_frame.erase(cname);
+        st.revoked_at_time_s.erase(cname);
+        st.post_revoke_evidence_frames.erase(cname);
+        st.post_revoke_last_frame.erase(cname);
+        st.post_revoke_scores.erase(cname);
+        dbg_reject = "reacq_conflict_takeover";
+        handoff_reason = "reacq_conflict_takeover";
+      }
     } else if (is_revoked && valid_ev) {
       // U1: post-revocation reconfirmation requires confirm_hits_ DISTINCT capture frames
       // strictly after the revocation boundary; empty/duplicate frames cannot advance.

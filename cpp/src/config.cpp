@@ -159,6 +159,8 @@ RadarConfig load_radar_config(const std::string& path) {
           std::max(1, read_or(id, "out_of_roster_conflict_min_frames", 5));
       cfg.identity.out_of_roster_holder_stale_s =
           std::max(0.0, read_or(id, "out_of_roster_holder_stale_s", 1.5));
+      cfg.identity.reacq_conflict_guard =
+          read_or(id, "reacq_conflict_guard", false);
     }
     if (auto pf = alg["position_filter"]) {
       cfg.position_filter.type = normalize_filter_type(read_or<std::string>(pf, "type", "kalman"));

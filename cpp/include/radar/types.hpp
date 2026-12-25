@@ -170,6 +170,8 @@ struct FrameDiagnostics {
   int armors_in_roster = 0;
   int armors_color_committed = 0;
   int armors_identity_voted = 0;
+  int armors_identity_accepted = 0;
+  std::map<std::string, int> armors_identity_rejected;
   int armors_used_for_projection = 0;
   int out_of_roster_armors = 0;
   std::map<std::string, int> out_of_roster_labels;
@@ -225,6 +227,11 @@ struct TrackTrace {
   std::map<std::string, double> raw_scores;
   double total_evidence = 0.0;
   int last_evidence_frame = -1;
+  int last_confirmed_label_evidence_frame = -1;
+  double last_confirmed_label_age_s = -1.0;
+  double last_reacq_gap_s = 0.0;
+  bool reacq_unverified = false;
+  bool conflict_paused = false;
   std::string proposed_label;
   std::string confirmed_before;
   std::string confirmed_after;

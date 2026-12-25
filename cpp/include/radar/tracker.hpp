@@ -119,6 +119,8 @@ struct IdentityTrackState {
   double last_evidence_time_s = -1.0;
   bool has_last_evidence_time = false;
   std::set<std::string> fresh_labels;
+  std::set<std::string> uncommitted_conflict_labels;
+  int conflict_paused_frame = -1;
   std::map<std::string, int> label_evidence_frames;
   std::map<std::string, int> label_last_frame;
   std::map<std::string, double> label_last_time_s;
@@ -176,6 +178,13 @@ struct IdentityOptions {
   bool revoke_on_out_of_roster_conflict = false;
   int out_of_roster_conflict_min_frames = 5;
   double out_of_roster_holder_stale_s = 1.5;
+  // Opt-in conflict-gated reacquisition guard (default OFF -> preserves existing modes bit-for-bit).
+  bool reacq_conflict_guard = false;
+};
+
+struct AddEvidenceResult {
+  bool accepted = false;
+  std::string reject_reason;
 };
 
 struct IdentityAssignDebug {
@@ -183,6 +192,11 @@ struct IdentityAssignDebug {
   std::map<std::string, double> raw_scores;
   double total_evidence = 0.0;
   int last_evidence_frame = -1;
+  int last_confirmed_label_evidence_frame = -1;
+  double last_confirmed_label_age_s = -1.0;
+  double last_reacq_gap_s = 0.0;
+  bool reacq_unverified = false;
+  bool conflict_paused = false;
   std::string proposed_label;
   std::string confirmed_before;
   std::string confirmed_after;
@@ -240,12 +254,18 @@ class IdentityManager {
   void set_options(const IdentityOptions& options) { options_ = options; }
   const IdentityOptions& options() const { return options_; }
   void begin_frame(const std::vector<int>& track_ids, int frame_idx = -1);
-  void add_evidence(const ArmorEvidence& evidence, int frame_idx = -1, double timestamp_s = -1.0);
+  AddEvidenceResult add_evidence(const ArmorEvidence& evidence, int frame_idx = -1, double timestamp_s = -1.0);
   void add_out_of_roster_evidence(int track_id,
                                   const std::string& raw_label,
                                   char committed_color,
                                   int frame_idx = -1,
                                   double timestamp_s = -1.0);
+  bool was_conflict_paused(int track_id) const {
+    auto it = track_states_.find(track_id);
+    return it != track_states_.end() &&
+           it->second.conflict_paused_frame >= 0 &&
+           it->second.conflict_paused_frame == current_frame_idx_;
+  }
   bool has_confirmed_identity(int track_id) const {
     auto it = track_states_.find(track_id);
     return it != track_states_.end() && !it->second.confirmed_label.empty();

@@ -619,6 +619,26 @@ target_compile_options(test_h0_identity_handoff_cpp PRIVATE
 add_test(NAME h0_identity_handoff_enabled COMMAND test_h0_identity_handoff_cpp --mode enabled)
 add_test(NAME h0_identity_handoff_default_off COMMAND test_h0_identity_handoff_cpp --mode default_off)
 
+add_executable(test_reacq_conflict_guard_cpp
+  tests/test_reacq_conflict_guard_cpp.cpp
+  src/tracker.cpp
+  src/kalman.cpp
+  src/blind_zone.cpp
+)
+target_include_directories(test_reacq_conflict_guard_cpp PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${OpenCV_INCLUDE_DIRS}
+)
+target_link_libraries(test_reacq_conflict_guard_cpp PRIVATE
+  ${OpenCV_LIBS}
+  Eigen3::Eigen
+)
+target_compile_options(test_reacq_conflict_guard_cpp PRIVATE
+  -Wall -Wextra -Wno-unused-parameter
+  $<$<CONFIG:Release>:-O3>
+)
+add_test(NAME reacq_conflict_guard COMMAND test_reacq_conflict_guard_cpp --mode guard)
+
 if(TARGET nlohmann_json::nlohmann_json)
   add_executable(test_v1_runtime_and_pipeline_cpp
     tests/test_v1_runtime_and_pipeline_cpp.cpp
