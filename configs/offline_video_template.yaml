@@ -52,8 +52,8 @@ inference:
   armor_img_size: [1280, 1280]
   armor_conf_threshold: 0.32
   openvino_device: 'CPU'
-  car_openvino_device: 'CPU'
-  armor_openvino_device: 'CPU'
+  car_openvino_device: 'GPU'
+  armor_openvino_device: 'NPU'
   openvino_cache_dir: '.runtime/ov_cache'
 
 armor_selection:

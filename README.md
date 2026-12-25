@@ -244,9 +244,9 @@ cmake --build cpp/build --target radar_vision_cpp -j4
 
 | 文件 | 用途 |
 | --- | --- |
-| [config.yaml](config.yaml) | 本地日常运行默认配置，支持编辑 `global.map_season`（`'2027'` / `'2026'` / `'ultra2025'` / `'custom'`）与 `paths.map_presets` 联动标定；默认 `referee.transport: 'disabled'`、OpenVINO `CPU` |
-| [configs/offline_video_template.yaml](configs/offline_video_template.yaml) | 固定离线演示与打包模板（`profile: 'demo'`、`map_season: '2027'`、`CPU`、`disabled`） |
-| [configs/demo.yaml](configs/demo.yaml) | 本地演示与调试配置（仅 `main`） |
+| [config.yaml](config.yaml) | 本地日常运行默认配置，支持编辑 `global.map_season`（`'2027'` / `'2026'` / `'ultra2025'` / `'custom'`）与 `paths.map_presets` 联动标定；默认 `referee.transport: 'disabled'`，推理设备默认优先 `GPU`+`NPU`（`openvino_device: 'CPU'` 兜底，不可用自动回退 CPU） |
+| [configs/offline_video_template.yaml](configs/offline_video_template.yaml) | 固定离线演示与打包模板（`profile: 'demo'`、`map_season: '2027'`、`GPU`+`NPU` 自动回退 `CPU`、`disabled`） |
+| [configs/demo.yaml](configs/demo.yaml) | 本地演示与调试配置（仅 `main`；`GPU`+`NPU` 自动回退 `CPU`） |
 | [configs/competition.yaml](configs/competition.yaml) | 正式赛场配置（`profile: 'competition'`、`camera_mode: 'hik'`、`car: GPU`、`armor: NPU`、`referee.transport: 'radio_ros'`，必须显式通过 `--config` 启动） |
 
 ### 核心默认参数（以 `configs/competition.yaml` / `offline_video_template.yaml` 为准）
@@ -254,7 +254,7 @@ cmake --build cpp/build --target radar_vision_cpp -j4
 | 类别 | 参数键 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | 推理输入 | `car_img_size` / `algorithm.armor_roi.size` | `[640, 640]` / `320` | C++ 整车与单 ROI 静态 reshape 尺寸（`armor_img_size: [1280, 1280]` 仅保留给传统 Python 拼图路径） |
-| 推理设备 | `car_openvino_device` / `armor_openvino_device` | 离线 `CPU`+`CPU`；比赛模板请求 `GPU`+`NPU` | 整车 `LATENCY`（2 槽）/ 装甲 `THROUGHPUT`（自动 `1–16` 槽），不可用按 `NPU → GPU → CPU` 自动降级 |
+| 推理设备 | `car_openvino_device` / `armor_openvino_device` | 整车 `GPU` / 装甲 `NPU`（`openvino_device: 'CPU'` 兜底） | 整车 `LATENCY`（2 槽）/ 装甲 `THROUGHPUT`（自动 `1–16` 槽）；电脑识别不到设备或驱动时自动按 `GPU → CPU`、`NPU → GPU → CPU` 回退 CPU |
 | 检测与跟踪 | `high_confidence` / `low_confidence` | `0.30` / `0.10` | 两级匈牙利关联置信度阈值 |
 | 装甲确认 | `armor_conf_threshold` / `allowed_numbers` | `0.32` / `[1, 3, 4, 7]` | 2027 有效标记角色集合（其余类别不进入正式输出） |
 | 身份平滑 | `identity.decay` / `min_confidence` | `0.85` / `0.60` | 指数衰减与确认置信度门槛 |
