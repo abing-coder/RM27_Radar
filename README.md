@@ -74,6 +74,35 @@ flowchart TD
 | [sim/scripts/sim_compare_map.py](sim/scripts/sim_compare_map.py) · [rule_replay_2027.py](sim/scripts/rule_replay_2027.py) | 实时真值对照地图渲染与 2027 通信链路规则回放 |
 | [sim/scripts/audit_field_terrain.py](sim/scripts/audit_field_terrain.py) · [audit_map_projectors.py](sim/scripts/audit_map_projectors.py) | 官方场地碰撞网格扫掠审计与双层投影选层审计 |
 
+### OpenVINO 异构推理与调度策略
+
+两个检测模型共享同一个 `ov::Core`，但各自独立编译、独立指派执行设备并分别配置性能模式，从而在 Core Ultra 等异构主机上同时跑满 `GPU` 与 `NPU`：
+
+```mermaid
+flowchart LR
+    CORE["共享 ov::Core"]
+    CORE --> CAR["整车检测 · OpenVinoCarDetector<br/>仿真 480×768 / 实车 640×640<br/>LATENCY · 2 槽"]
+    CORE --> ARM["装甲异步池 · OpenVinoArmorAsyncDetector<br/>仿真 ROI 160×160 / 实车 320×320<br/>THROUGHPUT · 自动 1–16 槽"]
+    CAR --> PRE1["图内 PrePostProcessor<br/>BGR u8 NHWC → RGB f32 NCHW / 255"]
+    ARM --> PRE2["图内 PrePostProcessor<br/>BGR u8 NHWC → RGB f32 NCHW / 255"]
+    PRE1 --> SCH["调度模式"]
+    PRE2 --> SCH
+    SCH --> S["serial（默认）<br/>逐帧顺序 + 帧内多装甲异步并发"]
+    SCH --> P["pipeline（可选）<br/>第 n+1 帧检车与第 n 帧有状态处理重叠<br/>按采集顺序与 stream_generation 写回"]
+```
+
+- **模型级异构分工**（见 [cpp/src/openvino_detector.cpp](cpp/src/openvino_detector.cpp) 与 [cpp/src/ov_runtime.cpp](cpp/src/ov_runtime.cpp)）：
+  - **整车检测器**（`car_openvino_device` / `--car-device`，比赛端请求 `GPU`）：单帧全图推理，仿真专用权重输入为 `480×768`（通用实车权重为 `640×640`），使用 `PerformanceMode::LATENCY` 压低单帧延迟（回退至 `CPU` 时优先尝试 `SchedulingCoreType::PCORE_ONLY` 绑定性能核），固定分配 **2 个推理槽位**（`kCarSlots = 2`），支撑跨帧流水预取。
+  - **装甲板异步检测器**（`armor_openvino_device` / `--armor-device`，比赛端请求 `NPU`）：按轨迹逐 ROI 静态 reshape（仿真专用权重为 `1×3×160×160`，实车默认为 `1×3×320×320`），使用 `PerformanceMode::THROUGHPUT` 优先吞吐；`armor_pool_size` 设为 `0` 时读取设备 `optimal_number_of_infer_requests` 并钳制到 `1–16`（显式指定时钳制到 `1–32`），帧内按波次调用 `start_async()` / `wait()` 并发处理所有待查轨迹。
+  - **图内预处理融合**：两个模型均通过 OpenVINO `PrePostProcessor` 将 `BGR u8 NHWC → RGB f32 NCHW / 255.0` 融合进编译图，CPU 侧仅做一次 letterbox 填充，降低内存拷贝与前处理开销。
+- **调度策略（`serial` vs `pipeline`）**：
+  - 默认 **`serial`**：每帧依次完成整车检测、跟踪、帧内多装甲异步推理与投影。当两个模型解析到同一设备（日志标记 `same_device_contention=true`，如开发机 `CPU+CPU`）或仿真相机出帧间隔大于推理耗时时，`serial` 可避免线程争用并保持延迟更稳定。
+  - 可选 **`pipeline`**（`--schedule pipeline`，见 [cpp/src/async_pipeline.cpp](cpp/src/async_pipeline.cpp)）：通过双线程有界队列（默认 `max_inflight_frames=2`、`prefetch_car_frames=1`）让第 `n+1` 帧无状态整车检测与第 `n` 帧有状态跟踪/装甲异步推理/投影并行执行，并严格按采集顺序与当前 `stream_generation` 写回状态，回调函数不直接修改共享跟踪状态。
+- **设备回退链、严格模式与隔离编译缓存**：
+  - 默认自动回退链：`NPU → GPU → CPU`、`GPU → CPU`、`AUTO`/`HETERO → CPU`；追加 `--strict-device` 后禁止回退，设备不可用时直接报 `device_unavailable`。
+  - 编译缓存默认位于 `inference.openvino_cache_dir`（`.runtime/ov_cache`），按 `model_tag + shape + precision + device + openvino_version` 分目录隔离保存，缩短 `GPU`/`NPU` 二次启动耗时并防止跨设备、跨版本缓存污染。
+- **异构选型与一键回退**：在目标主机上先用 `--probe-devices` 确认可用设备，再用 `tools/nuc_benchmark.py --mode paired` 交替对比 `CPU+CPU`、`GPU+CPU`、`GPU+NPU` 与 `serial`/`pipeline`；若目标设备故障或收益不稳定，可直接回退至 `--schedule serial --car-device CPU --armor-device CPU`。
+
 ### 仓库目录结构
 
 ```text
