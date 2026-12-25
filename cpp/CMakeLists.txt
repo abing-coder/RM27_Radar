@@ -58,7 +58,6 @@ set(RADAR_SOURCES
   src/projector.cpp
   src/plate_association.cpp
   src/pipeline.cpp
-  src/sim_dotmatrix.cpp
   src/frame_clock.cpp
   src/media_clock.cpp
   src/frame_source.cpp
@@ -218,7 +217,6 @@ add_executable(test_e1a_diagnostics_cpp
   src/projector.cpp
   src/plate_association.cpp
   src/pipeline.cpp
-  src/sim_dotmatrix.cpp
   src/telemetry.cpp
 )
 target_include_directories(test_e1a_diagnostics_cpp PRIVATE
@@ -352,7 +350,6 @@ add_executable(test_role_contract_cpp
   src/projector.cpp
   src/plate_association.cpp
   src/pipeline.cpp
-  src/sim_dotmatrix.cpp
   src/telemetry.cpp
 )
 target_include_directories(test_role_contract_cpp PRIVATE
@@ -621,11 +618,6 @@ target_compile_options(test_h0_identity_handoff_cpp PRIVATE
 )
 add_test(NAME h0_identity_handoff_enabled COMMAND test_h0_identity_handoff_cpp --mode enabled)
 add_test(NAME h0_identity_handoff_default_off COMMAND test_h0_identity_handoff_cpp --mode default_off)
-
-add_executable(test_sim_dotmatrix tests/test_sim_dotmatrix.cpp src/sim_dotmatrix.cpp)
-target_include_directories(test_sim_dotmatrix PRIVATE include ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(test_sim_dotmatrix PRIVATE ${OpenCV_LIBS})
-add_test(NAME sim_dotmatrix_roster_blank_single_bar COMMAND test_sim_dotmatrix)
 
 if(TARGET nlohmann_json::nlohmann_json)
   add_executable(test_v1_runtime_and_pipeline_cpp

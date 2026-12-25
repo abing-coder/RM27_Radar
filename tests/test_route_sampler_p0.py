@@ -67,8 +67,39 @@ def _angle_diff(a: float, b: float) -> float:
     return (a - b + math.pi) % (2.0 * math.pi) - math.pi
 
 
+def _inline_crowned_8car_fixture() -> dict[str, sim_scenes.RobotRouteSpec]:
+    def make_loop(xys: list[tuple[float, float]], zone: str) -> list[Pose6D]:
+        wps: list[Pose6D] = []
+        n = len(xys)
+        for i in range(n):
+            x, y = xys[i]
+            nx, ny = xys[(i + 1) % n]
+            yaw = math.atan2(ny - y, nx - x)
+            r, p, yy = sim_scenes.surface_aligned_rpy(yaw, sim_scenes.surface_normal_for_crown(y))
+            wps.append((x, y, sim_scenes.surface_z_for_zone(y, zone), r, p, yy))
+        return wps
+
+    defs = {
+        "R1": ("cad_0", 1.1, [(-8.2, -2.6), (-5.2, -2.6), (-5.2, -1.6), (-8.2, -1.6)]),
+        "R3": ("cad_8", 1.2, [(-2.6, 2.2), (-0.8, 2.2), (-0.8, 3.2), (-2.6, 3.2)]),
+        "R4": ("cad_8", 1.2, [(-2.6, -3.2), (-0.8, -3.2), (-0.8, -2.2), (-2.6, -2.2)]),
+        "R7": ("cad_0", 1.0, [(-9.0, 1.5), (-6.0, 1.5), (-6.0, 2.5), (-9.0, 2.5)]),
+        "B1": ("cad_0", 1.1, [(8.2, 2.6), (5.2, 2.6), (5.2, 1.6), (8.2, 1.6)]),
+        "B3": ("cad_8", 1.2, [(2.6, -2.2), (0.8, -2.2), (0.8, -3.2), (2.6, -3.2)]),
+        "B4": ("cad_8", 1.2, [(2.6, 3.2), (0.8, 3.2), (0.8, 2.2), (2.6, 2.2)]),
+        "B7": ("cad_0", 1.0, [(9.0, -1.5), (6.0, -1.5), (6.0, -2.5), (9.0, -2.5)]),
+    }
+    specs = {}
+    for tgt, (zone, speed, xys) in defs.items():
+        wps = make_loop(xys, zone)
+        specs[tgt] = sim_scenes.RobotRouteSpec(
+            tgt.lower(), f"rm_robot_{tgt.lower()}", "red" if tgt[0] == "R" else "blue", tgt[1], tgt, wps[0], wps, speed, zone
+        )
+    return specs
+
+
 def test_p0_r1_hand_computed_3s_point() -> None:
-    specs = {s.target: s for s in sim_scenes.get_scene("rules_2027_8car").values()}
+    specs = _inline_crowned_8car_fixture()
     r1 = specs["R1"]
     # Hand calculation: R1 spawns at (-8.2, -2.6), wp1=(-5.2, -2.6) (+3.0m along +X), wp2=(-5.2, -1.6) (+Y).
     # speed = 1.1 m/s => t=3.0s travels 3.3 m => 0.3 m past wp1 along +Y => (-5.2, -2.3).
@@ -78,7 +109,7 @@ def test_p0_r1_hand_computed_3s_point() -> None:
 
 
 def test_p0_all_8car_32_segment_midpoints_and_normals() -> None:
-    specs = {s.target: s for s in sim_scenes.get_scene("rules_2027_8car").values()}
+    specs = _inline_crowned_8car_fixture()
     assert len(specs) == 8
     mismatches = []
     for name, spec in specs.items():
@@ -100,9 +131,9 @@ def test_p0_all_8car_32_segment_midpoints_and_normals() -> None:
     assert not mismatches, f"{len(mismatches)}/32 midpoints wrong: {mismatches[:6]}"
 
 
-@pytest.mark.parametrize("scene_name", ["legacy", "candidate_c2", "rules_2027_8car"])
+@pytest.mark.parametrize("scene_name", ["inline_8car", "match_2027"])
 def test_p0_scene_continuity_corners_wrap_and_periodicity(scene_name: str) -> None:
-    specs = sim_scenes.get_scene(scene_name)
+    specs = _inline_crowned_8car_fixture() if scene_name == "inline_8car" else sim_scenes.get_scene(scene_name)
     eps_s = 1e-4
     for model_name, spec in specs.items():
         seg_lens, cum_ends = _independent_cum_lengths(spec.waypoints)

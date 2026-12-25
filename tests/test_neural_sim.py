@@ -95,9 +95,9 @@ def test_armor_score_requires_same_box_and_class(monkeypatch):
                    {"box": [70, 5, 80, 15], "raw_class_name": "B7"}]}]}
     assert compare.score([frame], [{}], None)["B7"] == {
         "expected": 1, "car": 1, "plate": 1, "as_B1": 1}
-    frame["detector"] = "sim_dotmatrix"
-    with pytest.raises(ValueError):
-        compare.score([frame], [{}], None)
+    non_consec = dict(frame, proc_seq=3)
+    with pytest.raises(ValueError, match="consecutive"):
+        compare.score([non_consec], [{}], None)
 
 
 @pytest.mark.parametrize("mode,source", [
@@ -112,7 +112,7 @@ def test_shared_localization_is_runtime_only(tmp_path, mode, source):
 
 
 @pytest.mark.parametrize("args", [
-    ["--sim-localization", "fused"],
+    ["--sim-localization", "unknown"],
     ["--shared-neural", "--sim-localization", "unknown"],
 ])
 def test_localization_guard(args):

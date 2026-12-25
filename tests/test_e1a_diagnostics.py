@@ -38,7 +38,7 @@ def test_e1a_scenarios_cover_all_isolated_and_swapped_cases() -> None:
 
 
 def test_e1a_pose_swap_preserves_physical_models_and_swaps_slots() -> None:
-    base = sim_scenes.get_scene("rules_2027_8car")
+    base = sim_scenes.get_scene("match_2027")
     scenarios = {s.name: s for s in run_e1a_forensics.build_e1a_scenarios()}
 
     blue_swap = run_e1a_forensics.materialize_scene_specs(scenarios["blue_B1_B7_swapped"], base)

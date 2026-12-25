@@ -9,15 +9,44 @@
 #include <opencv2/imgcodecs.hpp>
 
 #include <cmath>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace fs = std::filesystem;
 
 namespace {
+
+void write_test_calib_npy(const fs::path& path) {
+  std::ofstream out(path, std::ios::binary);
+  const std::string dict = "{'descr': '<f8', 'fortran_order': False, 'shape': (2, 3, 3), }";
+  const size_t total = ((10 + dict.size() + 1) + 63) / 64 * 64;
+  std::string hdr = dict + std::string(total - 10 - dict.size() - 1, ' ') + '\n';
+  const uint16_t hlen = static_cast<uint16_t>(hdr.size());
+  out.write("\x93NUMPY\x01\x00", 8);
+  out.write(reinterpret_cast<const char*>(&hlen), 2);
+  out.write(hdr.data(), static_cast<std::streamsize>(hdr.size()));
+  const double mats[2][9] = {
+      {1500.0 / 1600.0, 0.0, 0.0, 0.0, 2800.0 / 1000.0, 0.0, 0.0, 0.0, 1.0},
+      {1500.0 / 1600.0, 0.0, 5.0, 0.0, 2800.0 / 1000.0, 5.0, 0.0, 0.0, 1.0},
+  };
+  out.write(reinterpret_cast<const char*>(mats), sizeof(mats));
+}
+
+fs::path make_sim_cfg_calib(radar::RadarConfig& cfg, const char* tag) {
+  const fs::path dir = fs::temp_directory_path() / (std::string("rm27_e1a_") + tag + "_" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  const fs::path cal = dir / "arrays_test.npy";
+  write_test_calib_npy(cal);
+  cfg.calib_blue = cal.string();
+  cfg.calib_red = cal.string();
+  return dir;
+}
 
 bool check(bool cond, const char* msg) {
   if (!cond) {
@@ -39,6 +68,7 @@ bool ensure_repo_cwd() {
 bool test_e1a_projector_detail_and_y_ratio() {
   if (!ensure_repo_cwd()) return false;
   radar::RadarConfig cfg = radar::load_radar_config("configs/sim.yaml");
+  const fs::path tmp_cal = make_sim_cfg_calib(cfg, "proj");
   radar::FieldProjector proj(cfg);
 
   const radar::Box car_box{440.0f, 680.0f, 520.0f, 760.0f};
@@ -68,14 +98,17 @@ bool test_e1a_projector_detail_and_y_ratio() {
   auto d_oob = proj.project_image_point_detailed(800.0, 5.0, 1600, 1000);
   if (!check(d_oob.clamped || d_oob.layer == "elevated" || d_oob.layer == "ground",
              "detail query handles extreme sky pixel safely")) {
+    fs::remove_all(tmp_cal);
     return false;
   }
+  fs::remove_all(tmp_cal);
   return true;
 }
 
 bool test_e1a_openvino_meta_topk_and_roi_backfill() {
   if (!ensure_repo_cwd()) return false;
   radar::RadarConfig cfg = radar::load_radar_config("configs/sim.yaml");
+  const fs::path tmp_cal = make_sim_cfg_calib(cfg, "ov");
   ov::Core core;
   radar::OpenVinoArmorAsyncDetector armor(
       core, cfg.armor_batch_model, cfg.armor_roi.size, "CPU", 16, "configs/armor.yaml");
@@ -114,9 +147,16 @@ bool test_e1a_openvino_meta_topk_and_roi_backfill() {
   if (!check(!img.empty(), "test_image.jpg must load")) return false;
   radar::RadarVisionPipeline pipe(cfg);
   auto res = pipe.process(img, 1.0, false, true);
-  if (!check(res.trace.captured, "trace.captured must be true when collect_trace=true")) return false;
-  if (!check(res.trace.roi_pool_capacity == 16, "roi_pool_capacity recorded")) return false;
+  if (!check(res.trace.captured, "trace.captured must be true when collect_trace=true")) {
+    fs::remove_all(tmp_cal);
+    return false;
+  }
+  if (!check(res.trace.roi_pool_capacity == 16, "roi_pool_capacity recorded")) {
+    fs::remove_all(tmp_cal);
+    return false;
+  }
   auto res_fast = pipe.process(img, 1.05, false, false);
+  fs::remove_all(tmp_cal);
   if (!check(!res_fast.trace.captured, "trace.captured must stay false when collect_trace=false")) return false;
   return true;
 }

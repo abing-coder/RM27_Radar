@@ -2,7 +2,7 @@
 """Isolated Gazebo E1a forensics runner & full-chain diagnostic summarizer.
 
 Runs isolated 1-car and 2-car (native & pose-swapped) frozen Gazebo scenarios
-from ``rules_2027_8car`` using ``scripts/sim_radar.sh`` with ``--sim-diag-dir``,
+from ``match_2027`` using ``scripts/sim_radar.sh`` with ``--sim-diag-dir``,
 captures every pipeline stage (car box, armor top-k, light color, resolved
 label, identity scores/confirmation, out-of-roster roles, projection point vs
 box bottom, and final telemetry/eval counts), and writes Markdown + JSON
@@ -40,7 +40,7 @@ class E1aScenarioSpec:
     ros_domain_id: int
     gazebo_port: int
     description: str
-    base_scene: str = "rules_2027_8car"
+    base_scene: str = "match_2027"
     swap_poses: Optional[Tuple[str, str]] = None
 
 
@@ -120,6 +120,8 @@ def materialize_scene_specs(
             waypoints=list(spec_b.waypoints),
             speed_mps=spec_b.speed_mps,
             support_zone=spec_b.support_zone,
+            leg_seconds=spec_b.leg_seconds,
+            hold_seconds=spec_b.hold_seconds,
             notes=f"[E1a swapped onto {b} slot] {spec_a.notes}",
         )
         selected[b] = replace(
@@ -128,6 +130,8 @@ def materialize_scene_specs(
             waypoints=list(spec_a.waypoints),
             speed_mps=spec_a.speed_mps,
             support_zone=spec_a.support_zone,
+            leg_seconds=spec_a.leg_seconds,
+            hold_seconds=spec_a.hold_seconds,
             notes=f"[E1a swapped onto {a} slot] {spec_b.notes}",
         )
     return selected

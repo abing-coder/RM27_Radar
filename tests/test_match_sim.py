@@ -31,11 +31,13 @@ def test_match_motion_continuity_and_spacing(tmp_path):
         prev = current
 
 
-def test_old_scene_keeps_original_motion():
-    for spec in scenes.get_scene("rules_2027_8car").values():
-        for t in (0, 1, 10, 89.31):
-            assert scenes.sample_robot_pose(spec, t) == scenes.sample_closed_route_6dof(
-                spec.waypoints, spec.speed_mps, t)
+def test_unscheduled_route_keeps_arc_length_motion():
+    pts = [(-8.0, -2.5), (-5.0, -2.5), (-5.0, -1.5), (-8.0, -1.5)]
+    wps = [scenes._crowned_pose(x, y, 0.0, "cad_0") for x, y in pts]
+    spec = scenes.RobotRouteSpec("r1", "rm_robot_r1", "red", "1", "R1", wps[0], wps, 1.1, "cad_0")
+    for t in (0, 1, 10, 89.31):
+        assert scenes.sample_robot_pose(spec, t) == scenes.sample_closed_route_6dof(
+            spec.waypoints, spec.speed_mps, t)
 
 
 def test_match_staggered_departure_crown_alignment_and_periodicity():

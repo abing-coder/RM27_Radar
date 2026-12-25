@@ -20,48 +20,6 @@ CROWN_SLOPE_RAD = math.radians(1.50)
 GROUND_Z0_M = -0.001
 ELEVATED_Z0_M = 0.299
 
-LEGACY_ROBOT_SPECS: List[Tuple[str, str, str, Tuple[float, float, float, float]]] = [
-    ("r1", "red", "1", (-7.5, -1.6, 0.0, 0.15)),
-    ("r3", "red", "3", (-3.2, 2.6, 0.0, -0.35)),
-    ("r4", "red", "4", (-2.2, -2.2, 0.30, 0.20)),
-    ("b1", "blue", "1", (6.2, 1.6, 0.0, math.pi - 0.15)),
-    ("b3", "blue", "3", (3.2, -2.6, 0.0, math.pi + 0.35)),
-    ("b4", "blue", "4", (2.2, 2.2, 0.30, math.pi + 0.20)),
-]
-
-LEGACY_PATROL_ROUTES: Dict[str, Tuple[str, List[Waypoint3D], float]] = {
-    "rm_robot_r1": (
-        "R1",
-        [(-8.2, -1.8, 0.0), (-6.0, -0.8, 0.0), (-5.5, 2.2, 0.0), (-7.8, 1.8, 0.0)],
-        1.1,
-    ),
-    "rm_robot_r3": (
-        "R3",
-        [(-3.4, 2.5, 0.0), (-2.0, 4.2, 0.20), (-0.6, 3.8, 0.20), (-2.6, 2.0, 0.0)],
-        1.2,
-    ),
-    "rm_robot_r4": (
-        "R4",
-        [(-2.5, -1.6, 0.30), (-1.4, -2.8, 0.30), (0.6, -2.8, 0.30), (-1.6, -2.0, 0.30)],
-        1.0,
-    ),
-    "rm_robot_b1": (
-        "B1",
-        [(6.8, 1.8, 0.0), (5.2, 0.6, 0.0), (4.6, -2.0, 0.0), (6.5, -1.5, 0.0)],
-        1.1,
-    ),
-    "rm_robot_b3": (
-        "B3",
-        [(3.4, -2.5, 0.0), (2.0, -4.2, 0.20), (0.6, -3.8, 0.20), (2.6, -2.0, 0.0)],
-        1.2,
-    ),
-    "rm_robot_b4": (
-        "B4",
-        [(2.5, 1.6, 0.30), (1.4, 2.8, 0.30), (-0.6, 2.8, 0.30), (1.6, 2.0, 0.30)],
-        1.0,
-    ),
-}
-
 
 @dataclass(frozen=True)
 class RobotRouteSpec:
@@ -205,119 +163,6 @@ def sample_closed_route_6dof(
     return (p[0], p[1], p[2], roll, pitch, yaw)
 
 
-def _build_legacy_scene() -> Dict[str, RobotRouteSpec]:
-    out: Dict[str, RobotRouteSpec] = {}
-    for code, team, number, (sx, sy, sz, syaw) in LEGACY_ROBOT_SPECS:
-        model_name = f"rm_robot_{code}"
-        target, wps3, speed = LEGACY_PATROL_ROUTES[model_name]
-        wps6 = [(wx, wy, wz, 0.0, 0.0, 0.0) for wx, wy, wz in wps3]
-        out[model_name] = RobotRouteSpec(
-            code=code,
-            model_name=model_name,
-            team=team,
-            number=number,
-            target=target,
-            spawn_pose=(sx, sy, sz, 0.0, 0.0, syaw),
-            waypoints=wps6,
-            speed_mps=speed,
-            support_zone="legacy_mixed",
-            notes="Original Stage A/B/C legacy scene",
-        )
-    return out
-
-
-def _make_crowned_wps(xy_list: List[Tuple[float, float]], zone: str) -> List[Pose6D]:
-    n = len(xy_list)
-    out: List[Pose6D] = []
-    for i, (x, y) in enumerate(xy_list):
-        nx, ny = xy_list[(i + 1) % n]
-        heading = math.atan2(ny - y, nx - x)
-        z = surface_z_for_zone(y, zone)
-        normal = surface_normal_for_crown(y)
-        r, p, yaw = surface_aligned_rpy(heading, normal)
-        out.append((x, y, z, r, p, yaw))
-    return out
-
-
-def _build_candidate_c2_scene() -> Dict[str, RobotRouteSpec]:
-    # Clean planar half-plane routes strictly inside cad_0 or cad_8 with >=0.45m radial clearance
-    # from platform edges, cad_69/70 mounds, cad_10 center structures, and y=0 crown fold.
-    specs = [
-        ("r1", "red", "1", "R1", "cad_0", [(-8.2, -2.6), (-5.2, -2.6), (-5.2, -1.7), (-8.2, -1.7)], 1.1,
-         "Flat crowned cad_0 red south open lane (avoids cad_69 mound y in [-1.19,1.19] & y=0 crown ridge)"),
-        ("b1", "blue", "1", "B1", "cad_0", [(8.2, 2.6), (5.2, 2.6), (5.2, 1.7), (8.2, 1.7)], 1.1,
-         "Flat crowned cad_0 blue north open lane (mirrors R1, avoids cad_70 mound & y=0 ridge)"),
-        ("r3", "red", "3", "R3", "cad_8", [(-2.3, 2.7), (-0.7, 2.7), (-0.7, 3.8), (-1.7, 3.6)], 1.2,
-         "Elevated cad_8 northwest deck (removes solid cad_8 burial, cad_10 clash & edge overhang)"),
-        ("b3", "blue", "3", "B3", "cad_8", [(2.3, -2.7), (0.7, -2.7), (0.7, -3.8), (1.7, -3.6)], 1.2,
-         "Elevated cad_8 southeast deck (mirrors R3, removes solid cad_8 burial & edge overhang)"),
-        ("r4", "red", "4", "R4", "cad_8", [(-2.4, -2.1), (-0.7, -2.6), (-0.7, -3.6), (-2.4, -3.1)], 1.0,
-         "Elevated cad_8 southwest deck (crown-aligned roll/pitch eliminates hover delta)"),
-        ("b4", "blue", "4", "B4", "cad_8", [(2.4, 2.1), (0.7, 2.6), (0.7, 3.6), (2.4, 3.1)], 1.0,
-         "Elevated cad_8 northeast deck (mirrors R4 with crown-aligned roll/pitch)"),
-    ]
-    out: Dict[str, RobotRouteSpec] = {}
-    for code, team, number, target, zone, xy_list, speed, notes in specs:
-        model_name = f"rm_robot_{code}"
-        wps = _make_crowned_wps(xy_list, zone)
-        out[model_name] = RobotRouteSpec(
-            code=code,
-            model_name=model_name,
-            team=team,
-            number=number,
-            target=target,
-            spawn_pose=wps[0],  # Exact match to wp0 with outgoing heading and surface RPY
-            waypoints=wps,
-            speed_mps=speed,
-            support_zone=zone,
-            notes=notes,
-        )
-    return out
-
-
-def _build_rules_2027_8car_scene() -> Dict[str, RobotRouteSpec]:
-    """Build 8-car scene extending candidate_c2 with R7 and B7 sentries on flat crowned cad_0."""
-    out = dict(_build_candidate_c2_scene())
-    extra_specs = [
-        (
-            "r7",
-            "red",
-            "7",
-            "R7",
-            "cad_0",
-            [(-8.2, 2.2), (-5.2, 2.2), (-5.2, 1.6), (-8.2, 1.6)],
-            1.1,
-            "Flat crowned cad_0 red north open lane for R7 sentry (avoids cad_69 mound & cad_21 skirt at y>=2.9)",
-        ),
-        (
-            "b7",
-            "blue",
-            "7",
-            "B7",
-            "cad_0",
-            [(8.2, -2.2), (5.2, -2.2), (5.2, -1.6), (8.2, -1.6)],
-            1.1,
-            "Flat crowned cad_0 blue south open lane for B7 sentry (avoids cad_70 mound & cad_22 skirt at y<=-2.9)",
-        ),
-    ]
-    for code, team, number, target, zone, xy_list, speed, notes in extra_specs:
-        model_name = f"rm_robot_{code}"
-        wps = _make_crowned_wps(xy_list, zone)
-        out[model_name] = RobotRouteSpec(
-            code=code,
-            model_name=model_name,
-            team=team,
-            number=number,
-            target=target,
-            spawn_pose=wps[0],
-            waypoints=wps,
-            speed_mps=speed,
-            support_zone=zone,
-            notes=notes,
-        )
-    return out
-
-
 def _crowned_pose(x: float, y: float, yaw: float, zone: str) -> Pose6D:
     # Rotate the surface normal into the chosen yaw frame, then solve for
     # roll and pitch. Projecting the heading again would shift yaw at stops.
@@ -452,18 +297,15 @@ def scene_target_order(specs: Dict[str, RobotRouteSpec]) -> Tuple[str, ...]:
 
 
 BUILTIN_SCENES: Dict[str, Dict[str, RobotRouteSpec]] = {
-    "legacy": _build_legacy_scene(),
     "match_2027": _build_match_scene(),
-    "candidate_c2": _build_candidate_c2_scene(),
-    "rules_2027_8car": _build_rules_2027_8car_scene(),
 }
 
 
-def get_scene(scene_name: str = "legacy", scene_file: Optional[Path | str] = None) -> Dict[str, RobotRouteSpec]:
+def get_scene(scene_name: str = "match_2027", scene_file: Optional[Path | str] = None) -> Dict[str, RobotRouteSpec]:
     if scene_file is not None:
         return load_scene_json(Path(scene_file))
     if scene_name not in BUILTIN_SCENES:
-        raise ValueError(f"Unknown scene {scene_name!r}; expected one of {sorted(BUILTIN_SCENES)}")
+        raise ValueError(f"Unknown scene {scene_name!r}; only {sorted(BUILTIN_SCENES)} is supported")
     return BUILTIN_SCENES[scene_name]
 
 

@@ -69,7 +69,7 @@ def test_shared_body_independent_armor_and_geometry(tmp_path):
 @pytest.mark.parametrize("name", ["rm27_s98_hd", "rm27_s98_hd_offset"])
 def test_hd_intrinsics_and_isolated_models(tmp_path, name):
     world = tmp_path / "worlds"
-    assets.write_worlds(output_dir=world, scene_name="rules_2027_8car", camera_profile=name)
+    assets.write_worlds(output_dir=world, scene_name="match_2027", camera_profile=name)
     model = ET.parse(tmp_path / "models/radar_camera/model.sdf")
     profile = cameras.get_camera_profile(name)
     assert int(model.findtext(".//image/width")) == profile.width == 3200
@@ -79,5 +79,5 @@ def test_hd_intrinsics_and_isolated_models(tmp_path, name):
         H = np.load(world / f"arrays_sim_{side}.npy")
         assert H.shape == (2, 3, 3) and np.isfinite(H).all()
         assert abs(profile.poses[side][1]) == (.85 if name.endswith("_offset") else 0)
-    with pytest.raises(ValueError, match="isolated"):
+    with pytest.raises(ValueError, match="(?i)isolated"):
         assets.write_worlds(output_dir=None, camera_profile=name)

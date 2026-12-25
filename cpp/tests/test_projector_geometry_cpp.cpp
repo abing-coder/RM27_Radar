@@ -369,8 +369,14 @@ bool test_r3_diagnostic_point() {
   return false;
 #else
   const fs::path root(RADAR_REPO_ROOT);
-  const fs::path calib_b = root / "sim" / "calibration" / "arrays_sim_blue.npy";
-  const fs::path calib_r = root / "sim" / "calibration" / "arrays_sim_red.npy";
+  const fs::path tmp = fs::temp_directory_path() / ("rm27_r3_diag_" + std::to_string(getpid()));
+  fs::create_directories(tmp);
+  const fs::path calib_b = tmp / "arrays_sim_blue.npy";
+  const fs::path calib_r = tmp / "arrays_sim_red.npy";
+  const PinholeCam cam_b = PinholeCam::make('B', kCamW / 2.0, kCamH / 2.0);
+  const PinholeCam cam_r = PinholeCam::make('R', kCamW / 2.0, kCamH / 2.0);
+  write_pair_npy(calib_b, fit_homography(cam_b, 'B', 0.0), fit_homography(cam_b, 'B', 0.30));
+  write_pair_npy(calib_r, fit_homography(cam_r, 'R', 0.0), fit_homography(cam_r, 'R', 0.30));
   const fs::path mask_p = root / "assets" / "maps" / "2027" / "map_mask27.png";
   const fs::path map_p = root / "assets" / "maps" / "2027" / "image_2027.jpg";
 
@@ -400,6 +406,7 @@ bool test_r3_diagnostic_point() {
   auto [dr, rr] = proj_r.convert_map_point(map_r);
   (void)dr;
   const double err_r = std::hypot(rr.x - r3_ref_x, rr.y - r3_ref_y);
+  fs::remove_all(tmp);
 
   std::cout << "[R3Diagnostic] Blue ref=(" << rb.x << "," << rb.y << ") err=" << err_b
             << " cm | Red ref=(" << rr.x << "," << rr.y << ") err=" << err_r << " cm\n";

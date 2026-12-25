@@ -106,7 +106,8 @@
     "tests/test_r3_ablation_and_sensitivity.py",
     "tests/test_t0_identity_reacquisition.py",
     "tests/test_openvino_scheduling_selection.py",
-    "tests/test_monocular_occlusion.py"
+    "tests/test_monocular_occlusion.py",
+    "tests/test_high_fidelity_sim_only.py"
   ],
   "hybrid_files": [
     "cpp/CMakeLists.txt",
@@ -147,9 +148,7 @@
     "sim/gazebo": [
       "configs/sim.yaml",
       "sim/scripts/",
-      "sim/gazebo/",
-      "cpp/include/radar/sim_dotmatrix.hpp",
-      "cpp/src/sim_dotmatrix.cpp"
+      "sim/gazebo/"
     ]
   }
 }

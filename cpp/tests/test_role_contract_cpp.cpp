@@ -8,10 +8,13 @@
 #include <opencv2/imgcodecs.hpp>
 
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <string>
+#include <unistd.h>
 
 namespace {
 
@@ -158,6 +161,27 @@ bool test_role_03_pipeline_never_binds_r5_slot_and_preserves_raw_diag() {
 
   // Verify pipeline does not register out-of-roster roles (R2/B2/R5/B5/R6/B6) in IdentityManager slots
   radar::RadarConfig cfg = radar::load_radar_config("configs/sim.yaml");
+  const std::filesystem::path tmp_dir =
+      std::filesystem::temp_directory_path() / ("rm27_role03_" + std::to_string(getpid()));
+  std::filesystem::create_directories(tmp_dir);
+  const std::filesystem::path cal_path = tmp_dir / "arrays_test.npy";
+  {
+    std::ofstream out(cal_path, std::ios::binary);
+    const std::string dict = "{'descr': '<f8', 'fortran_order': False, 'shape': (2, 3, 3), }";
+    const size_t total = ((10 + dict.size() + 1) + 63) / 64 * 64;
+    std::string hdr = dict + std::string(total - 10 - dict.size() - 1, ' ') + '\n';
+    const uint16_t hlen = static_cast<uint16_t>(hdr.size());
+    out.write("\x93NUMPY\x01\x00", 8);
+    out.write(reinterpret_cast<const char*>(&hlen), 2);
+    out.write(hdr.data(), static_cast<std::streamsize>(hdr.size()));
+    const double mats[2][9] = {
+        {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0},
+        {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0},
+    };
+    out.write(reinterpret_cast<const char*>(mats), sizeof(mats));
+  }
+  cfg.calib_blue = cal_path.string();
+  cfg.calib_red = cal_path.string();
   cfg.digit_verifier.mode = "conditional";
   cfg.digit_verifier.model_path = "/nonexistent/model_should_not_crash.xml";
   // Must gracefully fall back instead of throwing/crashing or generating phantom votes
@@ -165,23 +189,35 @@ bool test_role_03_pipeline_never_binds_r5_slot_and_preserves_raw_diag() {
   try {
     radar::RadarVisionPipeline pipe(cfg);
     constructed = true;
-    if (!check(!pipe.has_digit_verifier(), "failed model load must leave digit_verifier null")) return false;
+    if (!check(!pipe.has_digit_verifier(), "failed model load must leave digit_verifier null")) {
+      std::filesystem::remove_all(tmp_dir);
+      return false;
+    }
     const auto& names = pipe.armor_detector().class_names();
-    if (!check(names.size() == 12, "raw armor class names must still retain all 12 classes")) return false;
+    if (!check(names.size() == 12, "raw armor class names must still retain all 12 classes")) {
+      std::filesystem::remove_all(tmp_dir);
+      return false;
+    }
     cv::Mat img = cv::imread(cfg.test_img);
     if (img.empty()) img = cv::Mat::zeros(1000, 1600, CV_8UC3);
     auto res = pipe.process(img, 1.0, false, true);
-    if (!check(res.targets.size() <= 8, "res.targets must only contain official 2027 roster keys")) return false;
+    if (!check(res.targets.size() <= 8, "res.targets must only contain official 2027 roster keys")) {
+      std::filesystem::remove_all(tmp_dir);
+      return false;
+    }
     for (const char* illegal : {"R2", "B2", "R5", "B5", "R6", "B6"}) {
       if (!check(res.targets.count(illegal) == 0,
                  "pipeline targets must never even instantiate non-2027 role slot")) {
+        std::filesystem::remove_all(tmp_dir);
         return false;
       }
     }
   } catch (const std::exception& e) {
+    std::filesystem::remove_all(tmp_dir);
     std::cerr << "[FAIL] missing digit_verifier model crashed pipeline constructor: " << e.what() << "\n";
     return false;
   }
+  std::filesystem::remove_all(tmp_dir);
   return constructed;
 }
 

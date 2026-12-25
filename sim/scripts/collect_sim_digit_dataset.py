@@ -74,17 +74,22 @@ def default_collection_plan() -> List[CollectionRunSpec]:
 
 
 def build_varied_scene_json(spec: CollectionRunSpec, out_path: Path) -> None:
-    """Create CAD-valid waypoint-shifted / reversed scene JSON on rules_2027_8car."""
-    base = sim_scenes.get_scene("rules_2027_8car")
+    """Create CAD-valid waypoint-shifted / reversed scene JSON on match_2027."""
+    base = sim_scenes.get_scene("match_2027")
     robots: Dict[str, Any] = {}
     for mname, rspec in base.items():
-        xys = [(w[0], w[1]) for w in rspec.waypoints]
+        wps = list(rspec.waypoints)
+        holds = list(rspec.hold_seconds)
+        legs = list(rspec.leg_seconds)
         if spec.reverse_loop:
-            xys = list(reversed(xys))
-        if len(xys) > 1:
-            k = spec.wp_shift % len(xys)
-            xys = xys[k:] + xys[:k]
-        wps = sim_scenes._make_crowned_wps(xys, rspec.support_zone)
+            wps = list(reversed(wps))
+            holds = list(reversed(holds))
+            legs = list(reversed(legs))
+        if len(wps) > 1:
+            k = spec.wp_shift % len(wps)
+            wps = wps[k:] + wps[:k]
+            holds = holds[k:] + holds[:k]
+            legs = legs[k:] + legs[:k]
         robots[mname] = {
             "code": rspec.code,
             "target": rspec.target,
@@ -94,11 +99,13 @@ def build_varied_scene_json(spec: CollectionRunSpec, out_path: Path) -> None:
             "speed_mps": round(rspec.speed_mps * spec.speed_scale, 3),
             "spawn_pose": list(wps[0]),
             "waypoints": [list(w) for w in wps],
+            "hold_seconds": holds,
+            "leg_seconds": legs,
             "notes": f"{rspec.notes} [dataset shift={spec.wp_shift}, rev={spec.reverse_loop}, spd={spec.speed_scale}]",
         }
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(
-        json.dumps({"schema": "uprising.radar.sim_scene.v1", "scene": "rules_2027_8car", "robots": robots}, indent=2) + "\n",
+        json.dumps({"schema": "uprising.radar.sim_scene.v1", "scene": "match_2027", "robots": robots}, indent=2) + "\n",
         encoding="utf-8",
     )
 
@@ -145,7 +152,7 @@ def run_gazebo_collection(
         "--gt-rate",
         "40.0",
         "--scene",
-        "rules_2027_8car",
+        "match_2027",
         "--scene-file",
         str(scene_json),
         "--ros-domain-id",
@@ -276,7 +283,7 @@ def extract_run_records(
                     {
                         "run_id": spec.run_id,
                         "split": spec.split,
-                        "scenario": "rules_2027_8car",
+                        "scenario": "match_2027",
                         "camera_side": spec.side,
                         "capture_mode": "patrol",
                         "source_domain": "sim_gazebo",
@@ -313,7 +320,7 @@ def extract_run_records(
                     {
                         "run_id": spec.run_id,
                         "split": spec.split,
-                        "scenario": "rules_2027_8car",
+                        "scenario": "match_2027",
                         "camera_side": spec.side,
                         "capture_mode": "patrol",
                         "source_domain": "sim_gazebo",
@@ -378,7 +385,7 @@ def extract_run_records(
                     {
                         "run_id": spec.run_id,
                         "split": spec.split,
-                        "scenario": "rules_2027_8car",
+                        "scenario": "match_2027",
                         "camera_side": spec.side,
                         "capture_mode": "patrol_bg_patch",
                         "source_domain": "sim_gazebo",

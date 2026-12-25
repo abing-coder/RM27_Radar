@@ -14,13 +14,11 @@ import pytest
 
 def test_a1_freeze_truth_must_come_from_actual_pose_not_route_start(monkeypatch, capsys):
     root = Path(__file__).resolve().parents[1] / "sim"
-    world = ET.parse(root / "gazebo/worlds/rmuc2027_radar_blue.world")
-    poses = {
-        item.findtext("uri").removeprefix("model://"): list(map(float, item.findtext("pose").split()[:3]))
-        for item in world.findall("./world/include")
-        if item.findtext("uri").startswith("model://rm_robot_")
-    }
-    assert len(poses) == 6
+    sys.path.insert(0, str(root / "scripts"))
+    import sim_scenes
+    specs = sim_scenes.get_scene("match_2027")
+    poses = {model_name: list(spec.spawn_pose[:3]) for model_name, spec in specs.items()}
+    assert len(poses) == 8
     pending = []
     timers = []
     reads = []
@@ -106,9 +104,14 @@ def test_a1_freeze_truth_must_come_from_actual_pose_not_route_start(monkeypatch,
     output = capsys.readouterr().out
     match = re.search(r"\bmean_(?:err|cm)=([0-9.]+)", output)
     assert match, output
-    assert float(match[1]) == pytest.approx(10.7679, abs=0.01), output
+    # Expected mean error against match_2027 spawn poses for R4 and B4
+    import math
+    r4_gt = ((poses["rm_robot_r4"][0] + 14.0) * 100.0, (poses["rm_robot_r4"][1] + 7.5) * 100.0)
+    b4_gt = ((poses["rm_robot_b4"][0] + 14.0) * 100.0, (poses["rm_robot_b4"][1] + 7.5) * 100.0)
+    expected_mean = 0.5 * (math.dist(r4_gt, (1184.0, 525.0)) + math.dist(b4_gt, (1635.0, 968.0)))
+    assert float(match[1]) == pytest.approx(expected_mean, abs=0.05), output
     assert set(reads) == set(poses)
     for name, (x, y, _) in poses.items():
         target = name[-2:].upper()
         assert f"{target}: GT=({(x + 14) * 100:.1f},{(y + 7.5) * 100:.1f})" in output
-    assert "gt=6 measured=2" in output and "writes=0" in output
+    assert "gt=8 measured=2" in output and "writes=0" in output

@@ -192,27 +192,16 @@ def write_gazebo_realism_material_model(models_out_dir: Path) -> Path:
 
 
 BUCKET_MATERIAL_MAP: Dict[str, Dict[str, str]] = {
-    "cad": {
+    "shared_2026": {
         "rubber": "RM27/CadNeutralDark",
         "carbon": "RM27/CadNeutralDark",
         "aluminum": "RM27/CadNeutral",
         "dark": "RM27/CadNeutralDark",
         "shell": "RM27/CadNeutral",
     },
-    "cad_mat": {
-        "rubber": "RM27/MatteRubber",
-        "carbon": "RM27/CarbonFiber",
-        "aluminum": "RM27/BrushedAlum",
-        "dark": "RM27/DarkAnodized",
-        "shell_red": "RM27/RedShell",
-        "shell_blue": "RM27/BlueShell",
-    },
 }
 
 
 def resolve_bucket_material(robot_profile: str, bucket: str, team: str) -> str:
-    if robot_profile in ("cad", "shared_2026"):
-        return BUCKET_MATERIAL_MAP["cad"].get(bucket, "RM27/CadNeutral")
-    if bucket == "shell":
-        return BUCKET_MATERIAL_MAP["cad_mat"]["shell_red" if team == "red" else "shell_blue"]
-    return BUCKET_MATERIAL_MAP["cad_mat"].get(bucket, "RM27/DarkAnodized")
+    del robot_profile, team
+    return BUCKET_MATERIAL_MAP["shared_2026"].get(bucket, "RM27/CadNeutral")

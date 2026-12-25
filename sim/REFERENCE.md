@@ -131,7 +131,7 @@ Gazebo 中局巡逻红蓝各三次，全部 9705 个有效配对均值为 **3.01
 
 * 按 `q` 或 Esc 关闭对照窗，终端按 Ctrl+C 退出整套仿真。用 `--no-compare-map` 禁用对照，其他模式可用 `--compare-map` 单独打开。系统 Python 需安装 OpenCV、Pillow、NumPy，中文字体使用 Ubuntu 的 `fonts-noto-cjk`。
 * 使用 `--save-dir` 正常结束后保存最后已结算帧 `sim_compare.png`。无头且未指定保存目录时不打开对照。未指定 `--eval-jsonl` 时，对照日志位于运行目录，默认临时目录退出后自动清理。
-* `--shared-neural` 巡逻默认使用 `match_2027`。冻结保留旧的八车检验位，指定 `--scene match_2027 --freeze` 可查看新起点。原路线可用 `--scene rules_2027_8car` 复现。
+* 当前仿真仅保留高真实度单模式（`match_2027` + `shared_2026` + `realistic` + `rm27_s98_hd_offset` 默认；可用 `--camera-profile rm27_s98_hd` 切换标准中心机位，加 `--freeze` 固定车辆于当前场景出生位）。历史 `rules_2027_8car` / `candidate_c2` / `legacy` 场景与基础车模已退役，仅保留下方历史记录供追溯早期提交。
 
 ```bash
 out=$(mktemp -d /tmp/rm27-map.XXXXXXXX)
@@ -162,32 +162,20 @@ python3 sim/scripts/sim_compare_map.py "$out/eval.jsonl" --save "$out/replay.png
 
 ## 八车共用一款 2026 组合车体
 
+> **现行说明**：自精简为单一高真实度仿真模式后，直接运行 `bash scripts/sim_radar.sh` 即可启动本节对应的 `shared_2026` + `neural_v1` + `rm27_s98_hd_offset` + `match_2027` 组合（`--shared-neural` 为兼容空操作）。下文中的 `--shared-demo`、`--robot-profile basic/cad_mat`、`sim_dotmatrix` 与 `rules_2027_8car` 命令仅适用于精简前的历史提交。
+
 在仓库根目录运行。先按下文准备外部缓存并用 ROS 2 模式编译 C++。本机已准备好模型时，可直接运行以下命令。
 
 ```bash
-# 推荐，使用本机训练的 OpenVINO 车体和装甲网络，蓝方八车巡逻
-bash scripts/sim_radar.sh --shared-neural --side B --no-gazebo-gui
+# 现行默认：共享 2026 CAD + 仿真专用 OpenVINO 车体/装甲网络，蓝方八车巡逻
+bash scripts/sim_radar.sh --side B --no-gazebo-gui
 
 # 红方静态复核，保存相机和地图
-bash scripts/sim_radar.sh --shared-neural --side R --freeze --headless \
+bash scripts/sim_radar.sh --side R --freeze --headless \
   --frames 12 --save-dir /tmp/rm27-neural
-
-# 以下为光学读号演示
-# 蓝方静态检查，显示相机和战术地图
-bash scripts/sim_radar.sh --shared-demo --side B --freeze --no-gazebo-gui
-
-# 红方八车巡逻。去掉 --no-gazebo-gui 可同时看三维场地
-bash scripts/sim_radar.sh --shared-demo --side R --no-gazebo-gui
-
-# 无头运行并保存末帧 cpp_camera.jpg、cpp_map.jpg
-bash scripts/sim_radar.sh --shared-demo --side B --freeze --headless \
-  --frames 12 --save-dir /tmp/rm27-preview
-
-# 同车体、同机位、同光照，使用原 OpenVINO 双检测器
-FASTRTPS_DEFAULT_PROFILES_FILE="$PWD/sim/fastdds_hd.xml" \
-bash scripts/sim_radar.sh --robot-profile shared_2026 --camera-profile rm27_s98_hd_offset \
-  --lighting-profile realistic --side B --freeze --no-gazebo-gui
 ```
+
+*(以下 `--shared-demo` 与旧 `--robot-profile` 说明为历史提交存档，现行分支已删除对应运行路径。)*
 
 **三种模式的结果要分开看。**
 
@@ -249,25 +237,22 @@ sim/
 ├── gazebo/
 │   ├── models/
 │   │   ├── rmuc2027_official/    # 复用 RM27_DRONE 的 RMUC 2027 官方 STEP 导出 3D 场地
-│   │   ├── rm_field/             # 赛场材质、红蓝灯条与装甲板数字贴图
-│   │   ├── radar_camera/         # 雷达站针孔相机传感器 (1600x1000 @ 20Hz, HFOV=1.24 rad)
-│   │   └── rm_robot_{r,b}{1,3,4}/# 6 台带号数贴图与倾斜发光灯条的巡逻地面机器人
-│   └── worlds/
-│       ├── rmuc2027_radar_blue.world
-│       └── rmuc2027_radar_red.world
+│   │   └── rm_field/             # 赛场基础材质与静态基地/前哨站装甲贴图
+│   └── (radar_camera、8 台 shared_2026 车模、world 与隔离 arrays_sim_{blue,red}.npy 均在运行时生成于隔离目录)
 ├── scripts/
-│   ├── generate_sim_assets.py    # 一键生成机器人模型、数字贴图、World 与解析标定矩阵（支持 --scene/--robot-profile/--camera-profile/--lighting-profile）
-│   ├── sim_scenes.py             # 共享 6-DOF 仿真场景定义（rules_2027_8car 默认、candidate_c2、legacy 历史回归）
-│   ├── sim_camera_profiles.py    # 雷达相机与基座护栏配置（legacy_4p3m / rm27_s98）及隔离标定写入
+│   ├── sim_assets.py             # CLI 与 Qt 控制台共用的高真实度 CAD/模型完整性校验
+│   ├── generate_sim_assets.py    # 在隔离目录生成 shared_2026 车模、S98 HD 相机、world 与标定矩阵
+│   ├── sim_scenes.py             # match_2027 比赛路线 6-DOF 定义
+│   ├── sim_camera_profiles.py    # S98 HD 雷达相机与基座护栏配置（rm27_s98_hd_offset / rm27_s98_hd / rm27_s98_hd_blind）
 │   ├── sim_armor_module.py       # RMUC 2027 S120-S130 15° 小装甲点阵模块（sim_approx_dotmatrix_v1，is_official_glyph=False）
-│   ├── robot_profiles.py         # 分车型 6-DOF 包络、轮底接触点、扫掠半径与装甲锚点配置
-│   ├── sim_realism_materials.py  # 中性灰与差异化 OGRE 机械材质生成
-│   ├── convert_cad_robots.py     # 离线 STEP(OCP)/URDF 转换与递进网格简化工具（输出至 ~/.cache/rm27-radar-assets/converted/）
+│   ├── robot_profiles.py         # shared_2026 6-DOF 包络、轮底接触点、扫掠半径与装甲锚点配置
+│   ├── sim_realism_materials.py  # shared_2026 OGRE 机械材质生成
+│   ├── convert_shared_robot.py   # 共享 CAD 车模生成工具（依赖 convert_cad_robots.py 的 STEP/OCP 提取）
+│   ├── convert_cad_robots.py     # STEP(OCP)/STL 提取辅助与元数据（convert_shared_robot.py 依赖）
 │   ├── audit_map_projectors.py   # 42,000 点官方场地 G0/G1/G2 投影与护栏遮挡审计
-│   ├── audit_field_terrain.py    # 81 块官方 CAD 碰撞网格三维审计（支持 --robot-profile 分车型包络与扫掠净空）
-│   ├── label_patrol_tracks_independent.py # 6-DOF 分车型独立 GT 框与装甲像素宽度标注
-│   ├── run_stage4_ablation.py    # 阶段四 V0-V6 单因素真实度消融、截图与 G0/G1/G2 同像素对照脚本
-│   ├── sim_eval.py               # 纯 Python 评分核心（无 ROS 依赖）：真值存储、遥测校验、去重、统计
+│   ├── audit_field_terrain.py    # 81 块官方 CAD 碰撞网格三维审计（默认 match_2027 + shared_2026）
+│   ├── label_patrol_tracks_independent.py # 6-DOF 独立 GT 框与装甲像素宽度标注
+│   ├── sim_eval.py               # 纯 Python 评分核心（保留历史 6/8 车 JSONL 读取兼容）
 │   └── sim_patrol_and_eval.py    # ROS 节点：巡逻写入 + GetEntityState 真值读回 + 遥测订阅与 [SimEval] 报告
 └── README.md
 ```
@@ -346,27 +331,15 @@ python3 sim/scripts/generate_sim_assets.py --scene candidate_c2 --worlds-only --
 python3 sim/scripts/audit_field_terrain.py --scene candidate_c2 --world /tmp/cand_c2_worlds/rmuc2027_radar_blue.world --step 0.05
 ./scripts/sim_radar.sh --side B --scene candidate_c2 --scene-file /tmp/cand_c2_worlds/scene.json --world-file /tmp/cand_c2_worlds/rmuc2027_radar_blue.world
 
-# 10. 阶段四高真实性仿真（默认场景已切换为 rules_2027_8car；保留 --scene legacy 历史回归）
-# 离线转换外部缓存 STEP/URDF（第三方模型与 STL 始终保留在 ~/.cache/rm27-radar-assets/，不入 Git）
-~/miniconda3/envs/radar/bin/python sim/scripts/convert_cad_robots.py --reuse-work
-# 启动完整高真实性仿真（CAD/URDF + S120 15° 点阵装甲 + rm27_s98 相机护栏 + 真实补光）
-./scripts/sim_radar.sh --side B --headless --scene rules_2027_8car \
-  --robot-profile cad_mat --camera-profile rm27_s98 --lighting-profile realistic
-# 分车型 0.02m 步长地形审计
+# 10. 高真实度 0.02m 步长地形审计与隔离生成（旧 rules_2027_8car / cad_mat / run_stage4_ablation.py 已退役，仅见早期提交）
 ~/miniconda3/envs/radar/bin/python sim/scripts/audit_field_terrain.py \
-  --scene rules_2027_8car --robot-profile cad --step 0.02
-# 运行 V0-V6 单因素真实度消融对照
-~/miniconda3/envs/radar/bin/python sim/scripts/run_stage4_ablation.py
+  --scene match_2027 --robot-profile shared_2026 --step 0.02
+python3 sim/scripts/generate_sim_assets.py \
+  --output-dir /tmp/rm27_gen/worlds --models-out-dir /tmp/rm27_gen/models
 # 如需保存 C++ 首帧/逐帧识别调试图：可追加 --sim-diag-dir /tmp/sim_diag
 ```
 
 > **提示**：在完整 Gazebo GUI 中如果想在 Gazebo 内部再看一眼相机原始画面，可在顶部菜单打开 `Window -> Topic Visualization`（快捷键 `Ctrl+T`），展开 `Image` 选择 `/radar/camera/image_raw`。而 C++ 识别叠加框第一视角窗口为 `img`，2D 战术地图窗口为 `map_main`。
-
-如需重新生成仿真机器人、World 文件与解析标定矩阵（除 `--shared-neural` 巡逻外，`sim_radar.sh` 默认 `--scene rules_2027_8car`；`generate_sim_assets.py` 支持 `--robot-profile basic|angle15|dotmatrix|cad|cad_mat`、`--camera-profile legacy_4p3m|rm27_s98`、`--lighting-profile legacy|realistic` 以及隔离 `--output-dir` / `--models-out-dir`）：
-
-```bash
-python3 sim/scripts/generate_sim_assets.py
-```
 
 ---
 

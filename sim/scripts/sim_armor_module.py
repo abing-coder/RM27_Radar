@@ -133,19 +133,6 @@ DOT_MATRIX_GLYPHS_16X16: Dict[str, List[str]] = {
 }
 
 
-def default_basic_armor_mounts(config: Optional[ArmorModuleConfig] = None) -> List[ArmorMountSpec]:
-    """Return S120-S130 compliant mounts on the standard basic 0.63x0.55 m bumper frame."""
-    cfg = config or ArmorModuleConfig()
-    # Recessed inside bumper_ring (half_x=0.315, half_y=0.275) even with 15 deg tilt:
-    # protrusion along normal side = plate_h/2 * sin(15deg) + plate_d/2 * cos(15deg) ~ 0.0162 + 0.0106 = 0.0268m
-    return [
-        ArmorMountSpec("front", 0.285, 0.0, 0.165, 0.0, cfg.pitch_rad, 0.0, "+X"),
-        ArmorMountSpec("back", -0.285, 0.0, 0.165, math.pi, cfg.pitch_rad, 0.0, "-X"),
-        ArmorMountSpec("left", 0.0, 0.245, 0.165, math.pi / 2.0, cfg.pitch_rad, 0.0, "+Y"),
-        ArmorMountSpec("right", 0.0, -0.245, 0.165, -math.pi / 2.0, cfg.pitch_rad, 0.0, "-Y"),
-    ]
-
-
 def _rot_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:
     cr, sr = math.cos(roll), math.sin(roll)
     cp, sp = math.cos(pitch), math.sin(pitch)
@@ -467,55 +454,12 @@ def build_armor_assembly_xml(
     mode: str = "dotmatrix",
     config: Optional[ArmorModuleConfig] = None,
 ) -> str:
-    """Generate SDF <visual> elements for all 4 armor modules attached to a robot chassis link.
-
-    Modes:
-      - 'angle15': S120 real-size 0.140x0.125 plate @ -15 deg with legacy RM/ArmorNum{N} sticker (size/mount ablation)
-      - 'dotmatrix': V2+ RM27 S120-S130 real-size 0.140x0.125 small armor with RM27/DotMatrixNum{N} & support bracket
-    """
+    """Generate SDF <visual> elements for all 4 S120-S130 dot-matrix armor modules."""
     cfg = config or ArmorModuleConfig()
-    if mode not in ("angle15", "dotmatrix"):
-        raise ValueError(f"Unsupported armor assembly mode {mode!r}")
+    if mode != "dotmatrix":
+        raise ValueError(f"Unsupported armor assembly mode {mode!r}; only 'dotmatrix' is retained")
 
     parts: List[str] = []
-    if mode == "angle15":
-        light_mat = "RM/RedLightBar" if team == "red" else "RM/BlueLightBar"
-        sticker_mat = f"RM/ArmorNum{number}"
-        for m in mounts:
-            R = _rot_matrix(m.roll, m.pitch, m.yaw)
-
-            def off(lx: float, ly: float, lz: float) -> Tuple[float, float, float]:
-                w = R @ np.array([lx, ly, lz], dtype=np.float64) + np.array([m.cx, m.cy, m.cz])
-                return float(w[0]), float(w[1]), float(w[2])
-
-            bx, by, bz = off(0.0, 0.0, 0.0)
-            sx, sy, sz = off(cfg.plate_d * 0.5 + 0.0008, 0.0, 0.0)
-            l1x, l1y, l1z = off(cfg.plate_d * 0.5 + 0.002, -cfg.light_bar_offset_y, 0.0)
-            l2x, l2y, l2z = off(cfg.plate_d * 0.5 + 0.002, cfg.light_bar_offset_y, 0.0)
-            parts.append(
-                f"""      <visual name="armor_{m.name}_plate">
-        <pose>{bx:.4f} {by:.4f} {bz:.4f} {m.roll:.4f} {m.pitch:.6f} {m.yaw:.4f}</pose>
-        <geometry><box><size>{cfg.plate_d:.3f} {cfg.plate_w:.3f} {cfg.plate_h:.3f}</size></box></geometry>
-        <material><script><uri>model://rm_field/materials/scripts</uri><name>RM/ArmorBody</name></script></material>
-      </visual>
-      <visual name="armor_{m.name}_sticker">
-        <pose>{sx:.4f} {sy:.4f} {sz:.4f} {m.roll:.4f} {m.pitch:.6f} {m.yaw:.4f}</pose>
-        <geometry><mesh><uri>model://rm_field/meshes/armor_face.dae</uri><scale>1 {cfg.screen_w:.3f} {cfg.screen_h:.3f}</scale></mesh></geometry>
-        <material><script><uri>model://rm_field/materials/scripts</uri><uri>model://rm_field/materials/textures</uri><name>{sticker_mat}</name></script></material>
-      </visual>
-      <visual name="armor_{m.name}_light_l">
-        <pose>{l1x:.4f} {l1y:.4f} {l1z:.4f} {m.roll:.4f} {m.pitch:.6f} {m.yaw:.4f}</pose>
-        <geometry><box><size>{cfg.light_bar_d:.3f} {cfg.light_bar_w:.3f} {cfg.light_bar_h:.3f}</size></box></geometry>
-        <material><script><uri>model://rm_field/materials/scripts</uri><name>{light_mat}</name></script></material>
-      </visual>
-      <visual name="armor_{m.name}_light_r">
-        <pose>{l2x:.4f} {l2y:.4f} {l2z:.4f} {m.roll:.4f} {m.pitch:.6f} {m.yaw:.4f}</pose>
-        <geometry><box><size>{cfg.light_bar_d:.3f} {cfg.light_bar_w:.3f} {cfg.light_bar_h:.3f}</size></box></geometry>
-        <material><script><uri>model://rm_field/materials/scripts</uri><name>{light_mat}</name></script></material>
-      </visual>"""
-            )
-        return "\n".join(parts)
-
     light_mat = "RM27/RedLightBar" if team == "red" else "RM27/BlueLightBar"
     sticker_mat = f"RM27/DotMatrixNum{number}"
     mat_uris = "<uri>model://rm27_armor_assets/materials/scripts</uri><uri>model://rm27_armor_assets/materials/textures</uri>"

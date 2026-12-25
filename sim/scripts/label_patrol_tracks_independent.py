@@ -343,7 +343,7 @@ def label_frame_tracks_independent(
     min_iou: float = 0.12,
     ambig_iou_ratio: float = 0.45,
     ambig_center_dist_px: float = 24.0,
-    robot_profile: str = "basic",
+    robot_profile: str = "shared_2026",
     asset_cache_dir: Optional[Path] = None,
     pedestal_boxes: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, int]]:
@@ -533,8 +533,8 @@ def label_patrol_sequence(
     side: Optional[str] = None,
     summary_json: Optional[Path] = None,
     max_dt_ms: float = 120.0,
-    robot_profile: str = "basic",
-    camera_profile: str = "legacy_4p3m",
+    robot_profile: str = "shared_2026",
+    camera_profile: str = "rm27_s98_hd_offset",
     asset_cache_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Generate independent per-frame track labels JSONL for a patrol sequence."""
@@ -645,8 +645,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--side", default=None, help="Camera side B or R (auto-inferred from diag if omitted)")
     parser.add_argument("--summary-json", type=Path, default=None)
     parser.add_argument("--max-dt-ms", type=float, default=120.0)
-    parser.add_argument("--robot-profile", default="basic", choices=rp.list_robot_profiles())
-    parser.add_argument("--camera-profile", default="legacy_4p3m", choices=scp.list_camera_profiles())
+    parser.add_argument("--robot-profile", default="shared_2026", choices=rp.list_robot_profiles())
+    parser.add_argument("--camera-profile", default="rm27_s98_hd_offset", choices=scp.list_camera_profiles())
     parser.add_argument("--asset-cache-dir", type=Path, default=None)
     args = parser.parse_args(argv)
 

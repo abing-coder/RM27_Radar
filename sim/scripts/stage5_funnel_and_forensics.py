@@ -13,6 +13,7 @@ import json
 import math
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -35,9 +36,21 @@ import eval_e2_projection as e2  # noqa: E402
 import generate_sim_assets as gsa  # noqa: E402
 import label_patrol_tracks_independent as lpt  # noqa: E402
 import robot_profiles as rp  # noqa: E402
-import run_stage4_ablation as rsa  # noqa: E402
 import sim_camera_profiles as scp  # noqa: E402
 import stage4_visibility_eval as sve  # noqa: E402
+
+
+def _stop_process_group(proc: subprocess.Popen[Any]) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        proc.wait(timeout=8.0)
+    except Exception:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except Exception:
+            pass
 
 
 def _safe_ratio(num: int, den: int) -> Optional[float]:
@@ -70,7 +83,7 @@ def _make_vis_scene(side: str, camera_profile: str, field_scene: Any, *, has_com
         armor_width_m=0.14,
         armor_height_m=0.125,
     )
-    geom_by_role = {r: rp.get_robot_geometry_spec("cad", r) for r in ("1", "3", "4", "7")}
+    geom_by_role = {r: rp.get_robot_geometry_spec("shared_2026", r) for r in ("1", "3", "4", "7")}
     return vis_scene, geom_by_role
 
 
@@ -626,11 +639,11 @@ def cmd_color_swap(args: argparse.Namespace) -> None:
         (rdir / "worlds").mkdir(parents=True, exist_ok=True)
         (rdir / "models").mkdir(parents=True, exist_ok=True)
         gsa.write_worlds(
-            scene_name="rules_2027_8car",
+            scene_name="match_2027",
             output_dir=rdir / "worlds",
-            camera_profile="rm27_s98",
+            camera_profile="rm27_s98_hd_offset",
             lighting_profile="realistic",
-            robot_profile="cad_mat",
+            robot_profile="shared_2026",
             models_out_dir=rdir / "models",
         )
         side_key = "blue" if side == "B" else "red"
@@ -653,9 +666,9 @@ def cmd_color_swap(args: argparse.Namespace) -> None:
             "--side", side,
             "--freeze",
             "--headless",
-            "--scene", "rules_2027_8car",
-            "--robot-profile", "cad_mat",
-            "--camera-profile", "rm27_s98",
+            "--scene", "match_2027",
+            "--robot-profile", "shared_2026",
+            "--camera-profile", "rm27_s98_hd_offset",
             "--lighting-profile", "realistic",
             "--world-file", str(wfile),
             "--run-dir", str(rdir),
@@ -681,14 +694,14 @@ def cmd_color_swap(args: argparse.Namespace) -> None:
                             break
                     time.sleep(0.5)
             finally:
-                rsa._stop_process_group(proc)
+                _stop_process_group(proc)
                 time.sleep(1.5)
 
         ev = sve.evaluate_run_v2(
             vdir,
             side=side,
-            robot_profile="cad_mat",
-            camera_profile="rm27_s98",
+            robot_profile="shared_2026",
+            camera_profile="rm27_s98_hd_offset",
             field_audit=field_audit,
             field_scene=field_scene,
             g2_bundle=g2_bundle,

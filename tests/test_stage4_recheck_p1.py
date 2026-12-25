@@ -19,11 +19,11 @@ import stage4_visibility_eval as sve  # noqa: E402
 
 
 def _cam_b() -> e2.PinholeCameraModel:
-    return e2.PinholeCameraModel.from_profile("rm27_s98", "B")
+    return e2.PinholeCameraModel.from_profile("rm27_s98_hd", "B")
 
 
 def _geoms() -> dict[str, rp.RobotGeometrySpec]:
-    return {r: rp.get_robot_geometry_spec("basic", r) for r in ("1", "3", "4", "7")}
+    return {r: rp.get_robot_geometry_spec("shared_2026", r) for r in ("1", "3", "4", "7")}
 
 
 def _world_to_ref(wx: float, wy: float, wz: float = 0.0, yaw: float = 0.0) -> dict:
@@ -80,7 +80,7 @@ def test_p1_wall_pedestal_and_robot_occlusion_detection() -> None:
     # Place blocker closer to camera along line from cam_pos to (4.0, 0.0, 0.25)
     t = 0.78
     p_blk = cam_pos + t * (np.array([4.0, 0.0, 0.25]) - cam_pos)
-    blk_geom = rp.get_robot_geometry_spec("basic", "1")
+    blk_geom = rp.get_robot_geometry_spec("shared_2026", "1")
     gt_pair = {
         "B3": _world_to_ref(4.0, 0.0, 0.0, math.pi),
         "B1": _world_to_ref(float(p_blk[0]), float(p_blk[1]), max(0.0, float(p_blk[2] - 0.25)), math.pi),
@@ -177,7 +177,7 @@ def test_p1_alignment_ledger_and_wrong_id_unqueried_stale_hold(tmp_path: Path) -
     ]
     (run_dir / "eval.jsonl").write_text("\n".join(json.dumps(x) for x in eval_rows) + "\n", encoding="utf-8")
 
-    res = sve.evaluate_run_v2(run_dir, side="B", robot_profile="basic", camera_profile="rm27_s98")
+    res = sve.evaluate_run_v2(run_dir, side="B", robot_profile="shared_2026", camera_profile="rm27_s98_hd")
     al = res["alignment"]
     assert al["diag_frames"] == 2
     assert al["eval_frames"] == 2

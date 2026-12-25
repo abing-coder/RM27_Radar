@@ -61,9 +61,6 @@ RadarVisionPipeline::RadarVisionPipeline(const RadarConfig& cfg)
   car_detector_.set_same_device_contention(contention);
   armor_detector_.set_same_device_contention(contention);
   // Official 2027 radar roster (R/B x 1, 3, 4, 7) strictly enforced at IdentityManager layer
-  if (!cfg.sim_dotmatrix_dir.empty()) {
-    sim_reader_ = std::make_unique<SimDotMatrix>(cfg.sim_dotmatrix_dir);
-  }
   auto names = filter_official_roster_names(armor_detector_.class_names());
   IdentityOptions id_opts;
   id_opts.require_fresh_evidence_for_confirm = cfg.identity.require_fresh_evidence_for_confirm;
@@ -132,7 +129,7 @@ RadarVisionPipeline::RadarVisionPipeline(const RadarConfig& cfg)
     (void)sname;
     slot.world_filter.configure(pft, cfg.position_filter.window_size);
   }
-  if (!sim_reader_ && parse_digit_verify_mode(cfg.digit_verifier.mode) != DigitVerifyMode::OFF &&
+  if (parse_digit_verify_mode(cfg.digit_verifier.mode) != DigitVerifyMode::OFF &&
       !cfg.digit_verifier.model_path.empty()) {
     try {
       digit_verifier_ = std::make_shared<OpenVinoDigitVerifier>(
@@ -165,8 +162,6 @@ void RadarVisionPipeline::reset_tracking_state() {
     identity_->reset();
   }
   color_memories_.clear();
-  sim_plate_tracks_.clear();
-  next_plate_track_id_ = 1;
   blind_progress_.clear();
   map_trails_.clear();
   roi_scheduler_.reset();
@@ -247,11 +242,8 @@ std::optional<Point2d> RadarVisionPipeline::blind_point(const std::string& name,
 std::vector<CarDetection> RadarVisionPipeline::detect_cars(const cv::Mat& frame, double* out_car_ms) {
   using Clock = std::chrono::steady_clock;
   const auto t0 = Clock::now();
-  std::vector<CarDetection> dets;
-  if (!sim_reader_) {
-    dets = car_detector_.detect(frame, static_cast<float>(cfg_.vehicle_tracker.low_confidence),
-                                0.50f, 14);
-  }
+  std::vector<CarDetection> dets = car_detector_.detect(
+      frame, static_cast<float>(cfg_.vehicle_tracker.low_confidence), 0.50f, 14);
   const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
   if (out_car_ms) *out_car_ms = ms;
   return dets;
@@ -279,33 +271,9 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
 
   std::vector<CarDetection> car_dets = input_car_dets;
   std::vector<VehicleTrack*> tracks;
-  std::map<int, ArmorDetection> plates;
-  if (sim_reader_) {
-    // A plate can move several plate widths between HD frames. Associate by
-    // decoded color + digit, not by the car detector's box overlap gate.
-    std::map<std::string, ArmorDetection> best;
-    for (const auto& p : sim_reader_->read(frame)) {
-      if (p.confidence > best[p.class_name].confidence) best[p.class_name] = p;
-    }
-    for (const auto& [name, plate] : best) {
-      auto& tr = sim_plate_tracks_[name];
-      if (tr.track_id < 0 || timestamp - tr.last_seen_time > cfg_.vehicle_tracker.remove_seconds) {
-        tr = VehicleTrack{};
-        tr.track_id = next_plate_track_id_++;
-      } else {
-        ++tr.hits;
-      }
-      tr.state = tr.hits >= cfg_.vehicle_tracker.confirm_hits ? TrackState::CONFIRMED : TrackState::TENTATIVE;
-      tr.last_seen_time = tr.last_update_time = timestamp;
-      tr.last_detection_box = plate.box;
-      tr.confidence = plate.confidence;
-      tracks.push_back(&tr);
-      plates.emplace(tr.track_id, plate);
-    }
-  }
   // The shared CAD detector is trained on one outward-facing plate per car.
   // Check team before geometric assignment and reuse the batch for identity.
-  const bool use_plate_team = !sim_reader_ && cfg_.vehicle_tracker.associate_plate_team;
+  const bool use_plate_team = cfg_.vehicle_tracker.associate_plate_team;
   const bool fused = use_plate_team && cfg_.point_source == "shared_fused";
   const bool current_measurement = fused || cfg_.point_source == "shared_crown";
   std::vector<ProjectionDetail> projected_batch;
@@ -394,7 +362,7 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
       projected_batch.push_back(position);
     }
   }
-  if (!sim_reader_) tracks = tracker_.update(car_dets, timestamp);
+  tracks = tracker_.update(car_dets, timestamp);
 
   std::vector<std::pair<int, Box>> armor_query_boxes;
   std::map<int, ProjectionDetail> proj_by_tid;
@@ -417,7 +385,7 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
       continue;
     }
     const bool regular_query =
-        sim_reader_ || use_plate_team || refresh_interval <= 1 ||
+        use_plate_team || refresh_interval <= 1 ||
         !identity_->has_confirmed_identity(tr->track_id) ||
         ((frame_index_ + tr->track_id) % refresh_interval == 0);
     const bool prio_query = !regular_query && tr->reacq_unverified && prio_used < prio_budget;
@@ -432,12 +400,7 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
 
   std::vector<RoiTransform> transforms;
   std::vector<std::vector<ArmorDetection>> armor_dets;
-  if (sim_reader_) {
-    for (const auto& [tid, box] : armor_query_boxes) {
-      transforms.push_back({tid, box});
-      armor_dets.push_back({plates.at(tid)});
-    }
-  } else if (use_plate_team) {
+  if (use_plate_team) {
     for (const auto* tr : tracks) {
       if (!tr->observed || tr->plate_request < 0) continue;
       if (static_cast<size_t>(tr->plate_request) >= batch_transforms.size()) {
@@ -541,7 +504,7 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
 
   std::map<int, bool> std_plate_compat_by_tid;
   std::map<int, std::string> std_plate_reason_by_tid;
-  if (!sim_reader_ && !use_plate_team && use_assoc && !transforms.empty()) {
+  if (!use_plate_team && use_assoc && !transforms.empty()) {
     std::vector<Box> cboxes;
     std::vector<int> tids;
     cboxes.reserve(transforms.size());
@@ -659,11 +622,7 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
       std::string resolved_label = model_label;
       bool used_hold = false;
       bool committed = true;
-      if (sim_reader_) {
-        // The reader already requires two bars of one color. The vehicle
-        // color memory assumes overlapping whole-car boxes between frames.
-        committed = !lev.color || lev.color == model_label.front();
-      } else if (!dv_suppress && cfg_.vehicle_color.enabled) {
+      if (!dv_suppress && cfg_.vehicle_color.enabled) {
         std::tie(resolved_label, used_hold, committed) = mem_it->second.resolve(
             model_label,
             lev.color,
@@ -928,7 +887,7 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
       continue;
     }
     if (tr) {
-      if (!sim_reader_) tout.car_box = tr->measurement_box();
+      tout.car_box = tr->measurement_box();
       tout.armor_box = tr->last_armor_box;
       if (collect_trace && tout.state != TargetState::MISSING) {
         target_by_tid[tr->track_id] = {name, tout};
@@ -1069,14 +1028,6 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
       char label_buf[96];
       std::snprintf(label_buf, sizeof(label_buf), "T%d %s %s %.2f",
                     tr->track_id, id_str.c_str(), track_state_str(tr->state), tr->confidence);
-      if (sim_reader_) {
-        cv::Point anchor(static_cast<int>(mbox.x1), std::max(32, static_cast<int>(mbox.y1) - 9));
-        cv::putText(out.annotated_camera, id_str, anchor, cv::FONT_HERSHEY_SIMPLEX, 1.1,
-                    cv::Scalar::all(0), 7, cv::LINE_AA);
-        cv::putText(out.annotated_camera, id_str, anchor, cv::FONT_HERSHEY_SIMPLEX, 1.1,
-                    col, 3, cv::LINE_AA);
-        continue;
-      }
       cv::putText(out.annotated_camera, label_buf,
                   cv::Point(static_cast<int>(mbox.x1), std::max(18, static_cast<int>(mbox.y1) - 7)),
                   cv::FONT_HERSHEY_SIMPLEX, 0.55, col, 2);

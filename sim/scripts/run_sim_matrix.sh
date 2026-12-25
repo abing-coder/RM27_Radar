@@ -58,11 +58,7 @@ run_one() {
   else
     args+=(--scene "$scene")
   fi
-  if [[ "$loc" == "repo_default" ]]; then
-    args+=(--robot-profile "$robot" --camera-profile "$cam")
-  else
-    args+=(--shared-neural --sim-localization "$loc" --camera-profile "$cam")
-  fi
+  args+=(--sim-localization "$loc" --camera-profile "$cam")
   if [[ "$keep_jpg" != "1" ]]; then
     args+=(--sim-diag-no-jpg)
   fi

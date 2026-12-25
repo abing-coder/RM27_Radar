@@ -44,7 +44,7 @@ def score(frames, rows, geom):
         raise ValueError("Missing diagnostic frames")
     stats = {key: Counter() for key in LABELS}
     for seq, (frame, row) in enumerate(zip(frames, rows), 1):
-        if frame["proc_seq"] != seq or frame.get("detector") == "sim_dotmatrix":
+        if frame["proc_seq"] != seq:
             raise ValueError("Expected consecutive neural inference frames")
         objects = list(project(row, geom))
         for _, _, label in objects:

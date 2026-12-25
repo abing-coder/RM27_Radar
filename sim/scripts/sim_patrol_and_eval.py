@@ -25,8 +25,6 @@ from typing import Any, Dict, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sim_eval import (  # noqa: E402
-    EXPECTED_MODELS,
-    PATROL_ROUTES,
     EvalConfig,
     InFlightRequestTracker,
     SimClockTracker,
@@ -62,7 +60,6 @@ except ImportError:  # pragma: no cover - minimal stub environments
     HistoryPolicy = None  # type: ignore[assignment]
 
 __all__ = [
-    "PATROL_ROUTES",
     "sample_closed_route",
     "world_to_referee_cm",
     "SimPatrolAndEvalNode",
@@ -109,19 +106,11 @@ class SimPatrolAndEvalNode(Node):
         self.rate_hz = max(1.0, float(args.rate))
         self.gt_rate_hz = max(0.5, float(args.gt_rate))
         self.eval_topic = str(getattr(args, "eval_topic", "") or "").strip()
-        self.scene_name = str(getattr(args, "scene", "legacy") or "legacy").strip()
+        self.scene_name = str(getattr(args, "scene", "match_2027") or "match_2027").strip()
         scene_file_raw = str(getattr(args, "scene_file", "") or "").strip()
         self.scene_file = Path(scene_file_raw) if scene_file_raw else None
-        self.scene_specs = (
-            get_scene(self.scene_name, self.scene_file)
-            if (self.scene_name != "legacy" or self.scene_file is not None)
-            else None
-        )
-        self.expected_models = (
-            scene_expected_models(self.scene_specs)
-            if self.scene_specs is not None
-            else dict(EXPECTED_MODELS)
-        )
+        self.scene_specs = get_scene(self.scene_name, self.scene_file)
+        self.expected_models = scene_expected_models(self.scene_specs)
 
         self.lock = threading.Lock()
         self.clock_tracker = SimClockTracker()
@@ -382,62 +371,33 @@ class SimPatrolAndEvalNode(Node):
                 self.sim_elapsed += dt
                 elapsed = self.sim_elapsed
 
-                if self.scene_specs is not None:
-                    for model_name, spec in self.scene_specs.items():
-                        generation = self.write_tracker.issue(model_name, now)
-                        if generation is None:
-                            continue
-                        x, y, z, roll, pitch, yaw = sample_robot_pose(spec, elapsed)
-                        req = SetEntityState.Request()
-                        state = EntityState()
-                        state.name = model_name
-                        state.reference_frame = "world"
-                        state.pose.position.x = x
-                        state.pose.position.y = y
-                        state.pose.position.z = z
-                        state.pose.orientation = pose_rpy_to_quat(roll, pitch, yaw)
-                        req.state = state
-                        to_dispatch.append((model_name, generation, req))
-                        if self._timing_trace_fh is not None:
-                            self._emit_trace({
-                                "kind": "cmd_issue",
-                                "model": model_name,
-                                "gen": generation,
-                                "epoch": req_epoch,
-                                "sim_elapsed": round(elapsed, 6),
-                                "clock_ns": self.clock_tracker.last_stamp_ns,
-                                "arc_s": round(elapsed * float(spec.speed_mps), 6),
-                                "xyz": [round(x, 4), round(y, 4), round(z, 4)],
-                                "mono_s": round(now, 6),
-                            })
-                else:
-                    for model_name, (_target, waypoints, speed) in PATROL_ROUTES.items():
-                        generation = self.write_tracker.issue(model_name, now)
-                        if generation is None:
-                            continue
-                        x, y, z, yaw = sample_closed_route(waypoints, speed, elapsed)
-                        req = SetEntityState.Request()
-                        state = EntityState()
-                        state.name = model_name
-                        state.reference_frame = "world"
-                        state.pose.position.x = x
-                        state.pose.position.y = y
-                        state.pose.position.z = z
-                        state.pose.orientation = yaw_to_quat(yaw)
-                        req.state = state
-                        to_dispatch.append((model_name, generation, req))
-                        if self._timing_trace_fh is not None:
-                            self._emit_trace({
-                                "kind": "cmd_issue",
-                                "model": model_name,
-                                "gen": generation,
-                                "epoch": req_epoch,
-                                "sim_elapsed": round(elapsed, 6),
-                                "clock_ns": self.clock_tracker.last_stamp_ns,
-                                "arc_s": round(elapsed * float(spec.speed_mps), 6),
-                                "xyz": [round(x, 4), round(y, 4), round(z, 4)],
-                                "mono_s": round(now, 6),
-                            })
+                for model_name, spec in self.scene_specs.items():
+                    generation = self.write_tracker.issue(model_name, now)
+                    if generation is None:
+                        continue
+                    x, y, z, roll, pitch, yaw = sample_robot_pose(spec, elapsed)
+                    req = SetEntityState.Request()
+                    state = EntityState()
+                    state.name = model_name
+                    state.reference_frame = "world"
+                    state.pose.position.x = x
+                    state.pose.position.y = y
+                    state.pose.position.z = z
+                    state.pose.orientation = pose_rpy_to_quat(roll, pitch, yaw)
+                    req.state = state
+                    to_dispatch.append((model_name, generation, req))
+                    if self._timing_trace_fh is not None:
+                        self._emit_trace({
+                            "kind": "cmd_issue",
+                            "model": model_name,
+                            "gen": generation,
+                            "epoch": req_epoch,
+                            "sim_elapsed": round(elapsed, 6),
+                            "clock_ns": self.clock_tracker.last_stamp_ns,
+                            "arc_s": round(elapsed * float(spec.speed_mps), 6),
+                            "xyz": [round(x, 4), round(y, 4), round(z, 4)],
+                            "mono_s": round(now, 6),
+                        })
 
         self._cancel_expired(expired)
         if client is not None and to_dispatch:
@@ -714,7 +674,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--motion-source", default="", help="阶段 B 运动驱动来源标注（可选）")
     p.add_argument("--max-align-dt-ms", type=float, default=80.0, help="阶段 B 真值括号最大邻近时间差 ms")
     p.add_argument("--pending-wait-s", type=float, default=0.6, help="阶段 B 图像先于真值等待上限 s")
-    p.add_argument("--scene", default="legacy", choices=sorted(sim_scenes.BUILTIN_SCENES), help="巡逻与出生场景名")
+    p.add_argument("--scene", default="match_2027", choices=sorted(sim_scenes.BUILTIN_SCENES), help="巡逻与出生场景名")
     p.add_argument("--scene-file", default="", help="可选共享 scene.json 路径（覆盖 --scene）")
     p.add_argument("--run-id", default=f"run-{os.getpid()}", help="本次运行标识（用于去重键）")
     return p

@@ -13,6 +13,18 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import audit_field_terrain as aft  # noqa: E402
 import eval_e2_projection as e2  # noqa: E402
+import sim_camera_profiles as scp  # noqa: E402
+
+
+def _hd_h_pair(side: str) -> np.ndarray:
+    prof = scp.get_camera_profile("rm27_s98_hd_offset")
+    return np.stack(
+        [
+            scp.compute_homography_for_profile(prof, side, z_plane=0.0),
+            scp.compute_homography_for_profile(prof, side, z_plane=0.30),
+        ],
+        axis=0,
+    )
 
 
 def test_e2_camera_and_referee_coordinate_roundtrip() -> None:
@@ -26,7 +38,7 @@ def test_e2_camera_and_referee_coordinate_roundtrip() -> None:
             assert abs(wx2 - wx) < 1e-9
             assert abs(wy2 - wy) < 1e-9
 
-            g0 = e2.Homography2LayerProjector(side)
+            g0 = e2.Homography2LayerProjector(side, h_pair=_hd_h_pair(side))
             res = g0.project(uv[0], uv[1])
             assert res.ok
             assert res.referee_xy_cm is not None
@@ -123,7 +135,7 @@ def test_e2_recorded_boxes_err_cm_mutation_invariant(tmp_path: Path) -> None:
     )
 
     cam_r = PinholeCameraModel.from_gazebo_side("R")
-    g0 = Homography2LayerProjector("R")
+    g0 = Homography2LayerProjector("R", h_pair=_hd_h_pair("R"))
     audit = aft.FieldCollisionAudit(aft.OFFICIAL_MODEL_DIR, aft.BLUE_WORLD_PATH)
     g1 = LocalTerrainPlanesProjector(cam_r, audit=audit)
     g2 = _make_g2_or_stub(cam_r, audit, g1)
@@ -236,7 +248,7 @@ def test_e2_missing_inputs_not_run_status_and_cli_fails(tmp_path: Path) -> None:
     )
 
     cam = PinholeCameraModel.from_gazebo_side("R")
-    g0 = Homography2LayerProjector("R")
+    g0 = Homography2LayerProjector("R", h_pair=_hd_h_pair("R"))
     audit = aft.FieldCollisionAudit(aft.OFFICIAL_MODEL_DIR, aft.BLUE_WORLD_PATH)
     g1 = LocalTerrainPlanesProjector(cam, audit=audit)
     g2 = _make_g2_or_stub(cam, audit, g1)

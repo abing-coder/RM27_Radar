@@ -123,9 +123,6 @@ void draw_hud_overlay(cv::Mat& img,
   std::snprintf(buf, sizeof(buf), "RM27 Radar C++ | Side: %c | Mode: %s | OV: %s | %s%s",
                 cfg.side, cfg.camera_mode.c_str(), ov_label.c_str(),
                 schedule_mode.c_str(), paused ? " [PAUSED]" : "");
-  if (!cfg.sim_dotmatrix_dir.empty()) {
-    std::snprintf(buf, sizeof(buf), "SIM ONLY | Side %c | Optical dot-matrix reader", cfg.side);
-  }
   lines.push_back({buf, cv::Scalar(0, 225, 255), 0.54 * s, std::max(1, static_cast<int>(std::round(1.5 * s)))});
 
   if (source_frame_idx >= 0) {
@@ -431,7 +428,6 @@ int main(int argc, char** argv) {
   std::string preview_dir;
   std::string sim_eval_topic;
   std::string sim_run_id;
-  std::string sim_dotmatrix_dir;
   std::string sim_diag_dir;
   std::string diag_jsonl_path;
 
@@ -461,7 +457,6 @@ int main(int argc, char** argv) {
     else if (arg == "--preview-dir" && i + 1 < argc) preview_dir = argv[++i];
     else if (arg == "--sim-eval-topic" && i + 1 < argc) sim_eval_topic = argv[++i];
     else if (arg == "--sim-run-id" && i + 1 < argc) sim_run_id = argv[++i];
-    else if (arg == "--sim-dotmatrix-dir" && i + 1 < argc) sim_dotmatrix_dir = argv[++i];
     else if (arg == "--sim-diag-dir" && i + 1 < argc) sim_diag_dir = argv[++i];
     else if (arg == "--diag-jsonl" && i + 1 < argc) diag_jsonl_path = argv[++i];
     else if (arg == "--debug-delay-ms" && i + 1 < argc) debug_delay_ms = std::max(0, std::stoi(argv[++i]));
@@ -528,19 +523,6 @@ int main(int argc, char** argv) {
     if (cli_loop >= 0) cfg.test_loop = (cli_loop != 0);
     if (!sim_eval_topic.empty()) cfg.sim_eval_topic = sim_eval_topic;
     if (!sim_run_id.empty()) cfg.sim_run_id = sim_run_id;
-    if (!sim_dotmatrix_dir.empty()) {
-      if (cfg.camera_mode != "ros2" || sim_eval_topic.empty()) {
-        throw std::runtime_error("Synthetic dot-matrix reader requires ROS2 simulation evaluation");
-      }
-      cfg.sim_dotmatrix_dir = sim_dotmatrix_dir;
-      cfg.car_y_ratio = 0.5 + 100.0 / 125.0;
-      cfg.point_source = "sim_plate_anchor";
-      std::cout << "[SIM ONLY] Tracking optical dot-matrix plates. OpenVINO inference disabled.\n";
-      if (cfg.schedule_mode == "pipeline") {
-        std::cout << "[Schedule] sim_dotmatrix mode falls back to serial.\n";
-        cfg.schedule_mode = "serial";
-      }
-    }
 
     const bool publish_disabled = (cfg.referee_transport == "disabled");
     radar::RadarVisionPipeline pipeline(cfg);
@@ -951,10 +933,6 @@ int main(int argc, char** argv) {
             {"serialization_blocked_counts", radar::count_serialization_blocked_targets(res)},
             {"targets", std::move(diag_targets)},
         };
-        if (!cfg.sim_dotmatrix_dir.empty()) {
-          row["detector"] = "sim_dotmatrix";
-          row["track_box_kind"] = "armor_plate";
-        }
         diag_jsonl << row.dump() << "\n";
         diag_jsonl.flush();
         prev_diag_write_wall_ms = (steady_now_sec() - diag_t0) * 1000.0;

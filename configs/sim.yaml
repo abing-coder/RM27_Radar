@@ -80,8 +80,8 @@ vehicle_color_hold:
 paths:
   test_img: 'assets/test_images/test_image.jpg'
   calibration:
-    red: 'sim/calibration/arrays_sim_red.npy'
-    blue: 'sim/calibration/arrays_sim_blue.npy'
+    red: ''
+    blue: ''
   map_presets:
     '2027':
       red: 'assets/maps/2027/red.jpg'

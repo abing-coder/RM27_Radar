@@ -58,28 +58,24 @@ def test_stl_loader_and_rpy_raycast(tmp_path: Path) -> None:
     assert hits[0]["normal_z"] > 0.9
 
 
-def test_official_r3_b3_vertical_profile_and_six_route_audit() -> None:
-    """Audit real official SDF/STL meshes and reproduce R3/B3 platform overlap and 6-route completeness."""
-    report = aft.audit_all(step_m=0.25)
+def test_official_r3_b3_vertical_profile_and_eight_route_audit() -> None:
+    """Audit real official SDF/STL meshes against match_2027 8-car shared_2026 routes."""
+    report = aft.audit_all(step_m=0.25, scene="match_2027", robot_profile="shared_2026")
     assert report["mesh_count"] == 81
-    assert len(report["spawns"]) == 6
-    assert len(report["routes"]) == 6
+    assert len(report["spawns"]) == 8
+    assert len(report["routes"]) == 8
+    assert report["all_passed"] is True
 
-    r3_hits = report["profiles"]["R3_spawn"]["center_hits"]
-    b3_hits = report["profiles"]["B3_spawn"]["center_hits"]
-    # Both R3 (-3.2, 2.6) and B3 (3.2, -2.6) intersect upper slab 0_1_1_11.stl around +0.231 m
-    # and floor slab 0_1_1_2.stl around -0.069 m.
-    r3_upward_meshes = {h["mesh"]: h["z_m"] for h in r3_hits if h["normal_z"] > 0.5}
-    b3_upward_meshes = {h["mesh"]: h["z_m"] for h in b3_hits if h["normal_z"] > 0.5}
-    assert "0_1_1_11.stl" in r3_upward_meshes
-    assert abs(r3_upward_meshes["0_1_1_11.stl"] - 0.230917) < 0.002
-    assert "0_1_1_2.stl" in r3_upward_meshes
-    assert "0_1_1_11.stl" in b3_upward_meshes
-    assert abs(b3_upward_meshes["0_1_1_11.stl"] - 0.230917) < 0.002
+    # Verify official CAD upper slab (0_1_1_11.stl @ ~+0.231 m) and floor slab (0_1_1_2.stl @ ~-0.069 m) directly
+    eng = aft.FieldCollisionAudit()
+    for wx, wy in ((-3.2, 2.6), (3.2, -2.6)):
+        upward = {h["mesh"]: h["z_m"] for h in eng.vertical_hits(wx, wy) if h["normal_z"] > 0.5}
+        assert "0_1_1_11.stl" in upward
+        assert abs(upward["0_1_1_11.stl"] - 0.230917) < 0.002
+        assert "0_1_1_2.stl" in upward
 
     routes_by_target = {r["target"]: r for r in report["routes"]}
-    assert set(routes_by_target) == {"R1", "R3", "R4", "B1", "B3", "B4"}
-    assert routes_by_target["R3"]["mask_layer_mismatch_samples"] > 0
+    assert set(routes_by_target) == {"R1", "R3", "R4", "R7", "B1", "B3", "B4", "B7"}
     assert routes_by_target["R4"]["overhead_multi_hit_samples"] == 0
 
 
@@ -104,25 +100,15 @@ def _make_closed_box(x0: float, x1: float, y0: float, y1: float, z0: float, z1: 
 
 
 def test_stage_c2_legacy_solid_occupancy_wheel_and_naive_lift_failures() -> None:
-    """Old audit missed buried R3 spawn, wheel-only cad_8 intrusion, R1 mound hit, and failed naive z-lifts."""
-    spawns_report = aft.audit_all(step_m=0.10)
-    by_target = {row["target"]: row for row in spawns_report["spawns"]}
-
-    # 1. R3/B3 legacy spawns sit inside solid cad_8 slab -> must report solid_occupied & >200 mm penetration (not 0 mm)
-    assert by_target["R3"]["status"] == "solid_occupied"
-    assert by_target["R3"]["max_penetration_mm"] > 200.0
-    assert by_target["B3"]["status"] == "solid_occupied"
-    assert by_target["B3"]["max_penetration_mm"] > 200.0
-
-    # 2. Route checks must track wheel-only intrusions and R1/B1 cad_69/cad_70 mound hits
-    routes_by_target = {r["target"]: r for r in spawns_report["routes"]}
-    assert routes_by_target["R3"]["wheel_only_solid_samples"] > 0
-    assert routes_by_target["B3"]["wheel_only_solid_samples"] > 0
-    assert routes_by_target["R1"]["penetration_samples"] > 0
-    assert routes_by_target["B1"]["penetration_samples"] > 0
-
-    # 3. Naive z-only lifts at legacy R3 (-3.2, 2.6) and B3 (3.2, -2.6) still fail at wheels/edge
+    """Synthetic colliding poses reproduce solid_occupied, wheel intrusion, and failed naive z-lifts."""
     eng = aft.FieldCollisionAudit()
+    # 1. Ground-level poses buried inside solid cad_8 slab -> must report solid_occupied & >200 mm penetration
+    r3_buried = aft.audit_pose_3d(eng, -3.2, 2.6, 0.0, 0.0, 0.0, -0.35, tol_m=0.005)
+    b3_buried = aft.audit_pose_3d(eng, 3.2, -2.6, 0.0, 0.0, 0.0, 3.4916, tol_m=0.005)
+    assert r3_buried["status"] == "solid_occupied" and r3_buried["max_penetration_mm"] > 200.0
+    assert b3_buried["status"] == "solid_occupied" and b3_buried["max_penetration_mm"] > 200.0
+
+    # 2. Naive z-only lifts at (-3.2, 2.6) and (3.2, -2.6) still fail at wheels/edge
     r3_naive_231 = aft.audit_pose_3d(eng, -3.2, 2.6, 0.231, 0.0, 0.0, -0.35, tol_m=0.005)
     assert not r3_naive_231["passed"]
     assert r3_naive_231["max_penetration_mm"] > 45.0  # rear-left wheel hits cad_10 at ~0.282m
@@ -210,24 +196,25 @@ def test_stage_c2_synthetic_geometry_regimes(tmp_path: Path) -> None:
     assert aft.audit_pose_3d(eng, -7.0, 3.0, 0.50, 0.0, 0.0, 0.0)["status"] == "unknown"
 
 
-def test_stage_c2_candidate_scene_passes_full_3d_audit_and_separation(tmp_path: Path) -> None:
-    """candidate_c2 worlds generate deterministically and pass 100% of 0.05m 3D poses & 6-car separation."""
+def test_stage_c2_match_scene_passes_full_3d_audit_and_separation(tmp_path: Path) -> None:
+    """match_2027 worlds generate deterministically and pass 100% of 0.05m 3D poses & 8-car separation."""
     import hashlib
     from generate_sim_assets import write_worlds
 
     out1 = tmp_path / "gen1"
     out2 = tmp_path / "gen2"
-    write_worlds(output_dir=out1, scene_name="candidate_c2")
-    write_worlds(output_dir=out2, scene_name="candidate_c2")
+    write_worlds(output_dir=out1, scene_name="match_2027")
+    write_worlds(output_dir=out2, scene_name="match_2027")
     for fn in ("rmuc2027_radar_blue.world", "rmuc2027_radar_red.world", "scene.json"):
         assert hashlib.sha256((out1 / fn).read_bytes()).hexdigest() == hashlib.sha256((out2 / fn).read_bytes()).hexdigest()
 
     report = aft.audit_all(
         step_m=0.05,
-        scene="candidate_c2",
+        scene="match_2027",
         scene_file=out1 / "scene.json",
         world_path=out1 / "rmuc2027_radar_blue.world",
         tol_mm=5.0,
+        robot_profile="shared_2026",
     )
     assert report["all_passed"] is True
     assert report["inter_robot_separation"]["passed"] is True
@@ -237,4 +224,4 @@ def test_stage_c2_candidate_scene_passes_full_3d_audit_and_separation(tmp_path: 
     for rt in report["routes"]:
         assert rt["passed"] and rt["pass_rate"] == 1.0
         assert rt["solid_occupied_samples"] == 0 and rt["max_penetration_mm"] <= 5.0 and rt["max_hover_mm"] <= 5.0
-        assert rt["mask_layer_mismatch_samples"] == 0 and rt["mask_proj_mismatch_samples"] == 0
+        assert rt["mask_layer_mismatch_samples"] == 0

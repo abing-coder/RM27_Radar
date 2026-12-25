@@ -33,7 +33,7 @@ def _iter_jsonl(path: Path):
 def analyze_run_timing(
     run_dir: Path,
     *,
-    scene_name: str = "rules_2027_8car",
+    scene_name: str = "match_2027",
     side: Optional[str] = None,
     dt_max_s: float = 0.20,
     dist_min_m: float = 1.0,

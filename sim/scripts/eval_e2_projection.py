@@ -121,7 +121,7 @@ class PinholeCameraModel:
     def from_camera_profile(
         cls,
         side: str,
-        profile_name: str = "legacy_4p3m",
+        profile_name: str = "rm27_s98_hd_offset",
         camera_profile_json: Optional[Path] = None,
     ) -> "PinholeCameraModel":
         if camera_profile_json is not None and Path(camera_profile_json).is_file():
@@ -217,8 +217,7 @@ class Homography2LayerProjector:
     ) -> None:
         self.side = normalize_cam_side(side)
         if h_pair is None:
-            calib_name = "arrays_sim_blue.npy" if self.side == "B" else "arrays_sim_red.npy"
-            h_pair = np.load(REPO_ROOT / "sim" / "calibration" / calib_name)
+            raise ValueError("Homography2LayerProjector requires explicit h_pair (sim/calibration/ is retired)")
         self.H_ground = np.asarray(h_pair[0], dtype=np.float64)
         self.H_elevated = np.asarray(h_pair[1], dtype=np.float64)
         if mask_img is None:
@@ -1365,7 +1364,7 @@ def benchmark_e2_all(
         }
 
         # Level 3: 8-car route & wheel contact ground points
-        scene8 = sim_scenes.get_scene("rules_2027_8car")
+        scene8 = sim_scenes.get_scene("match_2027")
         route_pts: List[Dict[str, Any]] = []
         for model_name, rspec in scene8.items():
             for sample_s in np.linspace(0.0, 12.0, 20):

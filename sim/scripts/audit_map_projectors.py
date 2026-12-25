@@ -151,7 +151,7 @@ def _landmark_checks(
     return {"landmarks": rows}
 
 
-def run_audit(profiles: Sequence[str] = ("legacy_4p3m", "rm27_s98")) -> Dict[str, Any]:
+def run_audit(profiles: Sequence[str] = ("rm27_s98_hd_offset", "rm27_s98_hd")) -> Dict[str, Any]:
     scene, points, layers = rm27_map_check.field_grid()
     mask_img = cv2.imread(str(rm27_map_check.MAP / "map_mask27.png"))
     audit = aft.FieldCollisionAudit()

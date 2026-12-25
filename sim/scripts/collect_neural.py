@@ -17,13 +17,13 @@ import sim_scenes as scenes
 
 def arrangement(rng):
     """Shuffle IDs independently of support zone, distance and heading."""
-    routes = scenes.get_scene("rules_2027_8car")
+    routes = scenes.get_scene("match_2027")
     locations = list(routes.values())
     rng.shuffle(locations)
     poses = {}
     for name, route in zip(routes, locations):
-        x, y, z, roll, pitch, yaw = scenes.sample_closed_route_6dof(
-            route.waypoints, route.speed_mps, rng.uniform(0, 30))
+        period = sum(route.leg_seconds) + sum(route.hold_seconds)
+        x, y, z, roll, pitch, yaw = scenes.sample_robot_pose(route, rng.uniform(0.0, period))
         poses[name] = (x, y, z, roll, pitch, yaw)
     return poses
 
@@ -131,8 +131,7 @@ def main():
                       FASTRTPS_DEFAULT_PROFILES_FILE=str(root / "sim/fastdds_hd.xml"))
     cmd = ["bash", "scripts/sim_radar.sh", "--freeze", "--headless", "--no-vision",
            "--run-dir", str(args.out / "run"), "--side", args.side, "--gazebo-port", str(args.port),
-           "--robot-profile", "shared_2026", "--camera-profile", "rm27_s98_hd_offset",
-           "--lighting-profile", "realistic"]
+           "--camera-profile", "rm27_s98_hd_offset"]
     with (args.out / "launch.log").open("w") as log:
         p = subprocess.Popen(cmd, cwd=root, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         try:

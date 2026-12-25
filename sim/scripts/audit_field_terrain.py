@@ -25,7 +25,7 @@ import sim_eval  # noqa: E402
 import sim_scenes  # noqa: E402
 
 OFFICIAL_MODEL_DIR = REPO_ROOT / "sim" / "gazebo" / "models" / "rmuc2027_official"
-BLUE_WORLD_PATH = REPO_ROOT / "sim" / "gazebo" / "worlds" / "rmuc2027_radar_blue.world"
+BLUE_WORLD_PATH: Optional[Path] = None
 MASK_PATH = REPO_ROOT / "assets" / "maps" / "2027" / "map_mask27.png"
 MODELS_DIR = REPO_ROOT / "sim" / "gazebo" / "models"
 
@@ -143,7 +143,7 @@ def query_mask_layer(mask_img: Optional[np.ndarray], wx: float, wy: float, side:
 class CameraMaskProjector:
     """Project real 3D ground contact points into camera pixel and sample map_mask27 as C++ does."""
 
-    def __init__(self, mask_img: Optional[np.ndarray], *, camera_profile: str = "legacy_4p3m") -> None:
+    def __init__(self, mask_img: Optional[np.ndarray], *, camera_profile: str = "rm27_s98_hd_offset") -> None:
         self.mask_img = mask_img
         self.camera_profile = camera_profile
         self._cams: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
@@ -807,11 +807,11 @@ def _interp_angle(a0: float, a1: float, t: float) -> float:
 def audit_all(
     step_m: float = 0.10,
     *,
-    scene: str = "legacy",
+    scene: str = "match_2027",
     scene_file: Optional[Path | str] = None,
     world_path: Optional[Path] = None,
     tol_mm: float = 5.0,
-    robot_profile: str = "basic",
+    robot_profile: str = "shared_2026",
     asset_cache_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     tol_m = tol_mm / 1000.0
@@ -822,15 +822,11 @@ def audit_all(
     robot_sdf_geom = verify_robot_sdf_geometry(MODELS_DIR)
 
     specs = sim_scenes.get_scene(scene, scene_file)
-    role_geoms: Optional[Dict[str, rp.RobotGeometrySpec]] = (
-        {
-            m: rp.get_robot_geometry_spec(robot_profile, rspec.target, asset_cache_dir=asset_cache_dir)
-            for m, rspec in specs.items()
-        }
-        if robot_profile != "basic"
-        else None
-    )
-    spawns_override = _parse_world_spawns_6dof(effective_world) if (world_path is not None or (scene == "legacy" and scene_file is None)) else {}
+    role_geoms: Dict[str, rp.RobotGeometrySpec] = {
+        m: rp.get_robot_geometry_spec(robot_profile, rspec.target, asset_cache_dir=asset_cache_dir)
+        for m, rspec in specs.items()
+    }
+    spawns_override = _parse_world_spawns_6dof(effective_world) if effective_world is not None else {}
 
     point_rows: List[Dict[str, Any]] = []
     spawn_rows: List[Dict[str, Any]] = []
@@ -1197,12 +1193,12 @@ def format_markdown(report: Dict[str, Any]) -> str:
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Audit RMUC 2027 Gazebo field collision geometry")
-    p.add_argument("--scene", default="legacy", choices=sorted(sim_scenes.BUILTIN_SCENES), help="Scene preset name")
+    p.add_argument("--scene", default="match_2027", choices=sorted(sim_scenes.BUILTIN_SCENES), help="Scene preset name")
     p.add_argument("--scene-file", type=Path, default=None, help="Optional scene JSON path")
     p.add_argument("--world", type=Path, default=None, help="Optional Gazebo .world path")
     p.add_argument("--step", type=float, default=0.10, help="Path sampling step in meters (default 0.10)")
     p.add_argument("--tol-mm", type=float, default=5.0, help="Grounding/solid tolerance in mm (default 5.0)")
-    p.add_argument("--robot-profile", default="basic", choices=rp.list_robot_profiles(), help="Robot geometry profile")
+    p.add_argument("--robot-profile", default="shared_2026", choices=rp.list_robot_profiles(), help="Robot geometry profile")
     p.add_argument("--asset-cache-dir", type=Path, default=None, help="External CAD cache dir")
     p.add_argument("--json-out", type=Path, default=None, help="Optional JSON output path")
     p.add_argument("--md-out", type=Path, default=None, help="Optional Markdown table output path")

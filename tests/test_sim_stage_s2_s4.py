@@ -16,34 +16,34 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # --------------------------------------------------------------------------- #
 # S2: 8-car scene (R7/B7), SDF assets, terrain audit & generic evaluator
 # --------------------------------------------------------------------------- #
-def test_s2_rules_2027_8car_scene_and_robot_assets():
-    assert set(sim_scenes.BUILTIN_SCENES) >= {"legacy", "candidate_c2", "rules_2027_8car"}
-    legacy = sim_scenes.get_scene("legacy")
-    cand = sim_scenes.get_scene("candidate_c2")
-    s8 = sim_scenes.get_scene("rules_2027_8car")
-    assert len(legacy) == 6
-    assert len(cand) == 6
+def test_s2_match_2027_8car_scene_and_robot_assets(tmp_path: Path):
+    assert set(sim_scenes.BUILTIN_SCENES) == {"match_2027"}
+    s8 = sim_scenes.get_scene("match_2027")
     assert len(s8) == 8
     assert sim_scenes.scene_target_order(s8) == ("R1", "R3", "R4", "R7", "B1", "B3", "B4", "B7")
 
-    for model_name, mat in [("rm_robot_r7", "RM/ArmorNum7"), ("rm_robot_b7", "RM/ArmorNum7")]:
-        sdf_path = REPO_ROOT / "sim" / "gazebo" / "models" / model_name / "model.sdf"
+    from generate_sim_assets import write_robot_models
+
+    models_dir = write_robot_models(models_out_dir=tmp_path / "models", robot_profile="shared_2026")
+    for model_name, mat in [("rm_robot_r7", "RM27/DotMatrixNum7"), ("rm_robot_b7", "RM27/DotMatrixNum7")]:
+        sdf_path = models_dir / model_name / "model.sdf"
         assert sdf_path.is_file(), f"Missing 8-car robot SDF: {sdf_path}"
         text = sdf_path.read_text(encoding="utf-8")
         assert mat in text
 
 
-def test_s2_rules_2027_8car_passes_3d_terrain_and_separation(tmp_path: Path):
+def test_s2_match_2027_8car_passes_3d_terrain_and_separation(tmp_path: Path):
     from generate_sim_assets import write_worlds
 
     out = tmp_path / "w8"
-    write_worlds(output_dir=out, scene_name="rules_2027_8car")
+    write_worlds(output_dir=out, scene_name="match_2027")
     report = aft.audit_all(
         world_path=out / "rmuc2027_radar_blue.world",
-        scene="rules_2027_8car",
+        scene="match_2027",
         scene_file=out / "scene.json",
         step_m=0.05,
         tol_mm=5.0,
+        robot_profile="shared_2026",
     )
     assert report["all_passed"] is True
     assert len(report["spawns"]) == 8
@@ -54,7 +54,7 @@ def test_s2_rules_2027_8car_passes_3d_terrain_and_separation(tmp_path: Path):
 
 
 def test_s2_evaluator_supports_8car_1car_and_historical_6car(tmp_path: Path):
-    s8 = sim_scenes.get_scene("rules_2027_8car")
+    s8 = sim_scenes.get_scene("match_2027")
     expected_8 = sim_scenes.scene_expected_models(s8)
     assert len(expected_8) == 8
 

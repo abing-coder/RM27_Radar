@@ -1032,14 +1032,13 @@ def evaluate_run_v2(
     cam = e2.PinholeCameraModel.from_profile(camera_profile, side_u)
     ped_boxes = scp.pedestal_occlusion_boxes(side_key, cam_prof) if cam_prof.has_pedestal else []
     geom_by_role = {r: rp.get_robot_geometry_spec(robot_profile, r) for r in ("1", "3", "4", "7")}
-    is_large_armor = robot_profile in ("basic", "angle15_large")
     vis_scene = VisibilityScene(
         cam,
         pedestal_boxes=ped_boxes,
         field_scene=field_scene,
         has_complete_field_geometry=(field_scene is not None if has_complete_field_geometry is None else bool(has_complete_field_geometry)),
-        armor_width_m=0.195 if is_large_armor else 0.14,
-        armor_height_m=0.155 if is_large_armor else 0.125,
+        armor_width_m=0.14,
+        armor_height_m=0.125,
     )
 
     aligned = align_run_logs(diag_path, eval_path, gt_path, drops_path)
@@ -1282,12 +1281,9 @@ def evaluate_run_v2(
     if iso_cal.is_file():
         cal_path = iso_cal
     elif g_samples or require_isolated_cal:
-        if camera_profile == "legacy_4p3m" and not require_isolated_cal:
-            cal_path = REPO_ROOT / "sim" / "calibration" / f"arrays_sim_{side_key}.npy"
-        else:
-            raise FileNotFoundError(
-                f"Non-default camera_profile={camera_profile!r} requires isolated calibration at {iso_cal}; refusing legacy fallback"
-            )
+        raise FileNotFoundError(
+            f"camera_profile={camera_profile!r} requires isolated calibration at {iso_cal}; checked-in sim/calibration/ is retired"
+        )
 
     mask_img = None
     proj_eval: Dict[str, Any] = {}

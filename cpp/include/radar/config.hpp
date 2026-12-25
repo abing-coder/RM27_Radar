@@ -211,7 +211,6 @@ struct RadarConfig {
   double referee_publish_rate_hz = 4.8;
   std::string sim_eval_topic;
   std::string sim_run_id;
-  std::string sim_dotmatrix_dir;
   double camera_exposure_us = 11000.0;
   double camera_gain = 17.9;
   std::string camera_serial;

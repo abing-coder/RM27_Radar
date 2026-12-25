@@ -5,7 +5,6 @@
 #include "radar/openvino_detector.hpp"
 #include "radar/projector.hpp"
 #include "radar/roi_scheduler.hpp"
-#include "radar/sim_dotmatrix.hpp"
 #include "radar/tracker.hpp"
 #include "radar/types.hpp"
 #include "radar/vehicle_color.hpp"
@@ -41,7 +40,6 @@ class RadarVisionPipeline {
     digit_verifier_ = std::move(verifier);
   }
   bool has_digit_verifier() const { return digit_verifier_ != nullptr; }
-  bool is_sim_dotmatrix() const { return sim_reader_ != nullptr; }
 
   const std::string& car_device() const { return car_detector_.resolved_device(); }
   const std::string& armor_device() const { return armor_detector_.resolved_device(); }
@@ -57,9 +55,6 @@ class RadarVisionPipeline {
   static Point2d display_from_referee(const Point2d& pt);
 
   RadarConfig cfg_;
-  std::unique_ptr<SimDotMatrix> sim_reader_;
-  std::map<std::string, VehicleTrack> sim_plate_tracks_;
-  int next_plate_track_id_ = 1;
   ov::Core ov_core_;
   OpenVinoCarDetector car_detector_;
   OpenVinoArmorAsyncDetector armor_detector_;

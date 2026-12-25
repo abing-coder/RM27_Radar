@@ -10,12 +10,12 @@
 source /opt/ros/humble/setup.bash
 cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release -DRADAR_ENABLE_ROS2=ON
 cmake --build cpp/build --target radar_vision_cpp -j4
-bash scripts/sim_radar.sh --side B --no-gazebo-gui --compare-map
+bash scripts/sim_radar.sh
 ```
 
-默认从蓝方观察。青色圈是实际位置，橙色点是视觉实测。改用 `--side R` 看红方视角，加 `--freeze` 固定车辆。按 Ctrl+C 退出。
+默认运行高真实度蓝方八车巡逻（`match_2027` 比赛路线、`shared_2026` 共享 CAD、`realistic` 光照、`rm27_s98_hd_offset` 机位、仿真 OpenVINO 双检测器、`shared_fused` 遮挡定位与对照地图）。控制台仿真页（`bash scripts/start_launcher.sh`）直接调用同一脚本并使用相同默认配置。青色圈是实际位置，橙色点是视觉实测。改用 `--side R` 看红方视角，加 `--freeze` 固定车辆，加 `--no-gazebo-gui` 仅显示相机与地图。按 Ctrl+C 退出。
 
-[查看对照图示例](docs/images/match_2027_compare.png) · [路线、车模、无界面测试与遮挡复查](sim/README.md)
+[查看对照图示例](docs/images/match_2027_compare.png) · [资产准备、参数与排查说明](sim/README.md)
 
 ## 测试自己的视频
 

@@ -273,7 +273,7 @@ def test_call_async_sync_exception_does_not_wedge_inflight() -> None:
     assert node.read_tracker.exception_count == 1
     # Remaining 5 cars succeeded cleanly even though add_done_callback ran inline!
     snap = node.evaluator.gt.snapshot(now=10.2, mode="patrol")
-    for model_name, target in mod.EXPECTED_MODELS.items():
+    for model_name, target in node.expected_models.items():
         if model_name == "rm_robot_r1":
             assert snap[target].status == "no_gt"
         else:

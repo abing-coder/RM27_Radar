@@ -19,23 +19,20 @@ TIMING_TRACE_JSONL=""
 IDENTITY_OVERLAY_YAML=""
 GT_RATE=""
 EVAL_TOPIC="/rm_radar_sim/eval_frame"
-SCENE="rules_2027_8car"
-SCENE_EXPLICIT=false
+SCENE="match_2027"
 COMPARE_MAP=auto
 SCENE_FILE=""
 WORLD_FILE_OVERRIDE=""
-CAMERA_PROFILE="legacy_4p3m"
-LIGHTING_PROFILE="legacy"
-ROBOT_PROFILE="basic"
+CAMERA_PROFILE="rm27_s98_hd_offset"
+LIGHTING_PROFILE="realistic"
+ROBOT_PROFILE="shared_2026"
 ASSET_CACHE_DIR="${RM27_ASSET_CACHE_DIR:-$HOME/.cache/rm27-radar-assets}"
 ARMOR_EMISSIVE=""
-SIM_DIAG_DIR=""
-SIM_DOTMATRIX=false
-SIM_NEURAL=false
-SIM_LOCALIZATION=""
+SIM_LOCALIZATION="fused"
 NEURAL_DIR=""
 SAVE_DIR=""
 MAX_FRAMES=""
+SIM_DIAG_DIR=""
 SIM_DIAG_SAVE_CROPS=false
 SIM_DIAG_NO_JPG=false
 SCHEDULE_MODE=""
@@ -107,8 +104,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --scene)
-      SCENE="${2:-legacy}"
-      SCENE_EXPLICIT=true
+      SCENE="${2:-}"
       shift 2
       ;;
     --compare-map)
@@ -128,15 +124,15 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --camera-profile)
-      CAMERA_PROFILE="${2:-legacy_4p3m}"
+      CAMERA_PROFILE="${2:-}"
       shift 2
       ;;
     --lighting-profile)
-      LIGHTING_PROFILE="${2:-legacy}"
+      LIGHTING_PROFILE="${2:-}"
       shift 2
       ;;
     --robot-profile)
-      ROBOT_PROFILE="${2:-basic}"
+      ROBOT_PROFILE="${2:-}"
       shift 2
       ;;
     --asset-cache-dir)
@@ -164,18 +160,16 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --shared-neural)
-      ROBOT_PROFILE="shared_2026"
-      CAMERA_PROFILE="rm27_s98_hd_offset"
-      LIGHTING_PROFILE="realistic"
-      SIM_NEURAL=true
+      # Compatibility no-op: high-fidelity mode is now the sole default.
       shift
       ;;
     --shared-demo)
-      ROBOT_PROFILE="shared_2026"
-      CAMERA_PROFILE="rm27_s98_hd_offset"
-      LIGHTING_PROFILE="realistic"
-      SIM_DOTMATRIX=true
-      shift
+      echo "Error: --shared-demo is retired; simulation only supports high-fidelity shared_2026 + neural OpenVINO detectors." >&2
+      exit 1
+      ;;
+    --sim-dotmatrix-dir)
+      echo "Error: --sim-dotmatrix-dir is retired; simulation only supports high-fidelity shared_2026 + neural OpenVINO detectors." >&2
+      exit 1
       ;;
     --sim-diag-dir)
       SIM_DIAG_DIR="${2:-}"
@@ -227,51 +221,55 @@ while [[ $# -gt 0 ]]; do
       ;;
     -h|--help)
       cat <<'EOF'
-Usage: ./scripts/sim_radar.sh [OPTIONS]
+Usage: bash scripts/sim_radar.sh [OPTIONS]
+
+Default high-fidelity configuration (sole supported mode):
+  scene=match_2027, robot=shared_2026, lighting=realistic,
+  camera=rm27_s98_hd_offset, localization=shared_fused (occlusion-aware on),
+  compare-map=on, schedule=serial.
 
 Options:
-  --side B|R        Radar pedestal side: B (Blue, default) or R (Red)
-  --headless        Run Gazebo without gzclient GUI and run C++ radar headless
-  --no-gazebo-gui   Run gzserver in background without Gazebo 3D window (show only first-person camera img + 2D map)
-  --show-camera     When used with --no-vision, open a standalone first-person ROS 2 camera viewer window
-  --software-gui    Force software OpenGL (LIBGL_ALWAYS_SOFTWARE=1) for gzclient GUI
-  --no-vision       Launch Gazebo + patrolling robots only (skip radar_vision_cpp)
-  --calibrate       Launch Gazebo + frozen robots + python/calibration.py --config <run_dir>/sim.yaml
-  --freeze          Keep simulated robots stationary
-  --run-id ID       Shared run_id between sim_patrol_and_eval and radar_vision_cpp
-  --eval-jsonl PATH Save Stage B per-frame pairing records to JSONL
-  --timing-trace-jsonl PATH Optional opt-in timing trace JSONL for sim_patrol_and_eval
-  --identity-overlay-yaml PATH Optional YAML fragment merged into runtime sim.yaml identity section
-  --motion-mode M   Stage B GT pairing mode: discrete (default) or continuous
-  --gt-rate HZ      GetEntityState readback rate in Hz (default: 40 patrol / 10 freeze)
-  --scene NAME          Robot scene name: rules_2027_8car (default), match_2027, candidate_c2, or legacy
-                        --shared-neural patrol defaults to match_2027 unless explicitly overridden
-  --compare-map         Show time-aligned GT and vision, or save sim_compare.png with --save-dir
-  --no-compare-map      Disable the automatic comparison for --shared-neural
-  --scene-file PATH     Optional shared scene JSON overriding --scene
-  --world-file PATH     Optional .world path overriding default side world
-  --camera-profile P    Camera & pedestal profile: legacy_4p3m (default), rm27_s98, rm27_s98_hd, rm27_s98_hd_offset, rm27_s98_hd_blind
-  --lighting-profile L  Arena lighting profile: legacy (default) or realistic
-  --robot-profile R     Robot geometry/armor profile: basic (default), angle15, dotmatrix, cad, cad_mat, shared_2026
-  --asset-cache-dir D   External CAD cache dir (default: ~/.cache/rm27-radar-assets)
-  --armor-emissive F    Optional armor dot-matrix emissive scale override
-  --save-dir DIR        Save the final annotated camera and map images
-  --frames N            Exit after N vision frames
-  --schedule MODE       serial (default) or pipeline
-  --timeline-jsonl PATH Record per-frame monotonic stage times
-  --sim-localization M  --shared-neural only: legacy, crown, or fused (default)
-  --shared-neural       Shared 2026 CAD, S98 HD and two trained OpenVINO detectors (simulation only)
-  --neural-dir DIR      Local model directory for --shared-neural (default: ASSET_CACHE_DIR/neural_v1/models)
-  --shared-demo         Shared 2026 CAD, S98 HD and synthetic optical plate tracking (no neural inference)
-  --sim-diag-dir D      Optional directory for C++ per-frame forensic JSONL & JPGs
-  --sim-diag-save-crops Save lossless PNG ROI & armor crops for every diag frame
-  --occlusion-aware     Enable opt-in occlusion-aware car-plate/layer/depth localization
-  --no-occlusion-aware  Explicitly disable occlusion-aware localization (rollback)
-  --occlusion-mode M    full (default), assoc_only, layer_only, or plate_depth_only
-  --run-dir PATH    Isolated runtime directory for copied sim.yaml, generated worlds, and logs
-  --keep-run-dir    Preserve temporary auto-created run directory on exit
-  --ros-domain-id N Export isolated ROS_DOMAIN_ID for Gazebo and ROS 2 nodes
-  --gazebo-port P   Export isolated GAZEBO_MASTER_URI=http://127.0.0.1:P
+  --side B|R                 Radar pedestal side: B (Blue, default) or R (Red)
+  --headless                 Run Gazebo without gzclient GUI and run C++ radar headless
+  --no-gazebo-gui            Run gzserver in background without Gazebo 3D window (show img + map_main)
+  --show-camera              When used with --no-vision, open a standalone ROS 2 camera viewer window
+  --software-gui             Force software OpenGL (LIBGL_ALWAYS_SOFTWARE=1) for gzclient GUI
+  --no-vision                Launch Gazebo + patrolling robots only (skip radar_vision_cpp)
+  --calibrate                Launch Gazebo + frozen robots + python/calibration.py --config <run_dir>/sim.yaml
+  --freeze                   Keep simulated robots stationary
+  --run-id ID                Shared run_id between sim_patrol_and_eval and radar_vision_cpp
+  --eval-jsonl PATH          Save per-frame pairing records to JSONL
+  --timing-trace-jsonl PATH  Optional timing trace JSONL for sim_patrol_and_eval
+  --identity-overlay-yaml P  Optional YAML fragment merged into runtime sim.yaml identity section
+  --motion-mode M            GT pairing mode: discrete (default) or continuous
+  --gt-rate HZ               GetEntityState readback rate in Hz (default: 40 patrol / 10 freeze)
+  --scene NAME               match_2027 (default; sole supported built-in scene)
+  --scene-file PATH          Optional shared scene JSON overriding --scene
+  --world-file PATH          Optional isolated .world path overriding generated side world
+  --camera-profile P         rm27_s98_hd_offset (default), rm27_s98_hd, or rm27_s98_hd_blind
+  --lighting-profile L       realistic (default; sole supported lighting profile)
+  --robot-profile R          shared_2026 (default; sole supported robot profile)
+  --asset-cache-dir D        External CAD/model cache dir (default: ~/.cache/rm27-radar-assets)
+  --neural-dir DIR           Local simulation OpenVINO model dir (default: ASSET_CACHE_DIR/neural_v1/models)
+  --armor-emissive F         Optional armor dot-matrix emissive scale override
+  --sim-localization M       fused -> shared_fused (default), crown, or legacy
+  --compare-map              Show time-aligned GT and vision, or save sim_compare.png with --save-dir
+  --no-compare-map           Disable automatic GT/vision comparison map
+  --save-dir DIR             Save the final annotated camera, map, and sim_compare.png images
+  --frames N                 Exit after N vision frames
+  --schedule MODE            serial (default) or pipeline
+  --timeline-jsonl PATH      Record per-frame monotonic stage times
+  --occlusion-aware          Enable occlusion-aware car-plate/layer/depth localization (default on)
+  --no-occlusion-aware       Disable occlusion-aware localization (rollback)
+  --occlusion-mode M         full (default), assoc_only, layer_only, or plate_depth_only
+  --sim-diag-dir D           Optional directory for C++ per-frame forensic JSONL & JPGs
+  --sim-diag-save-crops      Save lossless PNG ROI & armor crops for every diag frame
+  --sim-diag-no-jpg          Disable JPG snapshots in --sim-diag-dir
+  --run-dir PATH             Isolated runtime directory for sim.yaml, generated worlds/models, and logs
+  --keep-run-dir             Preserve temporary auto-created run directory on exit
+  --ros-domain-id N          Export isolated ROS_DOMAIN_ID for Gazebo and ROS 2 nodes
+  --gazebo-port P            Export isolated GAZEBO_MASTER_URI=http://127.0.0.1:P
+  --shared-neural            Compatibility no-op (high-fidelity mode is already default)
 EOF
       exit 0
       ;;
@@ -282,12 +280,31 @@ EOF
   esac
 done
 
+if [[ "$SCENE" != "match_2027" ]]; then
+  echo "Error: --scene '$SCENE' is retired; simulation only supports match_2027 (or --scene-file)." >&2
+  exit 1
+fi
+if [[ "$ROBOT_PROFILE" != "shared_2026" ]]; then
+  echo "Error: --robot-profile '$ROBOT_PROFILE' is retired; simulation only supports shared_2026." >&2
+  exit 1
+fi
+if [[ "$LIGHTING_PROFILE" != "realistic" ]]; then
+  echo "Error: --lighting-profile '$LIGHTING_PROFILE' is retired; simulation only supports realistic." >&2
+  exit 1
+fi
+if [[ ! "$CAMERA_PROFILE" =~ ^(rm27_s98_hd_offset|rm27_s98_hd|rm27_s98_hd_blind)$ ]]; then
+  echo "Error: --camera-profile '$CAMERA_PROFILE' is retired or unsupported; simulation only supports rm27_s98_hd_offset, rm27_s98_hd, or rm27_s98_hd_blind." >&2
+  exit 1
+fi
+if [[ ! "$SIM_LOCALIZATION" =~ ^(legacy|crown|fused)$ ]]; then
+  echo "Error: --sim-localization only supports legacy, crown, or fused (got '$SIM_LOCALIZATION')." >&2
+  exit 1
+fi
 if [[ -n "$SCHEDULE_MODE" && ! "$SCHEDULE_MODE" =~ ^(serial|pipeline)$ ]]; then
   echo "Error: --schedule expects serial or pipeline" >&2
   exit 1
 fi
 if [[ -n "${RM27_GZ_CLOCK_RATE:-}" ]]; then
-  # gazebo_ros declares a double. YAML would otherwise parse 100 as an integer.
   if [[ ! "$RM27_GZ_CLOCK_RATE" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
     echo "Error: RM27_GZ_CLOCK_RATE expects a non-negative decimal number" >&2
     exit 1
@@ -298,33 +315,13 @@ if [[ -n "$MAX_FRAMES" && ! "$MAX_FRAMES" =~ ^[1-9][0-9]*$ ]]; then
   echo "Error: --frames expects a positive integer" >&2
   exit 1
 fi
-if [[ "$SIM_DOTMATRIX" == true && ( "$ROBOT_PROFILE" != shared_2026 || -n "$WORLD_FILE_OVERRIDE" ) ]]; then
-  echo "Error: --shared-demo needs the generated shared_2026 world and glyphs" >&2
+if [[ "$SIDE" != "R" && "$SIDE" != "B" ]]; then
+  echo "Invalid --side '$SIDE' (must be B or R)" >&2
   exit 1
 fi
 
-if [[ -n "$SIM_LOCALIZATION" && ( "$SIM_NEURAL" != true || ! "$SIM_LOCALIZATION" =~ ^(legacy|crown|fused)$ ) ]]; then
-  echo "Error: --sim-localization requires --shared-neural and legacy, crown or fused" >&2
-  exit 1
-fi
-if [[ "$SIM_NEURAL" == true ]]; then
-  SIM_LOCALIZATION="${SIM_LOCALIZATION:-fused}"
-  if [[ "$SCENE_EXPLICIT" == false && "$FREEZE" == false && -z "$SCENE_FILE" ]]; then
-    SCENE="match_2027"
-  fi
-  if [[ "$SIM_DOTMATRIX" == true || "$ROBOT_PROFILE" != shared_2026 || -n "$WORLD_FILE_OVERRIDE" ]]; then
-    echo "Error: --shared-neural requires the shared CAD world and cannot use --shared-demo" >&2
-    exit 1
-  fi
-  NEURAL_DIR="${NEURAL_DIR:-$ASSET_CACHE_DIR/neural_v1/models}"
-  if [[ ! -f "$NEURAL_DIR/manifest.json" ]]; then
-    echo "Missing model pair in $NEURAL_DIR. See sim/README.md for train_neural.py." >&2
-    exit 1
-  fi
-elif [[ -n "$NEURAL_DIR" ]]; then
-  echo "Error: --neural-dir requires --shared-neural" >&2
-  exit 1
-fi
+NEURAL_DIR="${NEURAL_DIR:-$ASSET_CACHE_DIR/neural_v1/models}"
+python3 "$REPO_ROOT/sim/scripts/sim_assets.py" --asset-cache-dir "$ASSET_CACHE_DIR" --neural-dir "$NEURAL_DIR"
 
 AUTO_RUN_DIR=false
 if [[ -z "$RUN_DIR" ]]; then
@@ -334,8 +331,7 @@ else
   mkdir -p "$RUN_DIR"
 fi
 
-# Keep the observer independent of vision. Reuse requested logs when possible.
-if [[ "$COMPARE_MAP" == auto ]]; then COMPARE_MAP="$SIM_NEURAL"; fi
+if [[ "$COMPARE_MAP" == auto ]]; then COMPARE_MAP=true; fi
 if [[ "$NO_VISION" == true || "$CALIBRATE" == true || ( "$HEADLESS" == true && -z "$SAVE_DIR" ) ]]; then
   COMPARE_MAP=false
 fi
@@ -350,23 +346,23 @@ if [[ -n "$GAZEBO_PORT_OVERRIDE" ]]; then
   export GAZEBO_MASTER_URI="http://127.0.0.1:${GAZEBO_PORT_OVERRIDE}"
 fi
 
-if [[ "$SIDE" != "R" && "$SIDE" != "B" ]]; then
-  echo "Invalid --side '$SIDE' (must be B or R)" >&2
-  exit 1
-fi
-
 if [[ -n "$WORLD_FILE_OVERRIDE" ]]; then
   WORLD_FILE="$WORLD_FILE_OVERRIDE"
-elif [[ "$SCENE" != "legacy" || -n "$SCENE_FILE" || "$CAMERA_PROFILE" != "legacy_4p3m" || "$LIGHTING_PROFILE" != "legacy" || "$ROBOT_PROFILE" != "basic" ]]; then
-  GEN_ARGS=(--scene "$SCENE" --worlds-only --output-dir "$RUN_DIR/worlds" --camera-profile "$CAMERA_PROFILE" --lighting-profile "$LIGHTING_PROFILE")
+else
+  GEN_ARGS=(
+    --scene "$SCENE"
+    --output-dir "$RUN_DIR/worlds"
+    --models-out-dir "$RUN_DIR/models"
+    --camera-profile "$CAMERA_PROFILE"
+    --lighting-profile "$LIGHTING_PROFILE"
+    --robot-profile "$ROBOT_PROFILE"
+    --asset-cache-dir "$ASSET_CACHE_DIR"
+  )
   if [[ -n "$SCENE_FILE" ]]; then
     GEN_ARGS+=(--scene-file "$SCENE_FILE")
   fi
-  if [[ "$ROBOT_PROFILE" != "basic" ]]; then
-    GEN_ARGS+=(--robot-profile "$ROBOT_PROFILE" --models-out-dir "$RUN_DIR/models" --asset-cache-dir "$ASSET_CACHE_DIR")
-    if [[ -n "$ARMOR_EMISSIVE" ]]; then
-      GEN_ARGS+=(--armor-emissive "$ARMOR_EMISSIVE")
-    fi
+  if [[ -n "$ARMOR_EMISSIVE" ]]; then
+    GEN_ARGS+=(--armor-emissive "$ARMOR_EMISSIVE")
   fi
   python3 "$REPO_ROOT/sim/scripts/generate_sim_assets.py" "${GEN_ARGS[@]}"
   if [[ "$SIDE" == "R" ]]; then
@@ -374,48 +370,48 @@ elif [[ "$SCENE" != "legacy" || -n "$SCENE_FILE" || "$CAMERA_PROFILE" != "legacy
   else
     WORLD_FILE="$RUN_DIR/worlds/rmuc2027_radar_blue.world"
   fi
-elif [[ "$SIDE" == "R" ]]; then
-  WORLD_FILE="$REPO_ROOT/sim/gazebo/worlds/rmuc2027_radar_red.world"
-else
-  WORLD_FILE="$REPO_ROOT/sim/gazebo/worlds/rmuc2027_radar_blue.world"
 fi
 
-# Copy configs/sim.yaml into isolated RUN_DIR and sync global.state + isolated calibration paths there only
+# Verify isolated calibration & camera metadata match the selected profile.
+python3 - "$RUN_DIR/worlds" "$CAMERA_PROFILE" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+worlds_dir, want_cam = Path(sys.argv[1]), sys.argv[2]
+meta_path = worlds_dir / "camera_profile.json"
+cal_blue = worlds_dir / "arrays_sim_blue.npy"
+cal_red = worlds_dir / "arrays_sim_red.npy"
+for p in (meta_path, cal_blue, cal_red):
+    if not p.is_file():
+        raise SystemExit(f"Error: missing isolated calibration artifact: {p}")
+meta = json.loads(meta_path.read_text(encoding="utf-8"))
+if meta.get("profile") != want_cam:
+    raise SystemExit(f"Error: camera_profile.json mismatch: got {meta.get('profile')!r}, want {want_cam!r}")
+hashes = meta.get("calibration_sha256") or {}
+for p in (cal_blue, cal_red):
+    got = hashlib.sha256(p.read_bytes()).hexdigest()
+    if hashes.get(p.name) != got:
+        raise SystemExit(f"Error: calibration checksum mismatch for {p}")
+PY
+
 RUN_SIM_YAML="$RUN_DIR/sim.yaml"
 cp "$REPO_ROOT/configs/sim.yaml" "$RUN_SIM_YAML"
 python3 - "$RUN_SIM_YAML" "$SIDE" "$RUN_DIR/worlds" <<'PY'
 import re, sys
 from pathlib import Path
 path, side, worlds_dir = sys.argv[1], sys.argv[2], Path(sys.argv[3])
-with open(path, "r", encoding="utf-8") as f:
-    text = f.read()
+text = Path(path).read_text(encoding="utf-8")
 new_text = re.sub(r"(^\s*state:\s*)'[RB]'", rf"\1'{side}'", text, count=1, flags=re.MULTILINE)
 cal_blue = worlds_dir / "arrays_sim_blue.npy"
 cal_red = worlds_dir / "arrays_sim_red.npy"
-if cal_blue.is_file() and cal_red.is_file():
-    new_text = re.sub(
-        r"(^\s*red:\s*)'[^']*arrays_sim_red\.npy'",
-        rf"\1'{cal_red}'",
-        new_text,
-        count=1,
-        flags=re.MULTILINE,
-    )
-    new_text = re.sub(
-        r"(^\s*blue:\s*)'[^']*arrays_sim_blue\.npy'",
-        rf"\1'{cal_blue}'",
-        new_text,
-        count=1,
-        flags=re.MULTILINE,
-    )
-if new_text != text:
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(new_text)
+new_text, n_red = re.subn(r"(^\s*red:\s*)'[^']*'", rf"\1'{cal_red}'", new_text, count=1, flags=re.MULTILINE)
+new_text, n_blue = re.subn(r"(^\s*blue:\s*)'[^']*'", rf"\1'{cal_blue}'", new_text, count=1, flags=re.MULTILINE)
+if n_red != 1 or n_blue != 1:
+    raise SystemExit("Error: failed to inject isolated calibration paths into runtime sim.yaml")
+Path(path).write_text(new_text, encoding="utf-8")
 PY
 
-if [[ "$SIM_NEURAL" == true ]]; then
-  python3 "$REPO_ROOT/sim/scripts/neural_config.py" "$RUN_SIM_YAML" "$NEURAL_DIR" "$SIM_LOCALIZATION"
-  echo "[SIM ONLY] Using trained OpenVINO detectors from $NEURAL_DIR (localization=$SIM_LOCALIZATION)"
-fi
+python3 "$REPO_ROOT/sim/scripts/neural_config.py" "$RUN_SIM_YAML" "$NEURAL_DIR" "$SIM_LOCALIZATION"
+echo "[SIM ONLY] Using high-fidelity shared_2026 + OpenVINO detectors from $NEURAL_DIR (camera=$CAMERA_PROFILE, localization=$SIM_LOCALIZATION)"
 
 if [[ -n "$IDENTITY_OVERLAY_YAML" ]]; then
   if [[ ! -f "$IDENTITY_OVERLAY_YAML" ]]; then
@@ -443,13 +439,6 @@ with open(dst_path, "w", encoding="utf-8") as fh:
 PY
 fi
 
-if [[ "$CAMERA_PROFILE" != "legacy_4p3m" && -z "$WORLD_FILE_OVERRIDE" ]]; then
-  if [[ ! -f "$RUN_DIR/worlds/arrays_sim_blue.npy" || ! -f "$RUN_DIR/worlds/arrays_sim_red.npy" ]]; then
-    echo "Error: non-default --camera-profile '$CAMERA_PROFILE' requires isolated arrays_sim_{blue,red}.npy under $RUN_DIR/worlds (refusing fallback to legacy calibration)" >&2
-    exit 1
-  fi
-fi
-
 if [[ -f /opt/ros/humble/setup.bash ]]; then
   set +u
   source /opt/ros/humble/setup.bash
@@ -474,9 +463,7 @@ if [[ -d "$RUN_DIR/models" ]]; then
 else
   export GAZEBO_MODEL_PATH="$REPO_ROOT/sim/gazebo/models:${GAZEBO_MODEL_PATH:-}"
 fi
-# Keep DDS discovery local to the machine for the high-resolution demo.
-# Leave user-supplied transport settings untouched.
-if [[ ( "$SIM_DOTMATRIX" == true || "$SIM_NEURAL" == true ) && -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" && -z "${FASTDDS_DEFAULT_PROFILES_FILE:-}" ]]; then
+if [[ -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" && -z "${FASTDDS_DEFAULT_PROFILES_FILE:-}" ]]; then
   export FASTRTPS_DEFAULT_PROFILES_FILE="$REPO_ROOT/sim/fastdds_hd.xml"
 fi
 export GAZEBO_MODEL_DATABASE_URI=""
@@ -572,7 +559,6 @@ fi
 GZ_PID=$!
 PIDS+=("$GZ_PID")
 
-# Wait for /radar/camera/image_raw topic to appear before starting gzclient GUI / patrol
 echo "[sim_radar] Waiting for Gazebo camera topic /radar/camera/image_raw..."
 TOPIC_READY=false
 for _ in $(seq 1 40); do
@@ -581,7 +567,6 @@ for _ in $(seq 1 40); do
     tail -n 30 "$GZSERVER_LOG" >&2 || true
     exit 1
   fi
-  # Inspect this domain directly even if an old CLI daemon has lost its ROS context.
   if ros2 topic list --no-daemon --spin-time 0.5 2>/dev/null | grep -qx "/radar/camera/image_raw"; then
     TOPIC_READY=true
     break
@@ -614,9 +599,7 @@ if [[ "$HEADLESS" == false && "$NO_GAZEBO_GUI" == false ]]; then
 fi
 
 if [[ -z "$RUN_ID" ]]; then
-  RUN_ID="sim-$(date +%s)-$$"
-  if [[ "$SIM_NEURAL" == true ]]; then RUN_ID="neural-$RUN_ID"; fi
-  if [[ "$SIM_DOTMATRIX" == true ]]; then RUN_ID="dotmatrix-$RUN_ID"; fi
+  RUN_ID="neural-sim-$(date +%s)-$$"
 fi
 if [[ -z "$GT_RATE" ]]; then
   if [[ "$FREEZE" == true ]]; then
@@ -668,9 +651,6 @@ else
     exit 1
   fi
   VISION_ARGS=(--config "$RUN_SIM_YAML" --sim-eval-topic "$EVAL_TOPIC" --sim-run-id "$RUN_ID")
-  if [[ "$SIM_DOTMATRIX" == true ]]; then
-    VISION_ARGS+=(--sim-dotmatrix-dir "$RUN_DIR/models/rm27_armor_assets/materials/textures")
-  fi
   if [[ -n "$SAVE_DIR" ]]; then VISION_ARGS+=(--save-dir "$SAVE_DIR"); fi
   if [[ -n "$MAX_FRAMES" ]]; then VISION_ARGS+=(--frames "$MAX_FRAMES"); fi
   if [[ -n "$SCHEDULE_MODE" ]]; then VISION_ARGS+=(--schedule "$SCHEDULE_MODE"); fi
@@ -693,14 +673,12 @@ else
     echo "[sim_radar] Windows: 'img' (雷达相机第一视角) + 'map_main' (2D 战术地图)"
   fi
   echo "[sim_radar] Starting radar_vision_cpp ${VISION_ARGS[*]}"
-  # Bash can dispatch TERM during wait. Keep the vision child in this run's cleanup list.
   "$BIN" "${VISION_ARGS[@]}" &
   VISION_PID=$!
   PIDS+=("$VISION_PID")
   wait "$VISION_PID"
   unset 'PIDS[-1]'
   if [[ "$COMPARE_MAP" == true && -n "$SAVE_DIR" ]]; then
-    # Allow a pending GT bracket to settle before taking the observer snapshot.
     sleep 0.7
     python3 "$REPO_ROOT/sim/scripts/sim_compare_map.py" "$EVAL_JSONL" --save "$SAVE_DIR/sim_compare.png"
   fi

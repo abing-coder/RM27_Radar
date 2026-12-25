@@ -687,12 +687,28 @@ class MatchLauncher(QMainWindow):
         lay.addStretch()
         return w
 
+    def _check_sim_assets(self) -> dict[str, Any]:
+        """Load sim/scripts/sim_assets.py dynamically on sim/gazebo only."""
+        if not self.is_sim_branch:
+            return {"ok": False, "missing": [], "errors": [], "hint": ""}
+        mod_path = PROJECT_ROOT / "sim" / "scripts" / "sim_assets.py"
+        if not mod_path.is_file():
+            return {"ok": False, "missing": [str(mod_path)], "errors": [], "hint": "缺少 sim/scripts/sim_assets.py"}
+        spec = importlib.util.spec_from_file_location("rm27_sim_assets", mod_path)
+        if spec is None or spec.loader is None:
+            return {"ok": False, "missing": [], "errors": [f"无法加载 {mod_path}"], "hint": ""}
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        rep = mod.check_high_fidelity_assets()
+        rep["formatted"] = mod.format_asset_failure(rep) if not rep["ok"] else "高真实度仿真资产已就绪（match_2027 · shared_2026 · realistic · shared_fused）"
+        return rep
+
     def _build_tab_sim(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.setContentsMargins(12, 10, 12, 10)
         lay.setSpacing(8)
-        sec, v = self._make_section("Gazebo 仿真控制台（仅 sim/gazebo 分支可用）")
+        sec, v = self._make_section("Gazebo 高真实度仿真控制台（仅 sim/gazebo 分支可用）")
         if not self.is_sim_branch:
             banner = QLabel(
                 "当前位于赛场分支 main：仿真功能已禁用且不会自动切换分支。\n"
@@ -700,16 +716,22 @@ class MatchLauncher(QMainWindow):
             )
             banner.setStyleSheet("color: #9f2631; background: #fcecef; padding: 10px; border-radius: 4px;")
             v.addWidget(banner)
+        else:
+            mode_info = QLabel("固定高真实度配置：match_2027 八车路线 · shared_2026 CAD · realistic 光照 · shared_fused 投影（含遮挡感知）")
+            mode_info.setWordWrap(True)
+            mode_info.setStyleSheet("color: #3a4a5e;")
+            v.addWidget(mode_info)
+
         row = QHBoxLayout()
         self.sim_side = QComboBox()
         self.sim_side.addItems(["B", "R"])
-        self.sim_scene = QComboBox()
-        self.sim_scene.addItems(["match_2027", "rules_2027_8car", "candidate_c2", "legacy"])
+        self.sim_camera = QComboBox()
+        self.sim_camera.addItems(["rm27_s98_hd_offset", "rm27_s98_hd"])
         self.sim_schedule = QComboBox()
         self.sim_schedule.addItems(["serial", "pipeline"])
         self.sim_frames = QSpinBox()
         self.sim_frames.setRange(0, 5000)
-        self.sim_frames.setValue(60)
+        self.sim_frames.setValue(0)
         self.sim_frames.setSpecialValueText("不限")
         self.sim_nogui = QCheckBox("无 Gazebo 窗口")
         self.sim_nogui.setChecked(True)
@@ -717,8 +739,8 @@ class MatchLauncher(QMainWindow):
         self.btn_run_sim.setEnabled(self.is_sim_branch)
         row.addWidget(QLabel("阵营:"))
         row.addWidget(self.sim_side)
-        row.addWidget(QLabel("场景:"))
-        row.addWidget(self.sim_scene)
+        row.addWidget(QLabel("机位:"))
+        row.addWidget(self.sim_camera)
         row.addWidget(QLabel("调度:"))
         row.addWidget(self.sim_schedule)
         row.addWidget(QLabel("帧数:"))
@@ -729,11 +751,6 @@ class MatchLauncher(QMainWindow):
         lay.addWidget(sec)
 
         options = QHBoxLayout()
-        self.sim_profile = QComboBox()
-        self.sim_profile.addItem("基础车模 · 通用权重", "basic")
-        self.sim_profile.addItem("共享 CAD · 仿真权重 · 融合投影", "shared")
-        self.sim_camera = QComboBox()
-        self.sim_camera.addItems(["rm27_s98_hd_offset", "rm27_s98_hd", "rm27_s98", "legacy_4p3m"])
         self.sim_freeze = QCheckBox("冻结")
         self.sim_identity = QCheckBox("换轨复核 cA_H1（实验）")
         self.sim_compare = QCheckBox("真值对照地图")
@@ -741,33 +758,56 @@ class MatchLauncher(QMainWindow):
         self.btn_stop_sim = QPushButton("停止仿真")
         self.btn_stop_sim.setEnabled(False)
         self.btn_stop_sim.clicked.connect(self._stop_simulation)
-        for control in (self.sim_profile, self.sim_camera, self.sim_freeze, self.sim_identity, self.sim_compare, self.btn_stop_sim):
+        for control in (self.sim_freeze, self.sim_identity, self.sim_compare, self.btn_stop_sim):
             options.addWidget(control)
+        options.addStretch()
         lay.addLayout(options)
-        cache = Path(os.environ.get("RM27_ASSET_CACHE_DIR") or Path.home() / ".cache/rm27-radar-assets")
-        weights = cache / "neural_v1/models"
-        required = [cache / "shared_2026/manifest.json", weights / "manifest.json"]
-        required.extend(weights / f"{tag}.{ext}" for tag in ("car", "armor") for ext in ("xml", "bin", "yaml"))
-        missing = [str(path) for path in required if not path.is_file()]
-        if self.is_sim_branch and not missing:
-            self.sim_profile.setCurrentIndex(1)
+
+        self.sim_asset_hint = QLabel("")
+        self.sim_asset_hint.setWordWrap(True)
+        if self.is_sim_branch:
+            rep = self._check_sim_assets()
+            self.sim_asset_hint.setText(rep["formatted"])
+            if rep["ok"]:
+                self.sim_asset_hint.setStyleSheet("color: #216e39; padding: 6px 8px;")
+                self.btn_run_sim.setEnabled(True)
+            else:
+                self.sim_asset_hint.setStyleSheet("color: #9f2631; background: #fcecef; padding: 8px; border-radius: 4px;")
+                self.btn_run_sim.setEnabled(False)
+            lay.addWidget(self.sim_asset_hint)
         else:
-            self.sim_camera.setCurrentText("legacy_4p3m")
-            self.sim_profile.model().item(1).setEnabled(False)
-            if self.is_sim_branch:
-                label = QLabel("缺少共享仿真资产，已选择基础车模。请按 sim/README.md 准备 " + missing[0])
-                label.setWordWrap(True)
-                lay.addWidget(label)
-        if not self.is_sim_branch:
             sec.setEnabled(False)
-            for i in range(options.count()):
-                options.itemAt(i).widget().setEnabled(False)
+            for control in (self.sim_freeze, self.sim_identity, self.sim_compare, self.btn_stop_sim):
+                control.setEnabled(False)
 
         self.sim_output = QPlainTextEdit()
         self.sim_output.setReadOnly(True)
         self.sim_output.setPlaceholderText("仿真日志与指标摘要将显示在此处…")
         lay.addWidget(self.sim_output, 1)
         return w
+
+    def build_sim_command(self) -> list[str]:
+        cmd = [str(PROJECT_ROOT / "scripts" / "sim_radar.sh")]
+        side = self.sim_side.currentText()
+        if side != "B":
+            cmd.extend(["--side", side])
+        camera = self.sim_camera.currentText()
+        if camera != "rm27_s98_hd_offset":
+            cmd.extend(["--camera-profile", camera])
+        schedule = self.sim_schedule.currentText()
+        if schedule != "serial":
+            cmd.extend(["--schedule", schedule])
+        if self.sim_frames.value():
+            cmd.extend(["--frames", str(self.sim_frames.value())])
+        if self.sim_identity.isChecked():
+            cmd.extend(["--identity-overlay-yaml", "configs/sim_identity_ca_h1.yaml"])
+        if self.sim_freeze.isChecked():
+            cmd.append("--freeze")
+        if not self.sim_compare.isChecked():
+            cmd.append("--no-compare-map")
+        if self.sim_nogui.isChecked():
+            cmd.append("--no-gazebo-gui")
+        return cmd
 
     def _build_tab_replay(self) -> QWidget:
         w = QWidget()
@@ -1187,25 +1227,14 @@ class MatchLauncher(QMainWindow):
         if self.aux_process is not None and self.aux_process.state() != QProcess.NotRunning:
             QMessageBox.information(self, "仿真运行中", "请等待当前仿真任务完成。")
             return
-        args = [
-            str(PROJECT_ROOT / "scripts" / "sim_radar.sh"),
-            "--side", self.sim_side.currentText(),
-            "--scene", self.sim_scene.currentText(),
-            "--schedule", self.sim_schedule.currentText(),
-        ]
-        if self.sim_profile.currentData() == "shared":
-            args.append("--shared-neural")
-        # The camera override must follow the preset.
-        args.extend(["--camera-profile", self.sim_camera.currentText()])
-        if self.sim_frames.value():
-            args.extend(["--frames", str(self.sim_frames.value())])
-        if self.sim_identity.isChecked():
-            args.extend(["--identity-overlay-yaml", "configs/sim_identity_ca_h1.yaml"])
-        if self.sim_freeze.isChecked():
-            args.append("--freeze")
-        args.append("--compare-map" if self.sim_compare.isChecked() else "--no-compare-map")
-        if self.sim_nogui.isChecked():
-            args.append("--no-gazebo-gui")
+        rep = self._check_sim_assets()
+        self.sim_asset_hint.setText(rep["formatted"])
+        if not rep["ok"]:
+            self.sim_asset_hint.setStyleSheet("color: #9f2631; background: #fcecef; padding: 8px; border-radius: 4px;")
+            self.btn_run_sim.setEnabled(False)
+            self.sim_output.setPlainText(rep["formatted"])
+            return
+        args = self.build_sim_command()
         self.sim_output.clear()
         self.sim_output.appendPlainText("bash " + " ".join(args))
         self.btn_stop_sim.setEnabled(True)

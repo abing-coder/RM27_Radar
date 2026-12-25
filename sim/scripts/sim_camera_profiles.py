@@ -38,33 +38,6 @@ class CameraProfile:
     pedestal_spec: Dict[str, Any]
 
 
-LEGACY_4P3M_PROFILE = CameraProfile(
-    name="legacy_4p3m",
-    source_status="historical_stage_a_nominal_above_s98",
-    notes=(
-        "Historical Stage A-C radar pose (|X|=14.8m, Z=4.3m, pitch=0.38rad). "
-        "Exceeds RMUC 2027 Rule 4.2.5 deck (2.40m) + Spec S98 max sensor height (1.50m => 3.90m) by +0.40m; "
-        "preserved strictly as historical regression reference."
-    ),
-    width=1600,
-    height=1000,
-    hfov=1.24,
-    fps=20.0,
-    dist_coeffs=(0.0, 0.0, 0.0, 0.0, 0.0),
-    poses={
-        "blue": (14.8, 0.0, 4.3, 0.0, 0.38, math.pi),
-        "red": (-14.8, 0.0, 4.3, 0.0, 0.38, 0.0),
-    },
-    has_pedestal=False,
-    pedestal_spec={
-        "deck_z_m": 2.40,
-        "railing_top_z_m": 3.50,
-        "platform_len_y_m": 3.40,
-        "platform_width_x_m": 1.16,
-        "sensor_top_z_m": 4.34,
-    },
-)
-
 RM27_S98_PROFILE = CameraProfile(
     name="rm27_s98",
     source_status="assumed_from_rmuc2027_fig4_18_19_and_s98",
@@ -142,34 +115,34 @@ RM27_S98_RAILING_POSITIVE_TEST_PROFILE = CameraProfile(
     pedestal_spec=dict(RM27_S98_PROFILE.pedestal_spec),
 )
 
+_BASE_S98_HD = replace(RM27_S98_PROFILE, name="rm27_s98_hd", width=3200, height=2000, fps=10.0)
+
 BUILTIN_CAMERA_PROFILES: Dict[str, CameraProfile] = {
-    "legacy_4p3m": LEGACY_4P3M_PROFILE,
-    "rm27_s98": RM27_S98_PROFILE,
-    "rm27_s98_hd": replace(RM27_S98_PROFILE, name="rm27_s98_hd", width=3200, height=2000, fps=10.0),
     "rm27_s98_hd_offset": replace(
-        RM27_S98_PROFILE, name="rm27_s98_hd_offset", width=3200, height=2000, fps=10.0,
+        _BASE_S98_HD,
+        name="rm27_s98_hd_offset",
         notes="S98 HD on the same deck, with the tripod moved 0.85 m laterally to reduce occlusion.",
         poses={side: (x, 0.85 if side == "blue" else -0.85, *rest)
                for side, (x, _, *rest) in RM27_S98_PROFILE.poses.items()},
     ),
+    "rm27_s98_hd": _BASE_S98_HD,
     "rm27_s98_hd_blind": replace(
-        RM27_S98_PROFILE, name="rm27_s98_hd_blind", width=3200, height=2000, fps=10.0,
-        notes="T4 unseen blind-test S98 HD pose shifted +0.35 m laterally and +/-2 deg yaw.",
+        _BASE_S98_HD,
+        name="rm27_s98_hd_blind",
+        notes="Unseen validation S98 HD pose shifted +0.35 m laterally and +/-2 deg yaw.",
         poses={side: (x, (0.35 if side == "blue" else -0.35), z, roll, pitch,
                       yaw + (math.radians(2.0) if side == "blue" else -math.radians(2.0)))
                for side, (x, _, z, roll, pitch, yaw) in RM27_S98_PROFILE.poses.items()},
     ),
-    "rm27_s98_nopedestal": RM27_S98_NOPEDESTAL_PROFILE,
-    "rm27_s98_railing_positive_test": RM27_S98_RAILING_POSITIVE_TEST_PROFILE,
 }
 
 
 def list_camera_profiles() -> List[str]:
-    return sorted(BUILTIN_CAMERA_PROFILES.keys())
+    return ["rm27_s98_hd_offset", "rm27_s98_hd", "rm27_s98_hd_blind"]
 
 
-def get_camera_profile(name: str = "legacy_4p3m") -> CameraProfile:
-    key = str(name or "legacy_4p3m").strip()
+def get_camera_profile(name: str = "rm27_s98_hd_offset") -> CameraProfile:
+    key = str(name or "rm27_s98_hd_offset").strip()
     if key not in BUILTIN_CAMERA_PROFILES:
         raise ValueError(
             f"Unknown camera profile {name!r}; expected one of {list_camera_profiles()}"

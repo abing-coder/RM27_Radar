@@ -26,9 +26,9 @@ def test_s51_funnel_invariants_and_skip_breakdown(tmp_path: Path) -> None:
     import stage4_visibility_eval as sve
     import stage5_funnel_and_forensics as s5f
 
-    cam = e2.PinholeCameraModel.from_profile("rm27_s98", "B")
+    cam = e2.PinholeCameraModel.from_profile("rm27_s98_hd", "B")
     vis_scene = sve.VisibilityScene(cam, has_complete_field_geometry=True, armor_width_m=0.14, armor_height_m=0.125)
-    geom_by_role = {r: rp.get_robot_geometry_spec("cad_mat", r) for r in ("1", "3", "4", "7")}
+    geom_by_role = {r: rp.get_robot_geometry_spec("shared_2026", r) for r in ("1", "3", "4", "7")}
     # Place 3 visible enemy cars in front of Blue camera (world x < 0, facing +X -> yaw=0)
     gt_map = {}
     for tgt, wx, wy in (("R1", -1.0, -1.5), ("R3", -2.0, 0.0), ("R4", -1.5, 1.5)):
@@ -86,7 +86,7 @@ def test_s51_funnel_invariants_and_skip_breakdown(tmp_path: Path) -> None:
     ])
 
     replay_rows: list[dict] = []
-    res = s5f.analyze_run_funnel(tmp_path, side="B", camera_profile="rm27_s98", field_scene=None, replay_rows_out=replay_rows, has_complete_field_geometry=True)
+    res = s5f.analyze_run_funnel(tmp_path, side="B", camera_profile="rm27_s98_hd", field_scene=None, replay_rows_out=replay_rows, has_complete_field_geometry=True)
     en = res["enemy"]
     assert en["s1_visible_body_gt"] == 3
     assert en["s2_raw_car_det_ge_low"] == 3
