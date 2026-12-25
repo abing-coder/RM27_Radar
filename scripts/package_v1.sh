@@ -72,7 +72,7 @@ done
 # Docs & key images
 cp -a "$REPO_ROOT/README.offline.md" "$STAGE/README.md"
 cp -a "$REPO_ROOT/LICENSE" "$REPO_ROOT/requirements-nuc.txt" "$STAGE/"
-for df in docs/SETUP.md docs/OPENVINO_SCHEDULING_REPORT.md docs/ACKNOWLEDGMENTS.md docs/V1_OPERATOR_MANUAL.md docs/NUC_225H_OPERATOR_CARD.md docs/RM27_V1_DELIVERY_REPORT.md docs/MONOCULAR_OPERATOR_SOP.md; do
+for df in docs/SETUP.md docs/CALIBRATION.md docs/ACKNOWLEDGMENTS.md; do
   if [[ -f "$REPO_ROOT/$df" ]]; then
     mkdir -p "$STAGE/$(dirname "$df")"
     cp -a "$REPO_ROOT/$df" "$STAGE/$df"
@@ -80,7 +80,7 @@ for df in docs/SETUP.md docs/OPENVINO_SCHEDULING_REPORT.md docs/ACKNOWLEDGMENTS.
 done
 if [[ -d "$REPO_ROOT/docs/images" ]]; then
   mkdir -p "$STAGE/docs/images"
-  for img in v1_console_view.png v1_video_session_view.jpg ultra2025_operator_view.jpg; do
+  for img in ultra2025_operator_view.jpg ultra2025_calibration.png; do
     if [[ -f "$REPO_ROOT/docs/images/$img" ]]; then
       cp -a "$REPO_ROOT/docs/images/$img" "$STAGE/docs/images/$img"
     fi

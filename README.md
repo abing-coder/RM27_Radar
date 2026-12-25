@@ -1,24 +1,122 @@
-# 征途 Uprising · RoboMaster 单目雷达站 Gazebo 仿真
+# 征途 Uprising · RoboMaster 单目雷达站 Gazebo 仿真平台
 
-珠海科技学院征途 Uprising 战队的单目雷达站仿真环境。用一台虚拟相机观察双方各四辆机器人，在同一张地图上对照视觉输出与 Gazebo 实际位置，检查漏检、车号混淆、遮挡和定位偏差。实车部署请使用 `main` 分支。
+珠海科技学院征途 Uprising 战队开发的 RoboMaster 2027 赛季单目雷达站闭环仿真与评估平台。系统基于 **Gazebo Classic 11 + ROS 2 Humble + C++17 + OpenVINO**，以虚拟单目高清相机观察红蓝双方各四辆机器人（1、3、4、7 号），在与视觉感知严格隔离的旁路中读回真实位姿并按图像时间戳配对，用于在离线赛场环境下定位漏检、车号混淆、遮挡偏移与延迟问题。
 
-[快速运行](#快速运行) · [怎么看对照图](#怎么看对照图) · [系统架构](#系统架构) · [场地标定](#场地标定) · [保存与复核](#保存与复核) · [项目内容](#项目内容)
+[系统架构](#系统架构) · [快速运行](#快速运行) · [对照地图与指标](#对照地图与指标) · [场地标定与回放](#场地标定与回放) · [无界面评估与测试](#无界面评估与测试) · [开源致谢](#开源致谢)
 
-<img src="docs/images/match_2027_compare.png" alt="比赛路线巡逻示例，青色圈为实际位置，橙色点为视觉实测位置" width="850">
+<img src="docs/images/match_2027_compare.png" alt="Gazebo 虚拟赛场巡逻对照示例，青色空心圈为真实位置，橙色点为视觉实测位置" width="880">
+
+> 本仓库采用单目录双分支维护：请勿整分支互合；切换分支后须重新执行 CMake 配置与编译。
+
+| 分支 | 定位 | 关键差异 |
+| --- | --- | --- |
+| **`sim/gazebo`（当前分支）** | Gazebo 虚拟赛场与闭环对照评估 | 含隔离世界生成、6-DOF 巡逻、虚拟高清相机、旁路真值读回、对照地图与 2027 规则回放 |
+| **`main`** | 赛场部署、离线图片与录像回放 | 支持海康 MVS 工业相机、正式比赛配置与 ROS 2 遥测解耦发布 |
+
+---
+
+## 系统架构
+
+系统严格划分为 **Gazebo 场景层**、**共享 C++17 视觉感知核心（零真值泄漏）** 与 **旁路真值读回和评估层** 三个解耦子系统：
+
+```mermaid
+flowchart TD
+    subgraph GZ["1. Gazebo Classic 11 虚拟赛场层"]
+        G1["rmuc2027_official 官方 3D 场地"]
+        G2["shared_2026 八车共享车模<br/>match_2027 6-DOF 巡逻"]
+        G3["虚拟高清侧移相机<br/>rm27_s98_hd_offset · 3200×2000"]
+        G1 --> G3
+        G2 --> G3
+    end
+
+    subgraph CV["2. 共享 C++17 + OpenVINO 视觉核心（零真值泄漏）"]
+        V1["FrameSource (ROS 2 图像订阅)"]
+        V2["整车检测与装甲异步池<br/>serial 默认 / pipeline 重叠"]
+        V3["VehicleTracker + 颜色记忆 + IdentityManager"]
+        V4["shared_fused 融合投影<br/>遮挡感知双层选层 + 世界滤波"]
+        V5["OpenCV 识别窗 img + 遥测/评估帧发布"]
+        V1 --> V2 --> V3 --> V4 --> V5
+    end
+
+    subgraph EV["3. 旁路真值读回与时间对齐评估层"]
+        E1["sim_patrol_and_eval.py<br/>GetEntityState 真值缓存"]
+        E2["按图像时间戳配对<br/>分离四态与敌我口径"]
+        E3["sim_compare_map.py<br/>对照地图"]
+        E4["eval.jsonl 与 rule_replay_2027.py<br/>链路延迟/丢包回放"]
+        E1 --> E2
+        E2 --> E3
+        E2 --> E4
+    end
+
+    G3 -- "/radar/camera/image_raw" --> V1
+    G2 -- "/clock" --> V1
+    G2 -- "GetEntityState (仅评估端)" --> E1
+    V5 -- "/rm_radar_sim/eval_frame & /rm_radar_algorithm/telemetry" --> E2
+```
+
+### 真值隔离与处理链路
+
+1. **隔离场景生成与资产校验**：启动脚本 [scripts/sim_radar.sh](scripts/sim_radar.sh) 先通过 `sim/scripts/sim_assets.py` 核对外部缓存（默认 `~/.cache/rm27-radar-assets`）中的共享 CAD 网格和仿真专用检测模型 SHA-256，随后在隔离运行目录生成世界、模型、红蓝双层标定矩阵 `arrays_sim_{blue,red}.npy` 与 `camera_profile.json` 哈希清单。缺件或校验失败时在启动 Gazebo 前直接中止，不会静默回退旧车模或比赛权重。
+2. **图像流与共享感知核心**：视觉核心通过 `/radar/camera/image_raw` 接收相机帧，按帧顺序执行（`serial` 默认）或跨帧重叠执行（`pipeline`）两级 OpenVINO 推理。轨迹管理（`BoxKalman` + 高低阈值级联匹配）与角色身份（2027 角色 `[1, 3, 4, 7]` 全局唯一槽位分配）分离管理，默认采用 `shared_fused` 遮挡感知双层选层策略（可经 `--no-occlusion-aware` 切换回退）。
+3. **旁路真值读回与严格时间配对**：[sim/scripts/sim_patrol_and_eval.py](sim/scripts/sim_patrol_and_eval.py) 独立驱动 6-DOF 闭环巡逻并通过 Gazebo `GetEntityState` 缓存各车真实位姿，**真实位姿绝不进入视觉检测、跟踪、身份分配或定位算法**。评估端仅按视觉帧携带的图像采集时间戳与真值缓存配对，无可靠时间配对时误差显式留空。
+4. **规则回放与诊断输出**：支持逐帧写入 `eval.jsonl` 并由 `sim/scripts/rule_replay_2027.py` 在指定链路延迟与丢包率下模拟 2027 赛场标记进度结算，区分视觉定位误差与通信链路影响。
+
+### 核心模块一览
+
+| 模块路径 | 职责 |
+| --- | --- |
+| [cpp/src/](cpp/src) | 与 `main` 共享的 C++17 核心（推理、调度、跟踪、颜色、身份、投影、滤波、遥测） |
+| [scripts/sim_radar.sh](scripts/sim_radar.sh) | 仿真一键启动入口、隔离运行目录准备、进程生命周期与退出清理 |
+| [sim/scripts/sim_assets.py](sim/scripts/sim_assets.py) | 共享 CAD 网格与仿真权重完整性/SHA-256 校验 |
+| [sim/scripts/generate_sim_assets.py](sim/scripts/generate_sim_assets.py) | 隔离世界、车模、高清相机与解析双层标定生成 |
+| [sim/scripts/sim_scenes.py](sim/scripts/sim_scenes.py) · [robot_profiles.py](sim/scripts/robot_profiles.py) | `match_2027` 比赛巡逻 6-DOF 路线与 `shared_2026` 包络/装甲锚点定义 |
+| [sim/scripts/sim_camera_profiles.py](sim/scripts/sim_camera_profiles.py) · [sim_armor_module.py](sim/scripts/sim_armor_module.py) | 高清机位/护栏配置与 15° 近似点阵装甲模块 |
+| [sim/scripts/convert_shared_robot.py](sim/scripts/convert_shared_robot.py) | 本地 CAD STEP → 分级材质 STL 网格转换工具 |
+| [sim/scripts/sim_patrol_and_eval.py](sim/scripts/sim_patrol_and_eval.py) · [sim_eval.py](sim/scripts/sim_eval.py) | 巡逻控制、真值读回、时间配对与统一口径评估 |
+| [sim/scripts/sim_compare_map.py](sim/scripts/sim_compare_map.py) · [rule_replay_2027.py](sim/scripts/rule_replay_2027.py) | 实时真值对照地图渲染与 2027 通信链路规则回放 |
+| [sim/scripts/audit_field_terrain.py](sim/scripts/audit_field_terrain.py) · [audit_map_projectors.py](sim/scripts/audit_map_projectors.py) | 官方场地碰撞网格扫掠审计与双层投影选层审计 |
+
+### 仓库目录结构
+
+```text
+RM27_Radar_Vision/
+├── assets/                 # 2026/2027 赛季地图与掩码、测试图像
+├── config.yaml             # 离线裸跑默认配置（默认零外发，可直接编辑）
+├── configs/                # 仿真配置、身份对照覆盖配置、离线模板与双分支清单
+├── cpp/
+│   ├── include/radar/      # C++17 核心头文件
+│   ├── src/                # 采集、推理、跟踪、投影、可视化与遥测实现
+│   └── tests/              # CTest 单元测试与回归夹具（含 fixtures/）
+├── docs/                   # 安装说明、标定教程与第三方致谢（及示例图）
+├── models/                 # 基础检测模型与转换基础代码
+├── python/                 # 标定工具、只读预检、协议自检与会话分析工具
+├── scripts/                # 构建、打包与仿真一键启动脚本
+├── sim/
+│   ├── README.md           # 仿真资产准备、参数与评估口径详述
+│   ├── gazebo/             # 官方 3D 场地模型与静态材质
+│   └── scripts/            # 场景生成、车模转换、巡逻评估与规则回放脚本
+├── tests/                  # 共享算法与仿真契约 pytest 回归测试
+└── tools/                  # 基准测试、离线验收、模型转换与双分支核对工具
+```
+
+---
 
 ## 快速运行
 
-**首次运行先准备场景资产。** 推荐 Ubuntu 22.04、ROS 2 Humble、Gazebo Classic 11 和 [C++ 与 OpenVINO 开发依赖](docs/SETUP.md#c-视觉核心)。系统 Python 需能导入 ROS 2、OpenCV、NumPy、Pillow 和 PyYAML。以下命令均从仓库根目录执行。
+推荐环境：**Ubuntu 22.04 + ROS 2 Humble + Gazebo Classic 11 + CMake + OpenCV + Eigen3 + yaml-cpp + nlohmann-json + Intel OpenVINO Runtime**（依赖安装见 [docs/SETUP.md](docs/SETUP.md)）。
 
-1. 按[资产准备说明](sim/README.md#外部资产准备与缺件排查)准备共享 CAD 网格和仿真专用检测模型。它们单独存放在 `~/.cache/rm27-radar-assets`，未随 Git 分发。自定义位置可设置 `RM27_ASSET_CACHE_DIR`。
-2. 加载 ROS 2，检查资源清单与哈希。输出 `"ok": true` 后再运行仿真。遇到缺件按 `missing` 和 `errors` 提示处理。
+### 1. 准备并校验外部资产
+
+共享 CAD 网格和仿真专用检测权重未随 Git 分发，默认存放在 `~/.cache/rm27-radar-assets`（可通过环境变量 `RM27_ASSET_CACHE_DIR` 指定）。完整本地转换与采集步骤见 [sim/README.md](sim/README.md#外部资产准备与缺件排查)。
 
 ```bash
 source /opt/ros/humble/setup.bash
 python3 -B sim/scripts/sim_assets.py --json
 ```
 
-3. 编译并启动。切换分支后请重新配置与编译，确保当前二进制支持 ROS 2。
+确认输出 `"ok": true` 后继续。
+
+### 2. 编译（启用 ROS 2）并启动仿真
 
 ```bash
 cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release -DRADAR_ENABLE_ROS2=ON
@@ -26,118 +124,83 @@ cmake --build cpp/build --target radar_vision_cpp -j4
 bash scripts/sim_radar.sh
 ```
 
-默认从蓝方高清机位观察红蓝双方的 1、3、4、7 号车巡逻。终端按 `Ctrl+C` 结束整套仿真。建议第一次先冻结观察，再看巡逻中的遮挡和身份变化。
+默认以蓝方高清侧移机位（`rm27_s98_hd_offset`，3200×2000）观察双方各四辆车（1、3、4、7 号）巡逻。终端按 `Ctrl+C` 结束整套仿真。
 
-| 想做什么 | 在 `bash scripts/sim_radar.sh` 后追加 |
+| 常见需求 | 在 `bash scripts/sim_radar.sh` 后追加 |
 | --- | --- |
-| 固定八车，核对初始落点 | `--freeze` |
-| 换红方雷达机位 | `--side R` |
-| 保留相机和地图，关闭 Gazebo 三维窗口 | `--no-gazebo-gui` |
-| 换中心机位做对照 | `--camera-profile rm27_s98_hd` |
-| 对比关闭遮挡处理后的结果 | `--no-occlusion-aware` |
+| 冻结八车，核对初始落点与识别 | `--freeze` |
+| 切换红方雷达机位 | `--side R` |
+| 仅保留相机与地图窗口，关闭 Gazebo 三维窗口 | `--no-gazebo-gui` |
+| 切换标准中心高清机位做对照 | `--camera-profile rm27_s98_hd` |
+| 关闭遮挡感知，回退旧选层方式 | `--no-occlusion-aware` |
+| 切换调度方式或记录时间线 | `--schedule serial\|pipeline --timeline-jsonl PATH` |
 
-## 怎么看对照图
+---
 
-- **青色空心圈**表示与图像时间配对的实际位置，**橙色点**表示视觉实测位置。白线连接同一车号的两个位置。白线很长时，先对照 `img` 中的编号，检查是否把位置分给了另一辆车。
-- **紫色叉号**表示遮挡保持或盲区预测。它们与当前帧实测分开统计。青圈附近没有橙点时，检查相机里目标是否可见、车框是否存在、装甲编号是否可信。
-- **没有有效配对**时，误差显示为空。此时先检查真值和时间配对，再判断定位精度。
+## 对照地图与指标
 
-## 系统架构
+- **青色空心圈**：与视觉帧图像时间戳对齐的 Gazebo 真实位置。
+- **橙色实心点**：视觉当前帧有效实测位置（`measured`），白线连接同一车号的实测与真实位置。白线较长时请先核对 `img` 中的识别编号，排除车号错绑后再分析投影误差。
+- **紫色叉号**：遮挡保持（`occlusion_hold`）或盲区预测（`blind_prediction`），与当前帧实测分开统计。
+- **指标口径**：同时关注真值可用率 `gt_rate = G/N`、配对覆盖率 `cov = P/G`、实测配对率 `pair_rate = P/M` 以及配对样本的 `mean_cm`、`med_cm`、`p95_cm`。无有效配对时误差为空，不代表零误差。详细字段表见 [sim/README.md](sim/README.md#保存一次无界面测试)。
 
-```mermaid
-flowchart LR
-    A[Gazebo 八车场景] --> B[ROS 2 相机图像]
-    B --> C[车体与装甲检测]
-    C --> D[跟踪、身份分配与融合投影]
-    D --> E[按图像时间配对]
-    A --> F[仿真时钟与实际位姿]
-    F --> E
-    E --> G[对照地图与逐帧记录]
-```
+---
 
-**场景**使用 `match_2027` 巡逻路线、`shared_2026` 共享车模、`realistic` 光照和 `rm27_s98_hd_offset` 侧移机位（3200 × 2000）。
+## 场地标定与回放
 
-**视觉**通过 `/radar/camera/image_raw` 接收图像。C++ 与 OpenVINO 按帧顺序处理（`serial`），帧内并发识别装甲。仿真专用 `shared_fused` 结合车体与装甲位置选层，默认启用遮挡处理。
+正常启动仿真时，脚本会自动生成并校验当前机位的红蓝双层标定，**无需手动选点**。如需练习交互式双层标定（或标定实拍录像），参考下方示例：
 
-**评估**单独读取机器人位姿，用图像时间戳配对。实际位姿只参与评估，不参与车号分配或视觉定位。仿真使用专用权重与简化车模，结果不能代替实车验收。
+[![双层标定实拍示例，白色 0–5 为地面层，绿色 0–5 为高台层，左右同色同号配对](docs/images/ultra2025_calibration.png)](docs/images/ultra2025_calibration.png)
 
-## 场地标定
+*上图为 2025 赛季公开赛场蓝方录像第 100 帧与配套竖向地图，白色 0–5 为地面层，绿色 0–5 为高台层，左右同色同号一一配对（完整步骤见 [docs/CALIBRATION.md](docs/CALIBRATION.md)）。虚拟机位手动标定说明与已知退出注意事项见 [sim/README.md](sim/README.md#虚拟机位标定)。*
 
-**直接运行仿真无需手动点选。** 启动脚本根据机位准备红蓝两套标定，并在启动前检查机位名称和文件哈希。初次练习推荐使用下方的[录像标定示例](#标定点示例)，无需运行 Gazebo。
+### 无需 Gazebo 直接回放录像或图片
 
-<details>
-<summary>可选练习 · 在 Gazebo 中手动选点（退出时有已知问题）</summary>
-
-需要图形桌面和能同时导入 PyQt5 与 ROS 2 的 Python 环境。在已加载 ROS 2 的终端中运行下列命令。
+完成 C++ 构建后，省略 `--config` 默认读取根目录 [config.yaml](config.yaml)（裸跑强制零外发，切换 `global.map_season` 可通过 `paths.map_presets` 自动绑定 `calib_red`/`calib_blue`）：
 
 ```bash
-out=$(mktemp -d)
-bash scripts/sim_radar.sh --side B --calibrate --no-gazebo-gui --run-dir "$out"
+./cpp/build/radar_vision_cpp --config configs/offline_video_template.yaml
+./cpp/build/radar_vision_cpp --video /path/to/match.mp4 --start-frame 0
+./cpp/build/radar_vision_cpp --image /path/to/frame.png
 ```
 
-程序会冻结八车，打开标定窗口。仿真配置每层 6 对点。请在 **2027 仿真画面**和右侧配套地图上选点。在虚拟显示环境中，用 `Esc` 取消曾触发退出码 134。保存路径和注意事项见[虚拟机位标定](sim/README.md#虚拟机位标定)。
+---
 
-</details>
-
-### 标定点示例
-
-下图来自[成都大学 Ultra 2025 蓝方录像](https://github.com/NGC2237plus/Ultra-Radar-Dataset-2025)第 100 帧。左侧是相机画面，右侧是同赛季蓝方地图。**找同一个物理拐角，再对齐颜色和编号。** 例如，画面右下方的红线转角（白色 5）对应地图左上区域的白色 5。点击图片可查看原图。
-
-[![双层标定实拍示例，白色 0–5 为地面，绿色 0–5 为高台，左右同色同号配对](docs/images/ultra2025_calibration.png)](docs/images/ultra2025_calibration.png)
-
-| 操作 | 在相机画面中选什么 | 在地图上做什么 |
-| --- | --- | --- |
-| 开始标定 | 确认阵营后冻结清晰画面 | 核对赛季、朝向和己方颜色。窗口单选框写的是「对方」 |
-| 高度 0，白色 | 远处基地白线、近处红线和地面区域的折角 | 每点一个图像点，紧接着点右图对应处，两边从 0 同步编号 |
-| 切换高度，绿色 | 中央高台水平面上分散的白线折角 | 从 0 重新配对，避开坡面、护栏顶和前哨站顶部 |
-| 保存计算 | 拖动修正错点或用「撤回」重选 | 查看两层拟合结果，再用未参与标定的地标验证 |
-
-图中每层 **6 对**，共 12 对、24 次点选。离线模板未指定点数时默认为每层 **4 对**。复现截图需在配置副本顶层设置 `calibration.points_per_layer` 为 `6`。2027 场地应重新选点，不能照抄图中的像素坐标。
-
-[查看 12 对坐标、复现命令和验收步骤](docs/CALIBRATION.md)
-
-## 保存与复核
-
-以下命令从蓝方机位无界面处理 60 帧，适合检查一次运行是否产生有效配对。
+## 无界面评估与测试
 
 ```bash
+# 保存 60 帧无界面对照图、逐帧 JSONL 与运行配置
 out=$(mktemp -d)
 bash scripts/sim_radar.sh --side B --headless --frames 60 --compare-map \
   --run-dir "$out/run" --eval-jsonl "$out/eval.jsonl" --save-dir "$out"
-echo "$out"
+
+# C++ 单元测试（含共享算法与遮挡投影回归）
+cmake -S cpp -B /tmp/rm27_build_sim_off -DCMAKE_BUILD_TYPE=Release -DRADAR_ENABLE_ROS2=OFF
+cmake --build /tmp/rm27_build_sim_off -j"$(nproc)"
+ctest --test-dir /tmp/rm27_build_sim_off --output-on-failure
+
+# Python 契约与仿真门禁测试
+PYTHONPATH=python:sim/scripts:. python3 -m pytest -q \
+  tests/test_m0_replay_and_sync.py \
+  tests/test_high_fidelity_sim_only.py \
+  tests/test_monocular_occlusion.py \
+  tests/test_p0_cli_and_input_validation.py \
+  tests/test_v1_system_contracts.py
 ```
 
-| 文件 | 用途 |
-| --- | --- |
-| `sim_compare.png` | 最后一帧的实际位置和识别位置对照 |
-| `eval.jsonl` | 逐帧查看车号、位置状态、配对及误差 |
-| `run/sim.yaml`、`run/worlds/camera_profile.json` | 核对实际配置、机位和标定文件 |
-| `run/gzserver.log` | 排查世界加载、插件或相机启动问题 |
+**验证范围与限制**：仿真使用简化组合 CAD 车模、近似点阵字模与仿真专用检测权重，**所有仿真精度和帧率结果仅用于离线回归与算法对照，不能代替实车相机、真实赛场标定、目标主机 GPU/NPU 以及正式裁判链路的现场验收**。
 
-阅读日志时同时关注覆盖率 `cov`、配对率 `pair_rate`、平均误差 `mean_cm` 和第 95 百分位误差 `p95_cm`。误差只统计配对成功的实测位置，漏检会改变进入统计的样本。详见[评估口径与运行参数](sim/README.md)。
+---
 
-### 只回放比赛录像
+## 开源致谢
 
-无需启动 Gazebo 或准备仿真车模。完成 C++ 编译后，省略 `--config` 默认读取根目录 `config.yaml`（裸跑强制零外发，切换 `global.map_season` 可从 `paths.map_presets` 自动绑定 `calib_red`/`calib_blue`）；也可使用 `./cpp/build/radar_vision_cpp --config configs/offline_video_template.yaml` 直接查看测试图，并追加 `--video /path/to/match.mp4` 或 `--image /path/to/frame.png`（互斥且仅限关闭外发的离线模式）。换录像后请[匹配地图与标定](docs/SETUP.md#直接回放录像)。图形环境可运行 `python3 -B tools/offline_acceptance.py --check-windows` 复核双窗口和回放。
+本项目为珠海科技学院征途 Uprising 战队在开源社区基础上的工程重构与仿真平台构建，衷心感谢以下项目与团队：
 
-## 项目内容
+- 感谢[江南大学 SHARK](https://github.com/JNU-SHARK/shark-radar-vision) 开放视觉工程与基础检测权重，本项目沿用了其两级检测、灯条校验与双层单应性投影思路。
+- 感谢[香港科技大学 ENTERPRIZE](https://github.com/hkustenterprize/RM2025-Radar-Algorithm) 的级联跟踪、轨迹与编号解耦及身份分配设计参考。
+- 感谢[香港科技大学（广州）PnX](https://github.com/PnX-HKUSTGZ/RoboMaster-2026-Radar-Recognition) 的定位取点、历史投票平滑与盲区预测思路。
+- 感谢[成都大学 Ultra 公开数据集](https://github.com/NGC2237plus/Ultra-Radar-Dataset-2025) 提供的公开比赛录像与配套地图，用于本文标定示例与离线回放测试。
+- 场地模型沿用 [RM27_DRONE](https://github.com/abing-coder/RM27_DRONE) 的转换成果；仿真共享车模组合使用了安徽信息工程学院 [Artisans](https://bbs.robomaster.com/article/1685269?source=8) 的底盘与浙江大学 [Hello World](https://bbs.robomaster.com/article/1937989?source=11) 的云台（仓库仅含转换脚本，不分发原始 STEP 或网格）。
+- 感谢 [ROS 2](https://github.com/ros2/ros2)、[Gazebo Classic](https://github.com/gazebosim/gazebo-classic)、[Ultralytics YOLOv5](https://github.com/ultralytics/yolov5)、[Intel OpenVINO](https://github.com/openvinotoolkit/openvino) 与 [OpenCV](https://opencv.org/) 等开源项目。
 
-| 目录 | 用途 |
-| --- | --- |
-| [scripts](scripts) · [configs](configs) | 运行入口、隔离配置和参数 |
-| [sim/gazebo](sim/gazebo) · [sim/scripts](sim/scripts) | 场地、车模转换、相机、巡逻、真值与评估 |
-| [cpp/src](cpp/src) | 推理、跟踪、单目投影、地图显示和遥测 |
-| [python](python) · [tools](tools) | 标定、回放、设备预检和性能分析 |
-| [tests](tests) · [cpp/tests](cpp/tests) | 共享算法及仿真回归测试 |
-
-[推理调度](docs/SETUP.md#比较-openvino-调度) · [遮挡定位实验](docs/MONOCULAR_OCCLUSION_REPORT.md) · [身份恢复实验](docs/MONOCULAR_REACQUISITION_REPORT.md)
-
-## 致谢
-
-感谢[江南大学 SHARK](https://github.com/JNU-SHARK/shark-radar-vision) 开放视觉工程和检测权重。系统沿用了其中的两级检测和双层投影方法，借鉴了[香港科技大学 ENTERPRIZE](https://github.com/hkustenterprize/RM2025-Radar-Algorithm) 的跟踪与身份分配思路，以及[香港科技大学（广州）PnX](https://github.com/PnX-HKUSTGZ/RoboMaster-2026-Radar-Recognition) 的定位取点、身份平滑和盲区预测方法。
-
-感谢 [YOLOv5](https://github.com/ultralytics/yolov5)、[OpenVINO](https://github.com/openvinotoolkit/openvino)、[OpenCV](https://opencv.org/) 和[成都大学 Ultra 公开数据集](https://github.com/NGC2237plus/Ultra-Radar-Dataset-2025)。
-
-场地沿用 [RM27_DRONE](https://github.com/abing-coder/RM27_DRONE) 的转换成果。共享车模组合了安徽信息工程学院 Artisans 的底盘和浙江大学 Hello World 的云台。
-
-[完整致谢与第三方声明](docs/ACKNOWLEDGMENTS.md) · [项目许可](LICENSE)
+完整第三方来源、依赖清单与许可证说明见 [docs/ACKNOWLEDGMENTS.md](docs/ACKNOWLEDGMENTS.md)，本项目许可协议见 [LICENSE](LICENSE)。

@@ -184,9 +184,9 @@ double dist_cm(const radar::Point2d& a, const radar::Point2d& b) {
 
 void test_red_plate_cases(bool occlusion_aware, const std::string& mode_name) {
   const fs::path root = repo_root();
-  const fs::path cases_path = root / "docs/review/red_plate_cases.json";
+  const fs::path cases_path = root / "cpp/tests/fixtures/red_plate_cases.json";
   std::ifstream ifs(cases_path);
-  check(ifs.is_open(), "cannot open docs/review/red_plate_cases.json");
+  check(ifs.is_open(), "cannot open cpp/tests/fixtures/red_plate_cases.json");
   if (!ifs.is_open()) return;
   json data;
   ifs >> data;
@@ -280,9 +280,9 @@ void test_ground_edge_no_elevated_teleport() {
   // deck margin slightly positive ~ +13 cm): if ground refine_depth mildly misses
   // |corr| > 35 while closer elevated plane barely passes, full mode must NOT jump to elevated.
   const fs::path root = repo_root();
-  const fs::path cases_path = root / "docs/review/red_plate_cases.json";
+  const fs::path cases_path = root / "cpp/tests/fixtures/red_plate_cases.json";
   std::ifstream ifs(cases_path);
-  check(ifs.is_open(), "cannot open docs/review/red_plate_cases.json");
+  check(ifs.is_open(), "cannot open cpp/tests/fixtures/red_plate_cases.json");
   if (!ifs.is_open()) return;
   json data;
   ifs >> data;

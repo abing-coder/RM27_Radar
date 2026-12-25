@@ -97,7 +97,7 @@ PY
 
 ### 设备与工具
 
-`main` 的离线构建可在普通开发机回放录像。部署海康工业相机前安装 MVS SDK 并重新配置与编译。比赛模式还需要 ROS 2、对应设备序列号和现场标定。详见[单目标定与设备检查](MONOCULAR_OPERATOR_SOP.md)。
+`main` 的离线构建可在普通开发机回放录像。部署海康工业相机前安装 MVS SDK 并重新配置与编译。比赛模式还需要 ROS 2、对应设备序列号和现场标定。详见下方[现场部署与上机检查](#现场部署与上机检查)。
 
 需要使用 Python 标定、只读自检或基准工具时，可单独安装依赖。
 
@@ -148,7 +148,18 @@ out=$(mktemp -d)
   --schedule serial --car-device CPU --armor-device CPU
 ```
 
-开发机 CPU 实测与选型依据见[OpenVINO 调度报告](OPENVINO_SCHEDULING_REPORT.md)，现场检查清单见 [NUC 操作卡](NUC_225H_OPERATOR_CARD.md)。
+## 现场部署与上机检查
+
+部署到目标赛场主机（如 Intel Core Ultra 5 225H NUC + 单目海康工业相机）前，按以下清单逐项核验。缺乏硬件时以下各项均为待上机验证项，不能用开发机 CPU 数据替代实机结论。
+
+| 检查项 | 执行命令 / 配置要点 | 说明 |
+| --- | --- | --- |
+| OpenVINO 设备枚举 | `./cpp/build/radar_vision_cpp --probe-devices --config configs/offline_video_template.yaml` | 确认目标机 GPU/NPU 插件可见且 `.runtime/ov_cache` 可写；不可用时记录实况，不冒充异构性能 |
+| 异构设备配对基准 | `.venv/bin/python tools/nuc_benchmark.py --mode paired --video /path/to/match.mp4 --start-frame 1500 --warmup-frames 20 --frames 150 --repeats 3 --pool-size 16 --layouts CPU+CPU,GPU+CPU,GPU+NPU --deploy-config configs/competition.yaml --cpp-bin ./cpp/build/radar_vision_cpp --out-dir .runtime/nuc_bench` | 先在各设备布局下对比 `serial`，再对照胜出布局的 `pipeline`；推荐文件 `auto_apply: false`，不会自动改写正式配置 |
+| 海康工业相机 MVS SDK | `ls /opt/MVS/lib/64/libMvCameraControl.so` 后以 `-DRADAR_ENABLE_ROS2=ON` 重新编译 | 在正式配置填写唯一 `camera_params.device_serial`，保持 `runtime.allow_serial_fallback: false`（禁止静默打开首台相机替代） |
+| 2027 现场标定三件套 | `python3 -B python/calibration.py --config <本地副本.yaml> --output .runtime/calibration/calib_blue.npy` | 比赛模式拒收缺失 sidecar 的旧 `.npy`，须成组保留同代 `.npy`、`_points.npz`、`.meta.json` 并通过 `preflight_check.py` |
+| 2027 协议内存回环自检 | `python3 -B python/protocol_selftest.py --json` | 纯内存校验 `0x0305` 字节序、CRC、4.8 Hz 限频、0.5 s 帧龄丢弃与禁用零外发，不触碰串口或裁判链路 |
+| 异常即时回退 | `./cpp/build/radar_vision_cpp --config <配置> --schedule serial --car-device CPU --armor-device CPU` | 若异构设备、流水调度或新标定异常，切回串行 CPU 或恢复上一代校验通过的标定三件套；排查期保持 `referee.transport: disabled` |
 
 ## Gazebo 依赖
 
