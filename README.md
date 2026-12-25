@@ -14,7 +14,11 @@ cmake --build cpp/build --target radar_vision_cpp -j4
 ./cpp/build/radar_vision_cpp --config configs/offline_video_template.yaml
 ```
 
-程序直接打开 `img` 识别画面和 `map_main` 赛场地图。点选窗口后按 `q` 或 `Esc` 退出。回放录像时，空格暂停或继续，`n` 单步，`[` 和 `]` 前后跳转 30 帧。
+省略 `--config` 时默认读取零外发的 `configs/offline_video_template.yaml`。回放指定视频或图片时可追加 `--video PATH` 或 `--image PATH`（两者互斥，仅限零外发离线模式），启动日志中的 `[Startup]` 行会列出最终输入、首帧、阵营、地图、标定、实际推理设备和通信状态。
+
+程序直接打开 `img` 识别画面和 `map_main` 赛场地图。点选窗口后按 `q`、`Esc` 或关闭窗口退出。回放录像时，空格暂停或继续，`n` 单步，`[` 和 `]` 前后跳转 30 帧，`+`/`-` 调速，`l` 切换循环。
+
+离线复核：`python3 -B tools/offline_acceptance.py --check-windows`（自动复用预检、协议自检、回放比较与会话报告）。
 
 [回放自己的视频或 Ultra 示例](docs/SETUP.md#直接回放录像) · [现场标定与设备检查](docs/MONOCULAR_OPERATOR_SOP.md)
 

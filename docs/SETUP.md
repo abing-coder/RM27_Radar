@@ -48,6 +48,30 @@ echo "$out/video.yaml"
 ./cpp/build/radar_vision_cpp --config "$out/video.yaml" --start-frame 0
 ```
 
+也可在零外发离线模板上直接通过 `--video PATH` 或 `--image PATH`（两者互斥，`--image` 自动清除遗留 `video_path`）临时切换输入，无需改写源文件：
+
+```bash
+./cpp/build/radar_vision_cpp --config configs/offline_video_template.yaml --video /path/to/match.mp4 --start-frame 0
+./cpp/build/radar_vision_cpp --config configs/offline_video_template.yaml --image /path/to/frame.png
+```
+
+启动日志中的 `[Startup]` 单行会打印最终输入、首帧、阵营、赛季、地图、标定、实际 OpenVINO 设备、调度模式及通信状态。坏路径、空文件、目录、零帧或越界首帧会直接报错退出，不会回退测试图。
+
+- 现场或离线标定请通过可写 `--output` 保存，工具拒绝覆盖仓库示例、Ultra 资产与受控 YAML：
+
+```bash
+python3 -B python/calibration.py --config configs/offline_video_template.yaml --output .runtime/calibration/calib_blue.npy
+python3 -B python/calibration.py --config configs/offline_video_template.yaml --check-input-only
+```
+
+- 离线复核脚本（复用预检、坏输入拒收、协议自检、合成媒体校验、静态图确定性对照与会话报告）：
+
+```bash
+python3 -B tools/offline_acceptance.py --check-windows
+```
+
+- **旧控制台已知限制**：既有 `python/launcher.py` 图形控制台保留作历史入口，不再作为运行前提；其中“自定义图片回退默认测试图”与“Ultra 启动/标定指向不同赛季”两项仅存于旧控制台路径，直接命令行入口（`radar_vision_cpp`、`python/calibration.py`、`python/preflight_check.py`）已通过校验与隔离测试，不受影响。
+
 查看启动日志中的 `FrameSource ready: test_video` 和地图赛季。循环播放可追加 `--loop 1`。换机位后需要重新采集地面与高台标定点。未匹配标定时，地图上的位置不能用来评估实车定位精度。
 
 ### Ultra 示例录像

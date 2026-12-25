@@ -63,7 +63,7 @@ for sf in start_launcher.sh build_v1.sh package_v1.sh; do
     cp -a "$REPO_ROOT/scripts/$sf" "$STAGE/scripts/$sf"
   fi
 done
-for tf in compare_replay_outputs.py dual_branch_sync_check.py nuc_benchmark.py; do
+for tf in compare_replay_outputs.py dual_branch_sync_check.py nuc_benchmark.py offline_acceptance.py; do
   if [[ -f "$REPO_ROOT/tools/$tf" ]]; then
     cp -a "$REPO_ROOT/tools/$tf" "$STAGE/tools/$tf"
   fi

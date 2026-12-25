@@ -10,6 +10,7 @@
     "configs/offline_video_template.yaml",
     "tools/compare_replay_outputs.py",
     "tools/dual_branch_sync_check.py",
+    "tools/offline_acceptance.py",
     "tools/eval_m2_anchors_and_geometry.py",
     "tools/eval_m3_ablation.py",
     "tools/eval_r3_tracker_ablation.py",
