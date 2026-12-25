@@ -1,10 +1,10 @@
 # 征途 Uprising · RoboMaster 单目雷达站 Gazebo 仿真
 
-这是珠海科技学院征途 Uprising 战队开发的单目雷达站仿真环境。通过一台虚拟相机识别场上八辆机器人，对照 Gazebo 真值检查漏检、错号和定位误差。实车部署请使用 `main` 分支。
+珠海科技学院征途 Uprising 战队的单目雷达站仿真环境。用虚拟相机观察红蓝双方各四辆车，对照 Gazebo 实际位置检查漏检、错号和定位偏差。实车部署请使用 `main`。
 
-## 运行八车仿真
+## 快速运行
 
-在 Ubuntu 22.04 上安装 [C++ 依赖](docs/SETUP.md)、ROS 2 Humble 和 Gazebo Classic 11，准备好[共享车模和仿真权重](sim/README.md#外部资产准备与缺件排查)，然后在仓库根目录运行
+在 Ubuntu 22.04 上安装 [C++ 与 OpenVINO 依赖](docs/SETUP.md#c-视觉核心)、ROS 2 Humble 和 Gazebo Classic 11，准备[共享车模和仿真权重](sim/README.md#外部资产准备与缺件排查)。从仓库根目录运行。
 
 ```bash
 source /opt/ros/humble/setup.bash
@@ -13,28 +13,38 @@ cmake --build cpp/build --target radar_vision_cpp -j4
 bash scripts/sim_radar.sh
 ```
 
-默认从蓝方机位观察八车巡逻。青色圈表示实际位置，橙色点表示视觉实测位置。用 `--side R` 切到红方，`--freeze` 固定车辆，`--no-gazebo-gui` 只显示相机和地图。按 Ctrl+C 退出。
+默认从蓝方高清机位观察八车巡逻。青色圈表示真值，橙色点表示视觉实测。用 `--side R` 切换红方，`--freeze` 固定车辆，`--no-gazebo-gui` 只看相机和地图。按 Ctrl+C 退出。
 
-也可以运行 `bash scripts/start_launcher.sh`，在仿真页启动同一场景。
+[对照图示例](docs/images/match_2027_compare.png) · [仿真使用说明](sim/README.md) · [直接回放录像](docs/SETUP.md#直接回放录像)
 
-[查看对照图示例](docs/images/match_2027_compare.png) · [资产准备、参数与排查说明](sim/README.md)
+## 系统架构
 
-## 测试自己的视频
+```mermaid
+flowchart LR
+    A[Gazebo 八车场景] --> B[相机图像]
+    B --> C[车体和装甲检测]
+    C --> D[跟踪、身份分配与融合投影]
+    D --> E[按图像时间配对]
+    A --> F[仿真时钟与实际位姿]
+    F --> E
+    E --> G[对照地图与评估记录]
+```
 
-安装 [Python 依赖](docs/SETUP.md) 后运行 `bash scripts/start_launcher.sh`。
-在「运行总控与主视图」选择「离线视频文件」，打开录像，选择己方阵营后点击「启动」。离线模板默认使用 CPU，关闭裁判通信。当前双层场地标定不强制提供相机内参。更换机位后需重新标定，标定和运行时应使用相同的图像尺寸与畸变处理方式。
+场景使用 `match_2027` 巡逻路线、`shared_2026` 共享车模、真实光照预设和 `rm27_s98_hd_offset` 机位。C++ 视觉核心用 OpenVINO 识别图像，默认按帧处理，帧内装甲推理并发。仿真专用 `shared_fused` 结合车体与装甲位置选层，默认开启遮挡处理，可用 `--no-occlusion-aware` 对照。
 
-仿真专用的车模、权重和真值不参与实车部署。
+实际位姿只进入评估。误差只统计取得同帧真值的实测位置，需同时查看覆盖率和错号。仿真结果不能代替实车验收。
 
-## 推理选择
+## 项目内容
 
-默认按帧处理（`serial`），帧内装甲推理仍可并发。试用跨帧调度（`pipeline`）时，请在目标设备上用相同录像和请求池配对测试。帧龄变大或结果不一致时保留原方案。[测试与回退方法](docs/SETUP.md) · [调度实测报告](docs/OPENVINO_SCHEDULING_REPORT.md)
+| 目录 | 用途 |
+| --- | --- |
+| [scripts](scripts) · [configs](configs) | 运行入口、隔离配置和参数 |
+| [sim/gazebo](sim/gazebo) · [sim/scripts](sim/scripts) | 场地、车模转换、相机、巡逻、真值与评估 |
+| [cpp/src](cpp/src) | 推理、跟踪、单目投影、地图显示和遥测 |
+| [python](python) · [tools](tools) | 标定、回放、设备预检和性能分析 |
+| [tests](tests) · [cpp/tests](cpp/tests) | 共享算法及仿真回归测试 |
 
-## 遮挡定位开关
-
-仿真 `shared_fused` 模式默认启用车板关联与地形门控选层（可加 `--no-occlusion-aware` 回退），实车 `main` 分支保持默认关闭。[单目遮挡实验报告](docs/MONOCULAR_OCCLUSION_REPORT.md)
-
-车辆重新出现后，车框可能先恢复，编号仍沿用旧值。排查位置突跳时，请同时核对车号、装甲识别结果和实测状态。默认关闭可选的身份冲突门控（`algorithm.identity.reacq_conflict_guard: false`），仿真可通过 `--identity-overlay-yaml configs/sim_identity_reacq_guard.yaml` 试用，去掉该参数即可回退。[身份恢复与对照报告](docs/MONOCULAR_REACQUISITION_REPORT.md)
+[推理调度](docs/SETUP.md#比较-openvino-调度) · [遮挡定位实验](docs/MONOCULAR_OCCLUSION_REPORT.md) · [身份恢复实验](docs/MONOCULAR_REACQUISITION_REPORT.md)
 
 ## 致谢
 
