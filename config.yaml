@@ -76,8 +76,8 @@ inference:
   armor_canvas_size: [640, 640]  # 保持原 ROI 画布，推理前放大到 1280，使装甲板像素实际翻倍
   armor_conf_threshold: 0.32  # 适度提高远距离/暗装甲板召回，后续仍需连续帧与颜色确认
   openvino_device: 'CPU'  # OpenVINO 推理设备: CPU / AUTO / GPU（Intel核显需安装OpenCL/Level-Zero驱动）
-  car_openvino_device: 'CPU'       # C++ 车辆检测设备（留空继承 openvino_device；Core Ultra 实机可改 GPU）
-  armor_openvino_device: 'CPU'     # C++ 装甲板异步池设备（留空继承 openvino_device；Core Ultra 实机可改 NPU）
+  car_openvino_device: 'GPU'       # C++ 车辆检测设备（留空继承 openvino_device；Core Ultra 实机可改 GPU）
+  armor_openvino_device: 'NPU'     # C++ 装甲板异步池设备（留空继承 openvino_device；Core Ultra 实机可改 NPU）
   openvino_cache_dir: '.runtime/ov_cache'  # OpenVINO 模型编译缓存目录，显著缩短 GPU/NPU 二次启动耗时
 
 armor_selection:
