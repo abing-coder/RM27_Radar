@@ -1,6 +1,6 @@
 # 征途 Uprising · RoboMaster 单目雷达站
 
-一台固定相机即可识别双方机器人，跟踪编号并将位置标在赛场地图上。视觉核心使用 C++ 和 OpenVINO，控制台提供视频回放、设备检查和单目标定。
+这套单目雷达站由珠海科技学院征途 Uprising 战队开发。系统通过一台固定相机识别双方机器人，在赛场地图上实时显示位置。视觉核心采用 C++ 和 OpenVINO，控制台支持视频回放、设备检查和场地标定。
 
 <img src="docs/images/ultra2025_operator_view.jpg" alt="成都大学 Ultra 公开录像的识别画面和地图定位示例" width="720">
 
@@ -30,7 +30,7 @@ bash scripts/start_launcher.sh
 
 ## 致谢
 
-本项目由珠海科技学院征途 Uprising 战队维护，基于[江南大学 SHARK](https://github.com/JNU-SHARK/shark-radar-vision) 的视觉工程开发。跟踪与身份分配参考了[香港科技大学 ENTERPRIZE](https://github.com/hkustenterprize/RM2025-Radar-Algorithm)，单目定位、身份平滑与盲区预测参考了[香港科技大学（广州）PnX](https://github.com/PnX-HKUSTGZ/RoboMaster-2026-Radar-Recognition)。
+感谢[江南大学 SHARK](https://github.com/JNU-SHARK/shark-radar-vision) 开放视觉工程和检测权重。系统沿用了其中的两级检测和双层投影方法，借鉴了[香港科技大学 ENTERPRIZE](https://github.com/hkustenterprize/RM2025-Radar-Algorithm) 的跟踪与身份分配思路，以及[香港科技大学（广州）PnX](https://github.com/PnX-HKUSTGZ/RoboMaster-2026-Radar-Recognition) 的定位取点、身份平滑和盲区预测方法。
 
 感谢 [YOLOv5](https://github.com/ultralytics/yolov5)、[OpenVINO](https://github.com/openvinotoolkit/openvino)、[OpenCV](https://opencv.org/) 和[成都大学 Ultra 公开数据集](https://github.com/NGC2237plus/Ultra-Radar-Dataset-2025)。
 
