@@ -56,12 +56,93 @@ def _check_model_dir(base_dir: Path, raw: str, label: str, checks: list[dict[str
         checks.append({"name": f"model_{label}", "level": "ERROR", "ok": False, "detail": f"not found: {p}"})
 
 
+def _resolve_media_path(base_dir: Path, raw: str, *, from_cli_override: bool) -> Path:
+    p = Path(raw)
+    if p.is_absolute():
+        return p
+    return p if from_cli_override else (base_dir / p)
+
+
+def _validate_test_video(path: Path, raw: str, start_frame: int, checks: list[dict[str, Any]]) -> None:
+    if not path.is_file():
+        checks.append({"name": "test_media_input", "level": "ERROR", "ok": False, "detail": f"test video not found or not a regular file: {raw}"})
+        return
+    try:
+        if path.stat().st_size == 0:
+            checks.append({"name": "test_media_input", "level": "ERROR", "ok": False, "detail": f"test video is empty: {raw}"})
+            return
+    except OSError as exc:
+        checks.append({"name": "test_media_input", "level": "ERROR", "ok": False, "detail": f"cannot stat test video {raw}: {exc}"})
+        return
+    if start_frame < 0:
+        checks.append({"name": "test_media_input", "level": "ERROR", "ok": False, "detail": f"start_frame must be >= 0, got {start_frame}"})
+        return
+    try:
+        import cv2
+    except Exception:
+        checks.append({"name": "test_media_input", "level": "WARN", "ok": True, "detail": f"video exists ({path}); cv2 unavailable for decode check"})
+        return
+    cap = cv2.VideoCapture(str(path))
+    if not cap.isOpened():
+        checks.append({"name": "test_media_input", "level": "ERROR", "ok": False, "detail": f"failed to open test video: {raw}"})
+        return
+    try:
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        if total <= 0:
+            checks.append({"name": "test_media_input", "level": "ERROR", "ok": False, "detail": f"test video has zero readable frames: {raw}"})
+            return
+        if start_frame >= total:
+            checks.append({"name": "test_media_input", "level": "ERROR", "ok": False, "detail": f"start_frame {start_frame} out of range (total={total}): {raw}"})
+            return
+        if start_frame > 0:
+            seek_ok = cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
+            actual = cap.get(cv2.CAP_PROP_POS_FRAMES)
+            if not seek_ok or abs(actual - float(start_frame)) > 1.5:
+                checks.append({"name": "test_media_input", "level": "ERROR", "ok": False, "detail": f"seek failed requested={start_frame} actual={actual}: {raw}"})
+                return
+        ok, frame = cap.read()
+        if not ok or frame is None or frame.size == 0:
+            checks.append({"name": "test_media_input", "level": "ERROR", "ok": False, "detail": f"failed to decode frame {start_frame} from video: {raw}"})
+            return
+        checks.append({"name": "test_media_input", "level": "OK", "ok": True, "detail": f"test_video:{raw} frames={total} start_frame={start_frame} shape={frame.shape[1]}x{frame.shape[0]}"})
+    finally:
+        cap.release()
+
+
+def _validate_test_image(path: Path, raw: str, checks: list[dict[str, Any]]) -> None:
+    if not path.is_file():
+        checks.append({"name": "test_media_input", "level": "ERROR", "ok": False, "detail": f"test image not found or not a regular file: {raw}"})
+        return
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        checks.append({"name": "test_media_input", "level": "ERROR", "ok": False, "detail": f"cannot read test image {raw}: {exc}"})
+        return
+    if not data:
+        checks.append({"name": "test_media_input", "level": "ERROR", "ok": False, "detail": f"test image is empty: {raw}"})
+        return
+    try:
+        import cv2
+        import numpy as np
+    except Exception:
+        checks.append({"name": "test_media_input", "level": "WARN", "ok": True, "detail": f"image exists ({path}); cv2 unavailable for decode check"})
+        return
+    img = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if img is None or img.size == 0:
+        checks.append({"name": "test_media_input", "level": "ERROR", "ok": False, "detail": f"failed to decode test image: {raw}"})
+        return
+    checks.append({"name": "test_media_input", "level": "OK", "ok": True, "detail": f"test_image:{raw} shape={img.shape[1]}x{img.shape[0]}"})
+
+
 def run_preflight_check(
     config_path: str | Path,
     *,
     repo_root: Optional[Path] = None,
     has_ros2: Optional[bool] = None,
     allow_sim_modes: bool = False,
+    video_override: Optional[str] = None,
+    image_override: Optional[str] = None,
+    start_frame_override: Optional[int] = None,
 ) -> dict[str, Any]:
     cfg_path = Path(config_path)
     base_dir = Path(repo_root) if repo_root is not None else ROOT
@@ -143,6 +224,52 @@ def run_preflight_check(
         checks.append({"name": "blind_zone_mode", "level": "OK", "ok": True, "detail": bmode})
     except ValueError as exc:
         checks.append({"name": "blind_zone_mode", "level": "ERROR", "ok": False, "detail": str(exc)})
+
+    # Media input & CLI override checks (keeps parity with radar_vision_cpp P0 rules)
+    test_cfg = dict(g.get("test") or {})
+    start_frame = int(start_frame_override) if start_frame_override is not None else int(test_cfg.get("start_frame", 0) or 0)
+    effective_input = f"{cam_mode}"
+    override_conflict = False
+    if video_override is not None and image_override is not None:
+        checks.append({"name": "media_override_conflict", "level": "ERROR", "ok": False, "detail": "--video and --image are mutually exclusive"})
+        effective_input = "conflict"
+        override_conflict = True
+    elif video_override is not None or image_override is not None:
+        ov_val = video_override if video_override is not None else image_override
+        if not str(ov_val).strip():
+            checks.append({"name": "media_override_policy", "level": "ERROR", "ok": False, "detail": "empty media override path"})
+        elif profile == "competition" or transport != "disabled" or cam_mode != "test":
+            checks.append({
+                "name": "media_override_policy",
+                "level": "ERROR",
+                "ok": False,
+                "detail": f"--video/--image require offline zero-publish mode (profile!=competition, transport=disabled, camera_mode=test); got profile={profile} transport={transport} camera_mode={cam_mode}",
+            })
+            override_conflict = True
+
+    if not override_conflict and cam_mode == "test":
+        if video_override is not None:
+            eff_video_raw = str(video_override)
+            eff_img_raw = ""
+            from_cli = True
+        elif image_override is not None:
+            eff_video_raw = ""
+            eff_img_raw = str(image_override)
+            from_cli = True
+        else:
+            eff_video_raw = str(test_cfg.get("video_path") or "")
+            eff_img_raw = str(paths.get("test_img") or "")
+            from_cli = False
+        if eff_video_raw:
+            effective_input = f"test_video:{eff_video_raw}"
+            _validate_test_video(_resolve_media_path(base_dir, eff_video_raw, from_cli_override=from_cli), eff_video_raw, start_frame, checks)
+        elif eff_img_raw:
+            effective_input = f"test_image:{eff_img_raw}"
+            _validate_test_image(_resolve_media_path(base_dir, eff_img_raw, from_cli_override=from_cli), eff_img_raw, checks)
+        else:
+            effective_input = "test_unset"
+    elif start_frame < 0:
+        checks.append({"name": "test_media_input", "level": "ERROR", "ok": False, "detail": f"start_frame must be >= 0, got {start_frame}"})
 
     # Map mask resolution
     map_images = dict(paths.get("map_images") or {})
@@ -392,6 +519,8 @@ def run_preflight_check(
         "profile": profile,
         "side": side,
         "camera_mode": cam_mode,
+        "effective_input": effective_input,
+        "start_frame": start_frame,
         "clock_domain": clock_domain,
         "publish_disabled": publish_disabled,
         "checks": checks,
@@ -402,11 +531,20 @@ def run_preflight_check(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--config", required=True, help="YAML config path to inspect (read-only)")
+    ap.add_argument("--video", default=None, help="Override test video path (offline zero-publish only)")
+    ap.add_argument("--image", default=None, help="Override test image path and clear video_path (offline zero-publish only)")
+    ap.add_argument("--start-frame", type=int, default=None, help="Override video start frame index")
     ap.add_argument("--json", action="store_true", help="Print JSON report")
     ap.add_argument("--allow-sim-modes", action="store_true", help="Allow sim-only point_source values")
     args = ap.parse_args(argv)
 
-    report = run_preflight_check(args.config, allow_sim_modes=args.allow_sim_modes)
+    report = run_preflight_check(
+        args.config,
+        allow_sim_modes=args.allow_sim_modes,
+        video_override=args.video,
+        image_override=args.image,
+        start_frame_override=args.start_frame,
+    )
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
     else:

@@ -24,8 +24,10 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -394,13 +396,59 @@ nlohmann::json build_status_json(bool running,
   };
 }
 
+std::string require_arg(int& i, int argc, char** argv, const std::string& opt) {
+  if (i + 1 >= argc) {
+    throw std::invalid_argument("Missing value for option: " + opt);
+  }
+  std::string v = argv[++i];
+  if (v.empty()) {
+    throw std::invalid_argument("Empty value for option: " + opt);
+  }
+  return v;
+}
+
+int parse_int_strict(const std::string& opt, const std::string& val, int min_v, int max_v) {
+  if (val.empty() || std::isspace(static_cast<unsigned char>(val.front()))) {
+    throw std::invalid_argument("Invalid integer for " + opt + ": '" + val + "'");
+  }
+  size_t pos = 0;
+  long parsed = 0;
+  try {
+    parsed = std::stol(val, &pos, 10);
+  } catch (const std::exception&) {
+    throw std::invalid_argument("Invalid integer for " + opt + ": '" + val + "'");
+  }
+  if (pos != val.size() || parsed < static_cast<long>(min_v) || parsed > static_cast<long>(max_v)) {
+    throw std::invalid_argument("Out-of-range integer for " + opt + ": '" + val + "' (expected " +
+                                std::to_string(min_v) + ".." + std::to_string(max_v) + ")");
+  }
+  return static_cast<int>(parsed);
+}
+
+double parse_double_strict(const std::string& opt, const std::string& val) {
+  if (val.empty() || std::isspace(static_cast<unsigned char>(val.front()))) {
+    throw std::invalid_argument("Invalid number for " + opt + ": '" + val + "'");
+  }
+  size_t pos = 0;
+  double parsed = 0.0;
+  try {
+    parsed = std::stod(val, &pos);
+  } catch (const std::exception&) {
+    throw std::invalid_argument("Invalid number for " + opt + ": '" + val + "'");
+  }
+  if (pos != val.size() || !std::isfinite(parsed)) {
+    throw std::invalid_argument("Invalid finite number for " + opt + ": '" + val + "'");
+  }
+  return parsed;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   std::signal(SIGINT, signal_handler);
   std::signal(SIGTERM, signal_handler);
 
-  std::string config_path = "config.yaml";
+  std::string config_path = "configs/offline_video_template.yaml";
   bool headless = false;
   bool probe_devices = false;
   bool cli_strict_device = false;
@@ -410,6 +458,8 @@ int main(int argc, char** argv) {
   bool sim_diag_save_crops = false;
   bool sim_diag_no_jpg = false;
   int cli_occlusion_aware = -1;
+  bool saw_occ_aware = false;
+  bool saw_no_occ_aware = false;
   std::string cli_occlusion_mode;
   bool cli_proj_diag_details = false;
   int max_frames = 0;
@@ -418,6 +468,10 @@ int main(int argc, char** argv) {
   int cli_start_frame = -1;
   int cli_loop = -1;
   double cli_speed = -1.0;
+  std::string cli_video;
+  std::string cli_image;
+  bool has_cli_video = false;
+  bool has_cli_image = false;
   std::string cli_schedule;
   std::string cli_car_device;
   std::string cli_armor_device;
@@ -433,55 +487,77 @@ int main(int argc, char** argv) {
   std::string sim_diag_dir;
   std::string diag_jsonl_path;
 
-  for (int i = 1; i < argc; ++i) {
-    std::string arg = argv[i];
-    if (arg == "--config" && i + 1 < argc) config_path = argv[++i];
-    else if (arg == "--headless") headless = true;
-    else if (arg == "--probe-devices") probe_devices = true;
-    else if (arg == "--strict-device") cli_strict_device = true;
-    else if (arg == "--offline-deterministic") cli_offline_det = true;
-    else if (arg == "--record-raw") record_raw = true;
-    else if (arg == "--record-overlay") record_overlay = true;
-    else if (arg == "--schedule" && i + 1 < argc) cli_schedule = argv[++i];
-    else if (arg == "--car-device" && i + 1 < argc) cli_car_device = argv[++i];
-    else if (arg == "--armor-device" && i + 1 < argc) cli_armor_device = argv[++i];
-    else if (arg == "--armor-pool-size" && i + 1 < argc) cli_armor_pool_size = std::stoi(argv[++i]);
-    else if (arg == "--side" && i + 1 < argc) cli_side = argv[++i];
-    else if (arg == "--start-frame" && i + 1 < argc) cli_start_frame = std::stoi(argv[++i]);
-    else if (arg == "--speed" && i + 1 < argc) cli_speed = std::stod(argv[++i]);
-    else if (arg == "--loop" && i + 1 < argc) cli_loop = std::stoi(argv[++i]);
-    else if (arg == "--frames" && i + 1 < argc) max_frames = std::stoi(argv[++i]);
-    else if (arg == "--save-dir" && i + 1 < argc) save_dir = argv[++i];
-    else if (arg == "--session-dir" && i + 1 < argc) session_dir = argv[++i];
-    else if (arg == "--timeline-jsonl" && i + 1 < argc) timeline_jsonl_path = argv[++i];
-    else if (arg == "--control-file" && i + 1 < argc) control_file_path = argv[++i];
-    else if (arg == "--status-json" && i + 1 < argc) status_json_path = argv[++i];
-    else if (arg == "--preview-dir" && i + 1 < argc) preview_dir = argv[++i];
-    else if (arg == "--sim-eval-topic" && i + 1 < argc) sim_eval_topic = argv[++i];
-    else if (arg == "--sim-run-id" && i + 1 < argc) sim_run_id = argv[++i];
-    else if (arg == "--sim-diag-dir" && i + 1 < argc) sim_diag_dir = argv[++i];
-    else if (arg == "--diag-jsonl" && i + 1 < argc) diag_jsonl_path = argv[++i];
-    else if (arg == "--debug-delay-ms" && i + 1 < argc) debug_delay_ms = std::max(0, std::stoi(argv[++i]));
-    else if (arg == "--sim-diag-save-crops") sim_diag_save_crops = true;
-    else if (arg == "--sim-diag-no-jpg") sim_diag_no_jpg = true;
-    else if (arg == "--occlusion-aware") cli_occlusion_aware = 1;
-    else if (arg == "--no-occlusion-aware") cli_occlusion_aware = 0;
-    else if (arg == "--occlusion-mode" && i + 1 < argc) cli_occlusion_mode = argv[++i];
-    else if (arg == "--proj-diag-details") cli_proj_diag_details = true;
-    else if (arg == "--help" || arg == "-h") {
-      std::cout << "Usage: " << argv[0]
-                << " [--config config.yaml] [--probe-devices] [--headless] [--frames N]"
-                << " [--schedule serial|pipeline] [--car-device DEV] [--armor-device DEV]"
-                << " [--strict-device] [--armor-pool-size N] [--side R|B]"
-                << " [--start-frame N] [--speed X] [--loop 0|1] [--offline-deterministic]"
-                << " [--session-dir DIR] [--record-raw] [--record-overlay]"
-                << " [--timeline-jsonl PATH] [--control-file PATH] [--status-json PATH]"
-                << " [--preview-dir DIR] [--save-dir DIR] [--diag-jsonl PATH]"
-                << " [--debug-delay-ms N] [--sim-eval-topic TOPIC] [--sim-run-id ID]"
-                << " [--sim-diag-dir DIR] [--sim-diag-save-crops] [--sim-diag-no-jpg]"
-                << " [--sim-dotmatrix-dir DIR]\n";
-      return 0;
+  try {
+    for (int i = 1; i < argc; ++i) {
+      std::string arg = argv[i];
+      if (arg == "--config") config_path = require_arg(i, argc, argv, arg);
+      else if (arg == "--headless") headless = true;
+      else if (arg == "--probe-devices") probe_devices = true;
+      else if (arg == "--strict-device") cli_strict_device = true;
+      else if (arg == "--offline-deterministic") cli_offline_det = true;
+      else if (arg == "--record-raw") record_raw = true;
+      else if (arg == "--record-overlay") record_overlay = true;
+      else if (arg == "--video") { cli_video = require_arg(i, argc, argv, arg); has_cli_video = true; }
+      else if (arg == "--image") { cli_image = require_arg(i, argc, argv, arg); has_cli_image = true; }
+      else if (arg == "--schedule") cli_schedule = require_arg(i, argc, argv, arg);
+      else if (arg == "--car-device") cli_car_device = require_arg(i, argc, argv, arg);
+      else if (arg == "--armor-device") cli_armor_device = require_arg(i, argc, argv, arg);
+      else if (arg == "--armor-pool-size") cli_armor_pool_size = parse_int_strict(arg, require_arg(i, argc, argv, arg), 0, 64);
+      else if (arg == "--side") cli_side = require_arg(i, argc, argv, arg);
+      else if (arg == "--start-frame") cli_start_frame = parse_int_strict(arg, require_arg(i, argc, argv, arg), 0, std::numeric_limits<int>::max());
+      else if (arg == "--speed") {
+        cli_speed = parse_double_strict(arg, require_arg(i, argc, argv, arg));
+        if (cli_speed <= 0.0) {
+          throw std::invalid_argument("--speed must be > 0, got " + std::to_string(cli_speed));
+        }
+      }
+      else if (arg == "--loop") cli_loop = parse_int_strict(arg, require_arg(i, argc, argv, arg), 0, 1);
+      else if (arg == "--frames") max_frames = parse_int_strict(arg, require_arg(i, argc, argv, arg), 0, std::numeric_limits<int>::max());
+      else if (arg == "--save-dir") save_dir = require_arg(i, argc, argv, arg);
+      else if (arg == "--session-dir") session_dir = require_arg(i, argc, argv, arg);
+      else if (arg == "--timeline-jsonl") timeline_jsonl_path = require_arg(i, argc, argv, arg);
+      else if (arg == "--control-file") control_file_path = require_arg(i, argc, argv, arg);
+      else if (arg == "--status-json") status_json_path = require_arg(i, argc, argv, arg);
+      else if (arg == "--preview-dir") preview_dir = require_arg(i, argc, argv, arg);
+      else if (arg == "--sim-eval-topic") sim_eval_topic = require_arg(i, argc, argv, arg);
+      else if (arg == "--sim-run-id") sim_run_id = require_arg(i, argc, argv, arg);
+      else if (arg == "--sim-diag-dir") sim_diag_dir = require_arg(i, argc, argv, arg);
+      else if (arg == "--diag-jsonl") diag_jsonl_path = require_arg(i, argc, argv, arg);
+      else if (arg == "--debug-delay-ms") debug_delay_ms = parse_int_strict(arg, require_arg(i, argc, argv, arg), 0, 60000);
+      else if (arg == "--sim-diag-save-crops") sim_diag_save_crops = true;
+      else if (arg == "--sim-diag-no-jpg") sim_diag_no_jpg = true;
+      else if (arg == "--occlusion-aware") { cli_occlusion_aware = 1; saw_occ_aware = true; }
+      else if (arg == "--no-occlusion-aware") { cli_occlusion_aware = 0; saw_no_occ_aware = true; }
+      else if (arg == "--occlusion-mode") cli_occlusion_mode = require_arg(i, argc, argv, arg);
+      else if (arg == "--proj-diag-details") cli_proj_diag_details = true;
+      else if (arg == "--help" || arg == "-h") {
+        std::cout << "Usage: " << argv[0]
+                  << " [--config configs/offline_video_template.yaml] [--video PATH | --image PATH]"
+                  << " [--probe-devices] [--headless] [--frames N]"
+                  << " [--schedule serial|pipeline] [--car-device DEV] [--armor-device DEV]"
+                  << " [--strict-device] [--armor-pool-size N] [--side R|B]"
+                  << " [--occlusion-aware | --no-occlusion-aware]"
+                  << " [--occlusion-mode full|assoc_only|layer_only|plate_depth_only] [--proj-diag-details]"
+                  << " [--start-frame N] [--speed X] [--loop 0|1] [--offline-deterministic]"
+                  << " [--session-dir DIR] [--record-raw] [--record-overlay]"
+                  << " [--timeline-jsonl PATH] [--control-file PATH] [--status-json PATH]"
+                  << " [--preview-dir DIR] [--save-dir DIR] [--diag-jsonl PATH]"
+                  << " [--debug-delay-ms N] [--sim-eval-topic TOPIC] [--sim-run-id ID]"
+                  << " [--sim-diag-dir DIR] [--sim-diag-save-crops] [--sim-diag-no-jpg]\n";
+        return 0;
+      } else {
+        throw std::invalid_argument("Unknown option: " + arg + " (run with --help for usage)");
+      }
     }
+    if (has_cli_video && has_cli_image) {
+      throw std::invalid_argument("Conflicting options: --video and --image are mutually exclusive");
+    }
+    if (saw_occ_aware && saw_no_occ_aware) {
+      throw std::invalid_argument("Conflicting options: --occlusion-aware and --no-occlusion-aware cannot be used together");
+    }
+  } catch (const std::exception& e) {
+    std::cerr << "[CLI] Error: " << e.what() << "\n";
+    return 2;
   }
 
   try {
@@ -490,6 +566,21 @@ int main(int argc, char** argv) {
       auto report = radar::probe_openvino_devices(cfg.openvino_cache_dir);
       std::cout << radar::probe_report_to_json(report).dump(2) << "\n";
       return 0;
+    }
+    if (has_cli_video || has_cli_image) {
+      if (cfg.runtime_profile == "competition" || cfg.referee_transport != "disabled" || cfg.camera_mode != "test") {
+        std::cerr << "[CLI] Error: --video/--image require offline zero-publish mode "
+                     "(runtime.profile!=competition, referee.transport=disabled, global.camera_mode=test); got profile="
+                  << cfg.runtime_profile << " transport=" << cfg.referee_transport
+                  << " camera_mode=" << cfg.camera_mode << "\n";
+        return 2;
+      }
+      if (has_cli_video) {
+        cfg.test_video_path = cli_video;
+      } else {
+        cfg.test_video_path.clear();
+        cfg.test_img = cli_image;
+      }
     }
     if (!cli_schedule.empty()) {
       std::string s = cli_schedule;
@@ -517,7 +608,9 @@ int main(int argc, char** argv) {
     if (cli_proj_diag_details) cfg.projection_diag_details = true;
     if (!cli_side.empty()) {
       char c = static_cast<char>(std::toupper(static_cast<unsigned char>(cli_side[0])));
-      if (c != 'R' && c != 'B') throw std::invalid_argument("Invalid --side value: " + cli_side);
+      if (cli_side.size() != 1 || (c != 'R' && c != 'B')) {
+        throw std::invalid_argument("Invalid --side value: " + cli_side + " (expected R or B)");
+      }
       cfg.side = c;
     }
     if (cli_start_frame >= 0) cfg.test_start_frame = cli_start_frame;
@@ -548,6 +641,18 @@ int main(int argc, char** argv) {
       warnings.push_back("armor_device_fallback:" + pipeline.armor_compile_report().requested_device + "->" + pipeline.armor_device());
     }
 
+    const std::string active_calib = (cfg.side == 'R') ? cfg.calib_red : cfg.calib_blue;
+    std::cout << "[Startup] config=" << config_path
+              << " input=" << source.mode_description()
+              << " start_frame=" << cfg.test_start_frame
+              << " side=" << cfg.side
+              << " map_season=" << (cfg.map_season.empty() ? "custom" : cfg.map_season)
+              << " map=" << cfg.map_backup
+              << " calib=" << active_calib
+              << " openvino=" << ov_label
+              << " schedule=" << cfg.schedule_mode
+              << " referee=" << cfg.referee_transport
+              << " publish_disabled=" << (publish_disabled ? "true" : "false") << "\n";
     std::cout << "Loaded config: " << config_path
               << " | side=" << cfg.side
               << " | camera_mode=" << cfg.camera_mode

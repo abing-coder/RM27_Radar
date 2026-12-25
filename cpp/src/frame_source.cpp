@@ -100,20 +100,28 @@ bool decode_ros2_image(const sensor_msgs::msg::Image::ConstSharedPtr& msg, cv::M
 FrameSource::FrameSource(const RadarConfig& cfg) : cfg_(cfg) {
   if (cfg_.camera_mode == "test") {
     if (!cfg_.test_video_path.empty()) {
-      if (!fs::exists(cfg_.test_video_path)) {
-        throw std::runtime_error("Test video file not found: " + cfg_.test_video_path);
+      std::error_code ec;
+      if (!fs::is_regular_file(cfg_.test_video_path, ec) || ec) {
+        throw std::runtime_error("Test video file not found or not a regular file: " + cfg_.test_video_path);
+      }
+      if (fs::file_size(cfg_.test_video_path, ec) == 0 || ec) {
+        throw std::runtime_error("Test video file is empty: " + cfg_.test_video_path);
       }
       if (!cap_.open(cfg_.test_video_path)) {
         throw std::runtime_error("Failed to open test video: " + cfg_.test_video_path);
       }
       const double total_frames = cap_.get(cv::CAP_PROP_FRAME_COUNT);
       total_frames_ = (total_frames > 0.0) ? static_cast<int64_t>(total_frames) : 0;
+      if (total_frames_ <= 0) {
+        cap_.release();
+        throw std::runtime_error("Test video has zero readable frames: " + cfg_.test_video_path);
+      }
       if (cfg_.test_start_frame < 0 ||
-          (total_frames > 0.0 && static_cast<double>(cfg_.test_start_frame) >= total_frames)) {
+          static_cast<double>(cfg_.test_start_frame) >= static_cast<double>(total_frames_)) {
         cap_.release();
         throw std::runtime_error(
             "Test video start_frame out of range: " + std::to_string(cfg_.test_start_frame) +
-            " (total=" + std::to_string(static_cast<int64_t>(total_frames)) + ")");
+            " (total=" + std::to_string(total_frames_) + ")");
       }
       if (cfg_.test_start_frame > 0) {
         const bool seek_ok = cap_.set(cv::CAP_PROP_POS_FRAMES, cfg_.test_start_frame);
@@ -133,6 +141,15 @@ FrameSource::FrameSource(const RadarConfig& cfg) : cfg_(cfg) {
       video_boundary_reset_ = false;
       mode_desc_ = "test_video:" + cfg_.test_video_path;
       return;
+    }
+    {
+      std::error_code ec;
+      if (cfg_.test_img.empty() || !fs::is_regular_file(cfg_.test_img, ec) || ec) {
+        throw std::runtime_error("Test image file not found or not a regular file: " + cfg_.test_img);
+      }
+      if (fs::file_size(cfg_.test_img, ec) == 0 || ec) {
+        throw std::runtime_error("Test image file is empty: " + cfg_.test_img);
+      }
     }
     static_image_ = cv::imread(cfg_.test_img, cv::IMREAD_COLOR);
     if (static_image_.empty()) {

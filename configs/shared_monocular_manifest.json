@@ -113,7 +113,8 @@
     "tests/test_reacq_conflict_config.py",
     "tests/test_openvino_scheduling_selection.py",
     "tests/test_monocular_occlusion.py",
-    "tests/test_high_fidelity_sim_only.py"
+    "tests/test_high_fidelity_sim_only.py",
+    "tests/test_p0_cli_and_input_validation.py"
   ],
   "hybrid_files": [
     "cpp/CMakeLists.txt",
