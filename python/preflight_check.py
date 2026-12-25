@@ -274,8 +274,10 @@ def run_preflight_check(
     # Map mask resolution
     map_images = dict(paths.get("map_images") or {})
     presets = dict(paths.get("map_presets") or {})
+    active_preset: dict[str, Any] = {}
     if season and season in presets and isinstance(presets[season], Mapping):
-        map_images.update(dict(presets[season]))
+        active_preset = dict(presets[season])
+        map_images.update(active_preset)
     mask_raw = str(map_images.get("mask") or "")
     mask_path = _resolve_path(base_dir, mask_raw) if mask_raw else None
     mask_sha = ""
@@ -288,7 +290,8 @@ def run_preflight_check(
     # Calibration check + sidecar metadata consistency
     calib_cfg = dict(paths.get("calibration") or {})
     side_key = "red" if side == "R" else "blue"
-    calib_raw = str(calib_cfg.get(side_key) or "")
+    calib_preset_key = "calib_red" if side == "R" else "calib_blue"
+    calib_raw = str(active_preset.get(calib_preset_key) or calib_cfg.get(side_key) or "")
     calib_path = _resolve_path(base_dir, calib_raw) if calib_raw else None
     if calib_path and calib_path.is_file():
         calib_sha = _sha256_file(calib_path)
@@ -520,6 +523,7 @@ def run_preflight_check(
         "side": side,
         "camera_mode": cam_mode,
         "effective_input": effective_input,
+        "effective_calib": calib_raw,
         "start_frame": start_frame,
         "clock_domain": clock_domain,
         "publish_disabled": publish_disabled,

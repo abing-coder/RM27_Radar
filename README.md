@@ -118,7 +118,7 @@ echo "$out"
 
 ### 只回放比赛录像
 
-无需启动 Gazebo 或准备仿真车模。完成 C++ 编译后，使用 `./cpp/build/radar_vision_cpp --config configs/offline_video_template.yaml` 直接查看测试图。可追加 `--video /path/to/match.mp4` 或 `--image /path/to/frame.png`，两者互斥且仅限关闭外发的离线模式。换录像后请[匹配地图与标定](docs/SETUP.md#直接回放录像)。图形环境可运行 `python3 -B tools/offline_acceptance.py --check-windows` 复核双窗口和回放。
+无需启动 Gazebo 或准备仿真车模。完成 C++ 编译后，省略 `--config` 默认读取根目录 `config.yaml`（裸跑强制零外发，切换 `global.map_season` 可从 `paths.map_presets` 自动绑定 `calib_red`/`calib_blue`）；也可使用 `./cpp/build/radar_vision_cpp --config configs/offline_video_template.yaml` 直接查看测试图，并追加 `--video /path/to/match.mp4` 或 `--image /path/to/frame.png`（互斥且仅限关闭外发的离线模式）。换录像后请[匹配地图与标定](docs/SETUP.md#直接回放录像)。图形环境可运行 `python3 -B tools/offline_acceptance.py --check-windows` 复核双窗口和回放。
 
 ## 项目内容
 

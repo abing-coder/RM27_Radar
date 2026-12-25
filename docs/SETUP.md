@@ -21,7 +21,7 @@ sudo apt install build-essential cmake libopencv-dev libeigen3-dev libyaml-cpp-d
 
 ## 直接回放录像
 
-在仓库根目录运行 C++ 程序即可打开识别画面 `img` 和地图 `map_main`。测试图可一直显示，录像播到结尾退出。点选任一窗口后按空格暂停或继续，按 `n` 单步，按 `[` 或 `]` 跳转 30 帧，按 `r` 回到起始帧，按 `q` 或 `Esc` 退出。无显示器时追加 `--headless --frames 150`。
+在仓库根目录运行 C++ 程序即可打开识别画面 `img` 和地图 `map_main`。省略 `--config` 时默认读取根目录 `config.yaml`（强制零外发：若 `runtime.profile: 'competition'` 或 `referee.transport != 'disabled'` 则拒绝裸跑；在 `paths.map_presets` 下可为赛季配置可选 `calib_red`/`calib_blue`，切换 `global.map_season` 时自动同步地图与标定）。`configs/offline_video_template.yaml` 保留为固定离线模板。测试图可一直显示，录像播到结尾退出。点选任一窗口后按空格暂停或继续，按 `n` 单步，按 `[` 或 `]` 跳转 30 帧，按 `r` 回到起始帧，按 `q` 或 `Esc` 退出。无显示器时追加 `--headless --frames 150`。
 
 ### 自己的录像
 

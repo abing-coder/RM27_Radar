@@ -24,10 +24,10 @@ import preflight_check as pc  # noqa: E402
 def _cpp_bin() -> Path:
     env = os.environ.get("RM27_RADAR_CPP_BIN", "").strip()
     if env:
-        p = Path(env)
+        p = Path(env).resolve()
         if p.is_file() and os.access(p, os.X_OK):
             return p
-    cand = ROOT / "cpp" / "build" / "radar_vision_cpp"
+    cand = (ROOT / "cpp" / "build" / "radar_vision_cpp").resolve()
     if cand.is_file() and os.access(cand, os.X_OK):
         return cand
     pytest.skip("radar_vision_cpp binary not found (set RM27_RADAR_CPP_BIN)")
@@ -148,23 +148,44 @@ def test_p0_cli_rejects_invalid_and_conflicting_args(bad_args: list[str]) -> Non
     assert proc.stderr.strip(), f"expected explicit error on stderr for {bad_args}"
 
 
-def test_p0_omitted_config_defaults_to_offline_template_and_logs_startup_summary() -> None:
+def _absolutize_template_paths(cfg: dict) -> dict:
+    p = cfg.setdefault("paths", {})
+    if p.get("test_img"):
+        p["test_img"] = str(ROOT / p["test_img"])
+    cal = p.get("calibration") or {}
+    for k in ("red", "blue"):
+        if cal.get(k):
+            cal[k] = str(ROOT / cal[k])
+    for section in (p.get("map_images") or {}, *(v for v in (p.get("map_presets") or {}).values() if isinstance(v, dict))):
+        for k, v in list(section.items()):
+            if isinstance(v, str) and v and not Path(v).is_absolute():
+                section[k] = str(ROOT / v)
+    md = p.get("models") or {}
+    for k, v in list(md.items()):
+        if isinstance(v, str) and v and not Path(v).is_absolute():
+            md[k] = str(ROOT / v)
+    return cfg
+
+
+def test_p0_omitted_config_reads_root_config_with_zero_publish_guard_and_preset_calib(tmp_path: Path) -> None:
     bin_path = _cpp_bin()
     help_proc = _run_bin(bin_path, ["--help"])
     assert help_proc.returncode == 0
     assert "--video" in help_proc.stdout
     assert "--image" in help_proc.stdout
-    assert "offline_video_template.yaml" in help_proc.stdout
+    assert "config.yaml" in help_proc.stdout
 
-    proc = _run_bin(bin_path, ["--headless", "--frames", "1"])
+    # 1. Safe zero-publish config.yaml in cwd succeeds on bare launch and logs [Startup]
+    safe_cfg = _absolutize_template_paths(_load_template())
+    safe_dir = tmp_path / "safe_cwd"
+    _write_cfg(safe_dir / "config.yaml", safe_cfg)
+    proc = _run_bin(bin_path, ["--headless", "--frames", "1"], cwd=safe_dir)
     assert proc.returncode == 0, f"stderr={proc.stderr}\nstdout={proc.stdout}"
-    assert "configs/offline_video_template.yaml" in proc.stdout
-    assert "raw/ultra2025_radar_data/ultra2025_match.mp4" not in proc.stdout
     startup_lines = [ln for ln in proc.stdout.splitlines() if ln.startswith("[Startup]")]
     assert len(startup_lines) == 1, f"expected single [Startup] line, got:\n{proc.stdout}"
     sline = startup_lines[0]
     for token in (
-        "config=",
+        "config=config.yaml",
         "input=",
         "start_frame=",
         "side=",
@@ -177,6 +198,51 @@ def test_p0_omitted_config_defaults_to_offline_template_and_logs_startup_summary
         "publish_disabled=true",
     ):
         assert token in sline, f"missing {token!r} in startup summary: {sline}"
+
+    # 2. Risky config.yaml (radio_ros or competition) MUST be refused on bare launch
+    for idx, (prof, trans) in enumerate((("offline", "radio_ros"), ("competition", "disabled"))):
+        bad_cfg = _absolutize_template_paths(_load_template())
+        bad_cfg["runtime"]["profile"] = prof
+        bad_cfg["referee"]["transport"] = trans
+        bad_dir = tmp_path / f"bad_cwd_{idx}"
+        _write_cfg(bad_dir / "config.yaml", bad_cfg)
+        bproc = _run_bin(bin_path, ["--headless", "--frames", "1"], cwd=bad_dir)
+        assert bproc.returncode == 2, f"expected rc=2 for bare launch ({prof},{trans}), got {bproc.returncode}\n{bproc.stdout}\n{bproc.stderr}"
+        assert "[StartupCheck] FAILED" in bproc.stderr
+
+    # 3. map_presets optional calib_blue auto-binds calibration in both preflight and C++
+    ultra_vid = ROOT / "raw/ultra2025_radar_data/ultra2025_match.mp4"
+    ultra_blue = ROOT / "raw/ultra2025_radar_data/calibration/blue.npy"
+    if ultra_vid.is_file() and ultra_blue.is_file():
+        pcfg = _load_template()
+        pcfg["global"]["map_season"] = "ultra2025"
+        pcfg["global"]["state"] = "B"
+        pcfg["global"]["test"]["video_path"] = str(ultra_vid)
+        pcfg["global"]["test"]["start_frame"] = 1500
+        pcfg["paths"]["map_presets"]["ultra2025"] = {
+            "red": "assets/maps/2026/red.jpg",
+            "blue": "raw/ultra2025_radar_data/calibration/map_blue.jpg",
+            "mask": "raw/ultra2025_radar_data/calibration/map_mask.ultra2025.png",
+            "backup": "raw/ultra2025_radar_data/calibration/map.jpg",
+            "calib_blue": "raw/ultra2025_radar_data/calibration/blue.npy",
+        }
+        pyaml = _write_cfg(tmp_path / "preset_calib.yaml", pcfg)
+        rep = pc.run_preflight_check(pyaml, repo_root=ROOT)
+        assert rep["ok"] is True, rep["checks"]
+        assert rep["effective_calib"] == "raw/ultra2025_radar_data/calibration/blue.npy"
+        p_cpp = _run_bin(bin_path, ["--config", str(pyaml), "--headless", "--frames", "1"])
+        assert p_cpp.returncode == 0, f"stderr={p_cpp.stderr}"
+        assert "calib=raw/ultra2025_radar_data/calibration/blue.npy" in p_cpp.stdout
+
+        # Repo root bare launch check when main config.yaml uses ultra2025
+        root_cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+        if (root_cfg.get("global") or {}).get("map_season") == "ultra2025" and (root_cfg.get("referee") or {}).get("transport") == "disabled":
+            rproc = _run_bin(bin_path, ["--headless", "--frames", "3", "--start-frame", "1500"], cwd=ROOT)
+            assert rproc.returncode == 0, f"stderr={rproc.stderr}\nstdout={rproc.stdout}"
+            assert "config=config.yaml" in rproc.stdout
+            assert "map_season=ultra2025" in rproc.stdout
+            assert "calib=raw/ultra2025_radar_data/calibration/blue.npy" in rproc.stdout
+            assert "referee=disabled" in rproc.stdout
 
 
 def test_p0_video_and_image_overrides_unicode_spaces_and_readonly(tmp_path: Path) -> None:

@@ -450,7 +450,8 @@ int main(int argc, char** argv) {
   std::signal(SIGINT, signal_handler);
   std::signal(SIGTERM, signal_handler);
 
-  std::string config_path = "configs/offline_video_template.yaml";
+  std::string config_path = "config.yaml";
+  bool config_explicit = false;
   bool headless = false;
   bool probe_devices = false;
   bool cli_strict_device = false;
@@ -492,7 +493,7 @@ int main(int argc, char** argv) {
   try {
     for (int i = 1; i < argc; ++i) {
       std::string arg = argv[i];
-      if (arg == "--config") config_path = require_arg(i, argc, argv, arg);
+      if (arg == "--config") { config_path = require_arg(i, argc, argv, arg); config_explicit = true; }
       else if (arg == "--headless") headless = true;
       else if (arg == "--probe-devices") probe_devices = true;
       else if (arg == "--strict-device") cli_strict_device = true;
@@ -534,7 +535,7 @@ int main(int argc, char** argv) {
       else if (arg == "--proj-diag-details") cli_proj_diag_details = true;
       else if (arg == "--help" || arg == "-h") {
         std::cout << "Usage: " << argv[0]
-                  << " [--config configs/offline_video_template.yaml] [--video PATH | --image PATH]"
+                  << " [--config config.yaml] [--video PATH | --image PATH]"
                   << " [--probe-devices] [--headless] [--frames N]"
                   << " [--schedule serial|pipeline] [--car-device DEV] [--armor-device DEV]"
                   << " [--strict-device] [--armor-pool-size N] [--side R|B]"
@@ -568,6 +569,12 @@ int main(int argc, char** argv) {
       auto report = radar::probe_openvino_devices(cfg.openvino_cache_dir);
       std::cout << radar::probe_report_to_json(report).dump(2) << "\n";
       return 0;
+    }
+    if (!config_explicit && (cfg.runtime_profile == "competition" || cfg.referee_transport != "disabled")) {
+      std::cerr << "[StartupCheck] FAILED: Default bare launch (config.yaml) forbids referee publish "
+                   "(profile=" << cfg.runtime_profile << ", transport=" << cfg.referee_transport
+                << "). Set referee.transport='disabled' in config.yaml, or pass --config explicitly.\n";
+      return 2;
     }
     if (has_cli_video || has_cli_image) {
       if (cfg.runtime_profile == "competition" || cfg.referee_transport != "disabled" || cfg.camera_mode != "test") {

@@ -300,6 +300,8 @@ RadarConfig load_radar_config(const std::string& path) {
           cfg.map_blue = read_or<std::string>(kv.second, "blue", cfg.map_blue);
           cfg.map_mask = read_or<std::string>(kv.second, "mask", cfg.map_mask);
           cfg.map_backup = read_or<std::string>(kv.second, "backup", cfg.map_backup);
+          cfg.calib_red = read_or<std::string>(kv.second, "calib_red", cfg.calib_red);
+          cfg.calib_blue = read_or<std::string>(kv.second, "calib_blue", cfg.calib_blue);
           break;
         }
       }
