@@ -504,3 +504,41 @@ target_compile_options(test_reacq_conflict_guard_cpp PRIVATE
   $<$<CONFIG:Release>:-O3>
 )
 add_test(NAME reacq_conflict_guard COMMAND test_reacq_conflict_guard_cpp --mode guard)
+
+add_executable(test_hik_mvs_mock_cpp
+  tests/test_hik_mvs_mock_cpp.cpp
+  src/frame_source.cpp
+  src/media_clock.cpp
+)
+target_include_directories(test_hik_mvs_mock_cpp PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/tests/mock_mvs
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${OpenCV_INCLUDE_DIRS}
+)
+target_link_libraries(test_hik_mvs_mock_cpp PRIVATE
+  ${OpenCV_LIBS}
+)
+target_compile_definitions(test_hik_mvs_mock_cpp PRIVATE RADAR_HAS_HIK_MVS)
+target_compile_options(test_hik_mvs_mock_cpp PRIVATE
+  -Wall -Wextra -Wno-unused-parameter
+  $<$<CONFIG:Release>:-O3>
+)
+add_test(NAME hik_mvs_mock COMMAND test_hik_mvs_mock_cpp)
+
+add_executable(test_hik_mvs_disabled_cpp
+  tests/test_hik_mvs_mock_cpp.cpp
+  src/frame_source.cpp
+  src/media_clock.cpp
+)
+target_include_directories(test_hik_mvs_disabled_cpp PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${OpenCV_INCLUDE_DIRS}
+)
+target_link_libraries(test_hik_mvs_disabled_cpp PRIVATE
+  ${OpenCV_LIBS}
+)
+target_compile_options(test_hik_mvs_disabled_cpp PRIVATE
+  -Wall -Wextra -Wno-unused-parameter
+  $<$<CONFIG:Release>:-O3>
+)
+add_test(NAME hik_mvs_disabled COMMAND test_hik_mvs_disabled_cpp)

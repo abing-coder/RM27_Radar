@@ -3,9 +3,12 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
+#include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 
@@ -125,8 +128,15 @@ bool FrameSource::seek_frame(int64_t target_frame) {
 bool FrameSource::reset_stream() {
   if (is_test_video_) return seek_frame(cfg_.test_start_frame);
   ++non_video_generation_;
+  static_image_frame_idx_ = 0;
   has_last_frame_ = false;
   return true;
+}
+
+void FrameSource::set_static_image_deterministic(bool enabled, double fps) {
+  static_image_deterministic_ = enabled;
+  const double eff_fps = (std::isfinite(fps) && fps > 0.0) ? fps : 25.0;
+  static_image_step_ns_ = std::max<int64_t>(1, static_cast<int64_t>(std::llround(1e9 / eff_fps)));
 }
 
 void FrameSource::set_playback_speed(double speed) {
@@ -158,7 +168,26 @@ bool FrameSource::next_frame(cv::Mat& out_frame, FrameMetadata& out_meta) {
 
   if (use_static_image_) {
     out_frame = static_image_.clone();
-    fill_meta(mode_desc_, "steady_mono", "static_image_steady_clock");
+    if (static_image_deterministic_) {
+      const int64_t mono_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch())
+                                  .count();
+      out_meta.source = mode_desc_;
+      out_meta.seq = ++seq_counter_;
+      out_meta.capture_time_ns = static_image_frame_idx_++ * static_image_step_ns_;
+      out_meta.clock_domain = "offline_deterministic_image";
+      out_meta.recv_mono_ns = mono_ns;
+      out_meta.source_frame_idx = -1;
+      out_meta.stream_generation = non_video_generation_;
+      out_meta.reset_required = false;
+      out_meta.media_time_source = "synthetic_fixed_fps";
+      out_meta.media_time_fallback_reason = "static_image_deterministic_clock";
+      out_meta.time_fallback_source = "static_image_deterministic_clock";
+    } else {
+      fill_meta(mode_desc_, "steady_mono", "static_image_steady_clock");
+      out_meta.media_time_source = "steady_clock";
+      out_meta.media_time_fallback_reason = "static_image_steady_clock";
+    }
     return true;
   }
 #ifdef RADAR_HAS_HIK_MVS
@@ -219,10 +248,20 @@ bool FrameSource::next_frame(cv::Mat& out_frame, FrameMetadata& out_meta) {
 
 #ifdef RADAR_HAS_HIK_MVS
 void FrameSource::init_hik() {
+  auto fmt_ret = [](int ret) {
+    std::ostringstream oss;
+    oss << "0x" << std::hex << static_cast<unsigned int>(ret);
+    return oss.str();
+  };
+  auto fail = [&](const std::string& msg) {
+    close_hik();
+    throw std::runtime_error(msg);
+  };
+
   MV_CC_DEVICE_INFO_LIST dev_list{};
   int ret = MV_CC_EnumDevices(MV_USB_DEVICE | MV_GIGE_DEVICE, &dev_list);
   if (ret != MV_OK || dev_list.nDeviceNum == 0) {
-    throw std::runtime_error("No Hikvision camera detected");
+    throw std::runtime_error("No Hikvision camera detected (ret=" + fmt_ret(ret) + ")");
   }
   unsigned int idx = 0;
   if (!cfg_.camera_serial.empty()) {
@@ -243,29 +282,58 @@ void FrameSource::init_hik() {
     }
   }
   ret = MV_CC_CreateHandle(&hik_handle_, dev_list.pDeviceInfo[idx]);
-  if (ret != MV_OK) throw std::runtime_error("MV_CC_CreateHandle failed");
+  if (ret != MV_OK) {
+    hik_handle_ = nullptr;
+    throw std::runtime_error("MV_CC_CreateHandle failed (ret=" + fmt_ret(ret) + ")");
+  }
   ret = MV_CC_OpenDevice(hik_handle_);
-  if (ret != MV_OK) throw std::runtime_error("MV_CC_OpenDevice failed");
-  MV_CC_SetEnumValue(hik_handle_, "TriggerMode", 0);
-  MV_CC_SetFloatValue(hik_handle_, "ExposureTime", static_cast<float>(cfg_.camera_exposure_us));
-  MV_CC_SetFloatValue(hik_handle_, "Gain", static_cast<float>(cfg_.camera_gain));
+  if (ret != MV_OK) fail("MV_CC_OpenDevice failed (ret=" + fmt_ret(ret) + ")");
+  ret = MV_CC_SetEnumValue(hik_handle_, "TriggerMode", 0);
+  if (ret != MV_OK) fail("MV_CC_SetEnumValue(TriggerMode) failed (ret=" + fmt_ret(ret) + ")");
+  ret = MV_CC_SetFloatValue(hik_handle_, "ExposureTime", static_cast<float>(cfg_.camera_exposure_us));
+  if (ret != MV_OK) fail("MV_CC_SetFloatValue(ExposureTime) failed (ret=" + fmt_ret(ret) + ")");
+  ret = MV_CC_SetFloatValue(hik_handle_, "Gain", static_cast<float>(cfg_.camera_gain));
+  if (ret != MV_OK) fail("MV_CC_SetFloatValue(Gain) failed (ret=" + fmt_ret(ret) + ")");
   MVCC_INTVALUE stParam{};
-  MV_CC_GetIntValue(hik_handle_, "PayloadSize", &stParam);
+  ret = MV_CC_GetIntValue(hik_handle_, "PayloadSize", &stParam);
+  if (ret != MV_OK || stParam.nCurValue == 0) {
+    fail("MV_CC_GetIntValue(PayloadSize) failed or returned 0 (ret=" + fmt_ret(ret) + ")");
+  }
   hik_payload_size_ = stParam.nCurValue;
   hik_raw_buf_.resize(hik_payload_size_);
+  hik_first_frame_logged_ = false;
+  hik_consecutive_timeouts_ = 0;
   ret = MV_CC_StartGrabbing(hik_handle_);
-  if (ret != MV_OK) throw std::runtime_error("MV_CC_StartGrabbing failed");
+  if (ret != MV_OK) fail("MV_CC_StartGrabbing failed (ret=" + fmt_ret(ret) + ")");
 }
 
 bool FrameSource::read_hik(cv::Mat& out_frame) {
   MV_FRAME_OUT_INFO_EX stInfo{};
   int ret = MV_CC_GetOneFrameTimeout(hik_handle_, hik_raw_buf_.data(), hik_payload_size_, &stInfo, 1000);
-  if (ret != MV_OK) return false;
+  if (ret != MV_OK) {
+    ++hik_consecutive_timeouts_;
+    return false;
+  }
+  if (stInfo.nWidth == 0 || stInfo.nHeight == 0 || stInfo.nFrameLen == 0 ||
+      stInfo.nFrameLen > hik_payload_size_) {
+    ++hik_consecutive_timeouts_;
+    return false;
+  }
+  hik_consecutive_timeouts_ = 0;
+  if (!hik_first_frame_logged_) {
+    std::cout << "[HikMVS] First frame " << stInfo.nWidth << "x" << stInfo.nHeight
+              << " pixel_type=0x" << std::hex << stInfo.enPixelType << std::dec
+              << " len=" << stInfo.nFrameLen << "\n";
+    hik_first_frame_logged_ = true;
+  }
+  const size_t pixels = static_cast<size_t>(stInfo.nWidth) * static_cast<size_t>(stInfo.nHeight);
   if (stInfo.enPixelType == PixelType_Gvsp_BGR8_Packed) {
+    if (stInfo.nFrameLen < pixels * 3) return false;
     out_frame = cv::Mat(stInfo.nHeight, stInfo.nWidth, CV_8UC3, hik_raw_buf_.data()).clone();
     return true;
   }
   if (stInfo.enPixelType == PixelType_Gvsp_BayerRG8) {
+    if (stInfo.nFrameLen < pixels) return false;
     cv::Mat bayer(stInfo.nHeight, stInfo.nWidth, CV_8UC1, hik_raw_buf_.data());
     cv::cvtColor(bayer, out_frame, cv::COLOR_BayerRG2BGR);
     return true;

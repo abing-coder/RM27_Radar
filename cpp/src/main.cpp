@@ -347,6 +347,8 @@ nlohmann::json build_status_json(bool running,
   return {
       {"running", running},
       {"paused", paused},
+      {"playback_speed", source.playback_speed()},
+      {"loop", source.loop_enabled()},
       {"schedule_mode", cfg.schedule_mode},
       {"camera_mode", cfg.camera_mode},
       {"side", std::string(1, cfg.side)},
@@ -618,6 +620,7 @@ int main(int argc, char** argv) {
       std::cout << "[Warmup] Completed " << cfg.warmup_frames << " isolated warmup frames and reset state\n";
     }
     radar::FrameSource source(cfg);
+    source.set_static_image_deterministic(cli_offline_det);
     source.set_headless_no_throttle(headless && (control_file_path.empty() || cli_offline_det));
     radar::TelemetryPublisher telemetry(cfg);
     if (cfg.runtime_profile == "competition" && !telemetry.is_ready()) {
@@ -729,6 +732,10 @@ int main(int argc, char** argv) {
     uint64_t ui_gen = 1;
     bool ui_dirty = false;
     bool windows_initialized = false;
+    bool windows_rendered = false;
+    bool map_window_rendered = false;
+    bool img_seen_visible = false;
+    bool map_seen_visible = false;
 
     std::mutex result_mtx;
     auto emit_frame = [&](const radar::FrameEnvelope& env,
@@ -857,9 +864,13 @@ int main(int argc, char** argv) {
           if (on_gen_reset) on_gen_reset(active_gen);
           step_budget.store(paused.load() ? 1 : 0);
         }
-      } else if (act == "set_speed") source.set_playback_speed(cmd.speed);
-      else if (act == "set_loop") source.set_loop(cmd.loop);
-      else if (act == "snapshot") {
+      } else if (act == "set_speed") {
+        source.set_playback_speed(cmd.speed);
+        cfg.test_playback_speed = source.playback_speed();
+      } else if (act == "set_loop") {
+        source.set_loop(cmd.loop);
+        cfg.test_loop = source.loop_enabled();
+      } else if (act == "snapshot") {
         { std::lock_guard<std::mutex> slk(snap_mtx); snap_tag = cmd.tag; }
         snap_requested.store(true);
       } else if (act == "restart") {
@@ -899,19 +910,45 @@ int main(int argc, char** argv) {
       if (show) {
         draw_hud_overlay(cam_c, cfg, ov_label, cfg.schedule_mode, res_c, fps_c, paused.load(), src_c, gen_c);
         cv::imshow("img", cam_c);
-        if (!map_c.empty()) cv::imshow("map_main", map_c);
+        if (!map_c.empty()) {
+          cv::imshow("map_main", map_c);
+          map_window_rendered = true;
+        }
+        windows_rendered = true;
       }
       int key = cv::waitKey(1) & 0xFF;
+      if (windows_rendered) {
+        auto is_window_closed = [](const char* name, bool& seen_visible) -> bool {
+          const double vis = cv::getWindowProperty(name, cv::WND_PROP_VISIBLE);
+          if (vis >= 1.0) {
+            seen_visible = true;
+            return false;
+          }
+          if (seen_visible && vis < 1.0) return true;
+          if (vis < 0.0 && cv::getWindowProperty(name, cv::WND_PROP_AUTOSIZE) < 0.0) return true;
+          return false;
+        };
+        if (is_window_closed("img", img_seen_visible) ||
+            (map_window_rendered && is_window_closed("map_main", map_seen_visible))) {
+          g_stop.store(true);
+        }
+      }
       if (key == 27 || key == 'q') g_stop.store(true);
       else if (key == ' ') paused.store(!paused.load());
       else if (key == 'n' || key == '.') handle_control_action({"step", 0, 1.0, false, ""}, on_gen_reset);
       else if (key == '[') handle_control_action({"seek", std::max<int64_t>(0, last_src_idx - 30), 1.0, false, ""}, on_gen_reset);
       else if (key == ']') handle_control_action({"seek", std::max<int64_t>(0, last_src_idx + 30), 1.0, false, ""}, on_gen_reset);
       else if (key == 'r') handle_control_action({"restart", 0, 1.0, false, ""}, on_gen_reset);
-      else if (key == '+' || key == '=') source.set_playback_speed(cfg.test_playback_speed * 1.25);
-      else if (key == '-') source.set_playback_speed(cfg.test_playback_speed * 0.8);
-      else if (key == 'l') source.set_loop(!cfg.test_loop);
-      else if (key == 's') handle_control_action({"snapshot", 0, 1.0, false, "manual"}, on_gen_reset);
+      else if (key == '+' || key == '=') {
+        source.set_playback_speed(source.playback_speed() * 1.25);
+        cfg.test_playback_speed = source.playback_speed();
+      } else if (key == '-') {
+        source.set_playback_speed(source.playback_speed() * 0.8);
+        cfg.test_playback_speed = source.playback_speed();
+      } else if (key == 'l') {
+        source.set_loop(!source.loop_enabled());
+        cfg.test_loop = source.loop_enabled();
+      } else if (key == 's') handle_control_action({"snapshot", 0, 1.0, false, "manual"}, on_gen_reset);
     };
 
     auto read_next_envelope = [&](radar::FrameEnvelope& env,

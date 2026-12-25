@@ -22,10 +22,13 @@ class FrameSource {
   bool next_frame(cv::Mat& out_frame, FrameMetadata& out_meta);
   bool next_frame(cv::Mat& out_frame);
   void set_headless_no_throttle(bool enabled) { headless_no_throttle_ = enabled; }
+  void set_static_image_deterministic(bool enabled, double fps = 25.0);
   bool seek_frame(int64_t target_frame);
   bool reset_stream();
   void set_loop(bool enabled) { cfg_.test_loop = enabled; }
+  bool loop_enabled() const { return cfg_.test_loop; }
   void set_playback_speed(double speed);
+  double playback_speed() const { return cfg_.test_playback_speed; }
   int64_t total_frames() const { return total_frames_; }
   double fps() const { return is_test_video_ ? media_clock_.effective_fps() : 0.0; }
   std::string source_type() const;
@@ -38,6 +41,9 @@ class FrameSource {
   RadarConfig cfg_;
   std::string mode_desc_;
   bool use_static_image_ = false;
+  bool static_image_deterministic_ = false;
+  int64_t static_image_step_ns_ = 40000000;
+  int64_t static_image_frame_idx_ = 0;
   cv::Mat static_image_;
   cv::VideoCapture cap_;
   int64_t total_frames_ = 0;
@@ -56,6 +62,8 @@ class FrameSource {
   void* hik_handle_ = nullptr;
   unsigned int hik_payload_size_ = 0;
   std::vector<unsigned char> hik_raw_buf_;
+  bool hik_first_frame_logged_ = false;
+  int hik_consecutive_timeouts_ = 0;
   void init_hik();
   bool read_hik(cv::Mat& out_frame);
   void close_hik();
