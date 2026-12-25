@@ -14,7 +14,7 @@ bash scripts/sim_radar.sh
 `bash scripts/start_launcher.sh` 中的「仿真控制台」直接调用同一脚本，默认配置一致，不提供旧模式或自动回退。
 
 - 青色空心圈是与图像时间对齐的实际位置，橙色点是视觉实测，白线连接同编号的两个位置，紫色叉号表示遮挡保持或盲区预测。按 Ctrl+C 退出。
-- 常用参数：`--side B|R` 切换蓝/红方，`--freeze` 固定车辆（仍使用同一出生位与车模），`--no-gazebo-gui` 仅显示相机与地图，`--camera-profile rm27_s98_hd` 切换标准中心机位，`--no-occlusion-aware` 关闭遮挡关联与门控回退旧选层，`--identity-overlay-yaml configs/sim_identity_ca_h1.yaml` 叠加身份保护实验配置。
+- 常用参数：`--side B|R` 切换蓝/红方，`--freeze` 固定车辆（仍使用同一出生位与车模），`--no-gazebo-gui` 仅显示相机与地图，`--camera-profile rm27_s98_hd` 切换标准中心机位，`--no-occlusion-aware` 关闭遮挡关联与门控回退旧选层，`--identity-overlay-yaml configs/sim_identity_reacq_guard.yaml` 叠加默认关闭的身份冲突门控实验配置（去掉该参数即回退默认，`configs/sim_identity_ca_h1.yaml` 仍保留用于对照）。
 - `--shared-neural` 保留为兼容空操作，不会覆盖显式 `--camera-profile`。`--scene rules_2027_8car`、`--scene candidate_c2`、`--scene legacy`、`--robot-profile basic`、`--camera-profile legacy_4p3m`、`--lighting-profile legacy`、`--shared-demo` 与 `--sim-dotmatrix-dir` 均已退役，脚本会在启动 Gazebo 前报错退出。
 
 ## 外部资产准备与缺件排查

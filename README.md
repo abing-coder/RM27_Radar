@@ -32,7 +32,7 @@ bash scripts/sim_radar.sh
 
 仿真 `shared_fused` 模式默认启用车板关联与地形门控选层（可加 `--no-occlusion-aware` 回退），实车 `main` 分支保持默认关闭。[单目遮挡实验报告](docs/MONOCULAR_OCCLUSION_REPORT.md)
 
-车辆重新出现后，车框可能先恢复，编号仍沿用旧值。排查位置突跳时，请同时核对车号、装甲识别结果和实测状态。
+车辆重新出现后，车框可能先恢复，编号仍沿用旧值。排查位置突跳时，请同时核对车号、装甲识别结果和实测状态。默认关闭可选的身份冲突门控（`algorithm.identity.reacq_conflict_guard: false`），仿真可通过 `--identity-overlay-yaml configs/sim_identity_reacq_guard.yaml` 试用，去掉该参数即可回退。[身份恢复与对照报告](docs/MONOCULAR_REACQUISITION_REPORT.md)
 
 ## 致谢
 
