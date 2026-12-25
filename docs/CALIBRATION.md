@@ -84,7 +84,7 @@ python3 -B python/preflight_check.py --config "$out/practice.yaml" --json
 ## 换到自己的赛场
 
 1. **固定成像条件。** 锁紧镜头和支架，确定分辨率、裁剪与对焦。选点前检查近端和远端地标是否可辨，尽量让点围住机器人活动区域。避免点排成一线或集中在同一角落。
-2. **准备本地配置。** 录像使用 `global.camera_mode: test` 和 `global.test.video_path`，海康相机使用 `hik` 并填写本机序列号。核对 `global.state`、`global.map_season`、对应赛季底图与掩码。配置副本的顶层 `calibration` 控制点数，`paths.calibration.blue` 或 `red` 指向本次可写的 `.npy`。详见[现场设备检查](MONOCULAR_OPERATOR_SOP.md)。
+2. **准备本地配置。** 录像使用 `global.camera_mode: test` 和 `global.test.video_path`，海康相机使用 `hik` 并填写本机序列号。核对 `global.state`、`global.map_season`、对应赛季底图与掩码。配置副本的顶层 `calibration` 控制点数，`paths.calibration.blue` 或 `red` 指向本次可写的 `.npy`。详见[现场部署与上机检查](SETUP.md#现场部署与上机检查)。
 3. **重新标定。** 将上面命令的配置路径换成自己的副本。若另用 `--output` 指定保存路径，运行前也要更新副本中对应阵营的标定路径。`--side B` 指己方蓝色，`--no-update-config` 避免阵营选择写回配置。
 4. **独立验证。** 每层另留几个未参与拟合的已知地标，覆盖近端、远端和边缘。核对地标投影和机器人在已知位置停靠时的落点。各层分别记录偏差，只有可靠的场地坐标才能用于报告厘米误差。斜坡不属于两个水平面，单独观察过渡区。
 5. **发现偏差时定位原因。** 整场方向颠倒先查阵营和地图朝向。只有高台偏移先查选层和掩码。边缘偏差大先查点的分布、畸变、裁剪和分辨率。移动相机、调整焦距或改变图像几何后重新标定。

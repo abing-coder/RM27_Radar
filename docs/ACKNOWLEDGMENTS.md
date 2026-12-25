@@ -32,7 +32,7 @@
 | [RM27_DRONE](https://github.com/abing-coder/RM27_DRONE) | 复用 RMUC 2027 场地 STEP 转换工作及静态装甲材质。原始 STEP 由项目成员提供，文件哈希和转换说明见仿真源码 `sim/gazebo/models/rmuc2027_official/SOURCE.md` |
 | 安徽信息工程学院 [Artisans](https://bbs.robomaster.com/article/1685269?source=8) | 共享车模使用隧道英雄底盘 |
 | 浙江大学 [Hello World](https://bbs.robomaster.com/article/1937989?source=11) | 全向步兵云台，用于共享车模 |
-| 上海交通大学 DynamicX 与 [rm-controls / rm_description](https://github.com/rm-controls/rm_description/tree/a4b31828bf964e491d3ba5a731d12c1213562feb) | 历史对照实验使用的 3、4 号步兵 URDF 与网格。BSD-3-Clause 声明见仿真源码 `docs/review/DynamicX-LICENSE.txt` |
+| 上海交通大学 DynamicX 与 [rm-controls / rm_description](https://github.com/rm-controls/rm_description/tree/a4b31828bf964e491d3ba5a731d12c1213562feb) | 历史对照实验使用的 3、4 号步兵 URDF 与网格。BSD-3-Clause（上游仓库见链接，网格与 URDF 不随本仓库分发） |
 | 盐城工学院 [SaltWave](https://bbs.robomaster.com/article/1883272?source=4) | 历史对照实验使用的 7 号哨兵机械模型 |
 | [Open CASCADE](https://dev.opencascade.org/)、[OCP](https://github.com/CadQuery/OCP) 与 [VTK](https://vtk.org/) | CAD 读取、三角化与网格处理 |
 
