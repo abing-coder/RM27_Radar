@@ -41,6 +41,8 @@ python3 python/preflight_check.py --config configs/sim.yaml --allow-sim-modes --
 
 ## 2. 单目相机标定与原子落盘
 
+参见[标定点示例与完整操作流程](CALIBRATION.md)。以下命令默认使用模板测试图。现场标定须换用已经配置实际相机、阵营、地图及输出路径的本地配置副本。
+
 使用 `python/calibration.py` 采集标定点，底层调用 `python/calibration_solver.py` 完成稳健求解与原子保存（默认拒绝覆盖仓库示例、Ultra 资产与受控 YAML，请显式指定可写 `--output`）：
 
 ```bash
@@ -53,7 +55,7 @@ python3 -B python/calibration.py --config configs/offline_video_template.yaml --
 2. 保留**独立留出点**（不参与求解），分开记录像素重投影残差（px）与场地平面误差（cm）。
 3. 核对输出目录生成完整一代文件（同一 `generation_id`）：
    - `<stem>.npy`
-   - `<stem>.npz`（如启用去畸变或扩展元数据）
+   - `<stem>_points.npz`（该次标定的图像点、地图点和矩阵）
    - `<stem>.meta.json`（先写载荷 `.npy`/`.npz`，最后提交 `.meta.json`；任一步失败自动回滚保留上一代）。
 4. 禁止手工混配不同代次的 `.npy` 与 `.meta.json`，否则 C++ `FieldProjector` 与 `preflight_check.py` 会直接拒收。
 5. 标定完成后立刻复跑 `python3 python/preflight_check.py --config <your_config.yaml> --json` 校验通过。
