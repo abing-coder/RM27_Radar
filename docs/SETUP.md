@@ -1,6 +1,6 @@
 # 安装、回放与设备检查
 
-以下命令以 Ubuntu 22.04、Python 3.10 和源码仓库根目录为例。只跑 C++ 测试图可以跳过控制台和仿真依赖。使用离线包时直接运行包内的可执行文件，包内不含源码、Gazebo 场景或原始比赛视频。
+以下命令以 Ubuntu 22.04、Python 3.10 和源码仓库根目录为例。只跑 C++ 测试图可以跳过 Python 和仿真依赖。使用离线包时直接运行包内的可执行文件，包内不含源码、Gazebo 场景或原始比赛视频。
 
 ## C++ 视觉核心
 
@@ -19,25 +19,75 @@ sudo apt install build-essential cmake libopencv-dev libeigen3-dev libyaml-cpp-d
 
 已提供车体和装甲 OpenVINO IR。需要重新转换自有模型时，在源码目录运行 `python tools/onnx2openvino.py --help`，保留原权重和类别顺序供对照。
 
-## 控制台和录像
+## 直接回放录像
+
+在仓库根目录运行 C++ 程序即可打开识别画面 `img` 和地图 `map_main`。测试图可一直显示，录像播到结尾退出。点选任一窗口后按空格暂停或继续，按 `n` 单步，按 `[` 或 `]` 跳转 30 帧，按 `r` 回到起始帧，按 `q` 或 `Esc` 退出。无显示器时追加 `--headless --frames 150`。
+
+### 自己的录像
+
+先复制离线模板，保留仓库内的原文件。下列命令使用同一个终端。
+
+```bash
+out=$(mktemp -d)
+cp configs/offline_video_template.yaml "$out/video.yaml"
+echo "$out/video.yaml"
+```
+
+用编辑器打开打印出的文件，修改已有字段。切换输入时先核对以下设置。
+
+| 字段 | 设置 |
+| --- | --- |
+| `global.camera_mode` | 保持 `test`。C++ 的 `video` 对应 USB 采集设备 |
+| `global.test.video_path` | 填录像的绝对路径。留空会读取 `paths.test_img` 的静态图 |
+| `global.state` | 己方阵营 `B` 或 `R` |
+| `global.map_season`、`paths.map_presets` | 对应赛季的底图与掩码 |
+| `paths.calibration` | 与机位、分辨率、阵营及地图匹配的标定文件 |
+| `referee.transport` | 离线回放保持 `disabled` |
+
+```bash
+./cpp/build/radar_vision_cpp --config "$out/video.yaml" --start-frame 0
+```
+
+查看启动日志中的 `FrameSource ready: test_video` 和地图赛季。循环播放可追加 `--loop 1`。换机位后需要重新采集地面与高台标定点。未匹配标定时，地图上的位置不能用来评估实车定位精度。
+
+### Ultra 示例录像
+
+[成都大学 Ultra 公开录像](ACKNOWLEDGMENTS.md)需自行准备。示例使用 `raw/ultra2025_radar_data/ultra2025_match.mp4` 及同目录下 `calibration/` 内的 `blue.npy`、`map.jpg`、`map_blue.jpg`、`map_mask.ultra2025.png`。以下命令依赖 Python 3 与 PyYAML，先核对录像指纹及配套文件，再生成临时蓝方配置。C++ 直接读取该配置。
+
+```bash
+out=$(mktemp -d)
+PYTHONPATH=python python3 -B - "$out/ultra.yaml" <<'PY'
+from pathlib import Path
+import sys, yaml
+from launch_policy import video_profile, write_effective_config
+root = Path.cwd()
+cfg = yaml.safe_load(Path("configs/offline_video_template.yaml").read_text())
+cfg["global"]["test"]["video_path"] = "raw/ultra2025_radar_data/ultra2025_match.mp4"
+cfg = video_profile(cfg, root)
+if cfg["global"]["map_season"] != "ultra2025":
+    raise SystemExit("未匹配到配套的 Ultra 录像，请核对文件及路径")
+write_effective_config(cfg, Path(sys.argv[1]), project_root=root)
+PY
+./cpp/build/radar_vision_cpp --config "$out/ultra.yaml" --start-frame 1500
+```
+
+### 设备与工具
+
+`main` 的离线构建可在普通开发机回放录像。部署海康工业相机前安装 MVS SDK 并重新配置与编译。比赛模式还需要 ROS 2、对应设备序列号和现场标定。详见[单目标定与设备检查](MONOCULAR_OPERATOR_SOP.md)。
+
+需要使用 Python 标定、只读自检或基准工具时，可单独安装依赖。
 
 ```bash
 sudo apt install python3-venv
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements-nuc.txt 'setuptools<81'
-bash scripts/start_launcher.sh
 ```
-
-启动脚本优先使用仓库的 `.venv`，否则使用当前环境的 `python3`。离线模板为蓝方、测试图、CPU 推理。选择录像后可暂停、逐帧和跳转。自备视频要匹配相机分辨率、阵营、地图和标定。
-
-- [Ultra 录像来源](ACKNOWLEDGMENTS.md)中的指定录像使用文件名 `ultra2025_match.mp4`。控制台与基准工具核对文件哈希后，只在蓝方离线模式下读取录像旁 `calibration/` 内的 `blue.npy`、`map.jpg`、`map_blue.jpg` 和 `map_mask.ultra2025.png`。
-- 实车使用 `main`。在「一键自检与设备诊断」检查设备，在「单目标定」重新采点并核对地图落点。接入工业相机需要对应厂商 SDK。比赛配置请求 GPU 检车、NPU 检装甲，实际设备以编译报告为准。离线构建不包含 ROS 裁判通信。详见[单目标定流程](MONOCULAR_OPERATOR_SOP.md)和[操作手册](V1_OPERATOR_MANUAL.md)。
 
 ## 比较 OpenVINO 调度
 
 准备一段有可识别机器人的录像，将下方路径换成本地文件，并使用未使用过的输出目录。
 
-- **单轮初筛**（控制台「一键自检与设备诊断」默认使用此模式，不会生成正式 `recommended_overlay.yaml`）：
+- **单轮初筛**（不会生成正式 `recommended_overlay.yaml`）：
 
 ```bash
 out=$(mktemp -d)

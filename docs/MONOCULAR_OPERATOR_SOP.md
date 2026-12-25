@@ -90,18 +90,12 @@ python3 tools/compare_replay_outputs.py --require-positive \
 
 ---
 
-## 4. 实时地图与启动台（离线/模拟）
+## 4. 直接查看识别画面与地图
 
-`main` 分支启动台默认启用只读预检与零外发策略：
+启动 C++ 视觉核心查看 `img` 和 `map_main`。默认离线模板显示测试图，按 `q` 或 `Esc` 退出。[录像配置与快捷键](SETUP.md#直接回放录像)
 
 ```bash
-# 查看启动台参数与烟测（不连接真实裁判）
-python3 python/launcher.py --help
-python3 python/launcher.py --smoke-test
-
-# 直接以离线/演示配置运行 C++ 核心（可视化需图形环境；无头请加 --headless）
-./cpp/build/radar_vision_cpp --config configs/demo.yaml
-./cpp/build/radar_vision_cpp --config configs/offline_video_template.yaml --frames 150 --headless
+./cpp/build/radar_vision_cpp --config configs/offline_video_template.yaml
 ```
 
 检查要点：
