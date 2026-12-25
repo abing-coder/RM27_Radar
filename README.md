@@ -13,7 +13,7 @@ cmake --build cpp/build --target radar_vision_cpp -j4
 bash scripts/sim_radar.sh
 ```
 
-默认从蓝方高清机位观察八车巡逻。青色圈表示真值，橙色点表示视觉实测。用 `--side R` 切换红方，`--freeze` 固定车辆，`--no-gazebo-gui` 只看相机和地图。按 Ctrl+C 退出。
+默认从蓝方高清机位观察八车巡逻。青色圈表示真值，橙色点表示视觉实测。用 `--side R` 切换红方，`--freeze` 固定车辆，`--no-gazebo-gui` 只看相机和地图。按 Ctrl+C 退出。离线回放直接运行 `./cpp/build/radar_vision_cpp --config configs/offline_video_template.yaml`（可加 `--video PATH` 或 `--image PATH` 切换输入，仅限零外发离线模式），复核运行 `python3 -B tools/offline_acceptance.py --check-windows`。
 
 [对照图示例](docs/images/match_2027_compare.png) · [仿真使用说明](sim/README.md) · [直接回放录像](docs/SETUP.md#直接回放录像)
 

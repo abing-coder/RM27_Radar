@@ -41,10 +41,11 @@ python3 python/preflight_check.py --config configs/sim.yaml --allow-sim-modes --
 
 ## 2. 单目相机标定与原子落盘
 
-使用 `python/calibration.py` 采集标定点，底层调用 `python/calibration_solver.py` 完成稳健求解与原子保存：
+使用 `python/calibration.py` 采集标定点，底层调用 `python/calibration_solver.py` 完成稳健求解与原子保存（默认拒绝覆盖仓库示例、Ultra 资产与受控 YAML，请显式指定可写 `--output`）：
 
 ```bash
-python3 python/calibration.py --config configs/demo.yaml
+python3 -B python/calibration.py --config configs/offline_video_template.yaml --output .runtime/calibration/calib_blue.npy
+python3 -B python/calibration.py --config configs/offline_video_template.yaml --check-input-only
 ```
 
 现场采集要求（覆盖 `G0` 双层单应性风险区）：
@@ -159,11 +160,26 @@ python3 tools/compare_replay_outputs.py --require-positive \
 
 ---
 
-## 8. 离线交付核查清单
+## 8. 海康相机与实机到货必填参数表
+
+实机到位后按以下清单逐项核对（正式裁判链路接入前须单独授权并完成现场验收）：
+
+| 参数 / 依赖 | 配置键或路径 | 要求与说明 |
+| --- | --- | --- |
+| 海康 MVS SDK | `/opt/MVS` | 安装后在 `main` 上重新以 `-DRADAR_ENABLE_ROS2=ON` 编译；未安装时 `camera_mode='hik'` 会明确报错 |
+| 相机序列号 | `camera_params.device_serial` | 填写实机唯一序列号；`runtime.allow_serial_fallback` 必须保持 `false`（严禁默认打开首台替代） |
+| 曝光与增益 | `camera_params.exposure_time` / `gain` | 按赛场光照整定，初始化时校验 SDK 返回值 |
+| 己方阵营与赛季 | `global.state` / `global.map_season` | `R` 或 `B`；正式比赛必须为 `2027` |
+| 场地标定三件套 | `paths.calibration.{red,blue}` | 须含同代 `.npy`、`_points.npz`、`.meta.json`；`competition` 模式拒收缺失 sidecar 的旧 `.npy` |
+| 目标机推理设备 | `inference.{car,armor}_openvino_device` | 目标机 Ultra 5 225H 实测吞吐与延迟后确认是否启用 GPU/NPU，否则回退 `CPU` |
+| 通信与协议 | `referee.transport` / `publish_policy` | 正式环境为 `radio_ros` + `fresh_measured_only`；先用 `python3 -B python/protocol_selftest.py --json` 做纯内存自检 |
+
+## 9. 离线交付核查清单
 
 ```bash
-python3 tools/dual_branch_sync_check.py
-python3 docs/review/monocular_probe.py
-python3 python/preflight_check.py --config configs/demo.yaml --json
+python3 -B tools/dual_branch_sync_check.py
+python3 -B tools/offline_acceptance.py --check-windows
+python3 -B python/preflight_check.py --config configs/offline_video_template.yaml --json
+python3 -B python/protocol_selftest.py --json
 git diff --check && git diff --cached --check
 ```

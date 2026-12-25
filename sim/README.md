@@ -35,7 +35,7 @@ bash scripts/sim_radar.sh --side B --headless --frames 60 --compare-map \
 echo "$out"
 ```
 
-打开 `sim_compare.png` 查看最后一帧对照，用 `eval.jsonl` 逐帧核对，运行配置保存在 `run/sim.yaml`。并行运行时请另设独立的 `--ros-domain-id` 和 `--gazebo-port`。如需对比调度与帧龄，可加 `--schedule serial|pipeline`、`--timeline-jsonl "$out/timeline.jsonl"`，或通过 `RM27_RADAR_CPP_BIN` 指定构建产物。离线配对与回退方法见[测试与回退说明](../docs/SETUP.md)。
+打开 `sim_compare.png` 查看最后一帧对照，用 `eval.jsonl` 逐帧核对，运行配置保存在 `run/sim.yaml`。并行运行时请另设独立的 `--ros-domain-id` 和 `--gazebo-port`。如需对比调度与帧龄，可加 `--schedule serial|pipeline`、`--timeline-jsonl "$out/timeline.jsonl"`，或通过 `RM27_RADAR_CPP_BIN` 指定构建产物。离线回放可直接运行 `./cpp/build/radar_vision_cpp --config configs/offline_video_template.yaml`（支持 `--video PATH`/`--image PATH` 并打印 `[Startup]` 摘要），共享离线复核命令为 `python3 -B tools/offline_acceptance.py --check-windows`。离线配对与回退方法见[测试与回退说明](../docs/SETUP.md)。
 
 **怎么看误差**　均值只统计取得同帧真值的实测位置。错号会拉大误差，漏检也可能让均值看起来很小，请同时看配对数和覆盖率。没有有效配对时，空值不表示零误差。仿真结果不能代替实车测试。
 
