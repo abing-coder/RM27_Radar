@@ -10,7 +10,7 @@
 | 香港科技大学 [ENTERPRIZE](https://github.com/hkustenterprize/RM2025-Radar-Algorithm/tree/f12fe91eca9d34aff682f659e92410da4a5ef273) | 级联跟踪、轨迹与机器人编号分离、按编号分配身份的设计参考。 |
 | 香港科技大学（广州）[PnX](https://github.com/PnX-HKUSTGZ/RoboMaster-2026-Radar-Recognition/tree/dd394aac09c36aead4c74de6426f5865786b43cd) | 参考装甲定位取点、坐标尺度、有限历史投票和盲区预测。部分策略作为可选对照，沿用本项目的跟踪与全局身份分配接口。 |
 | 厦门理工学院 [PFA](https://bbs.robomaster.com/article/1884254) | SHARK 上游文档列出的单目检测与投影参考资料。 |
-| 成都大学 [Ultra](https://github.com/NGC2237plus/Ultra-Radar-Dataset-2025) | 公开比赛录像用于控制台示例、离线回放和跨分支对照。选段为 2025 年 5 月 22 日第三场第二局。录像需另行准备。 |
+| 成都大学 [Ultra](https://github.com/NGC2237plus/Ultra-Radar-Dataset-2025) | 公开比赛录像和配套地图用于标定点截图、离线回放和跨分支对照。选段为 2025 年 5 月 22 日第三场第二局。录像需另行准备。 |
 | [RoboMaster 组委会](https://www.robomaster.com/) | 赛场规则、机器人制作规范、标识与裁判系统通信协议的依据。 |
 
 ## 代码与运行依赖
