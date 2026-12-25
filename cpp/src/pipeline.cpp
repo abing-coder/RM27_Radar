@@ -110,12 +110,14 @@ RadarVisionPipeline::RadarVisionPipeline(const RadarConfig& cfg)
       cfg.identity.out_of_roster_conflict_min_frames;
   id_opts.out_of_roster_holder_stale_s =
       cfg.identity.out_of_roster_holder_stale_s;
+  id_opts.reacq_conflict_guard = cfg.identity.reacq_conflict_guard;
   if (cfg.vehicle_tracker.restrict_lost_low_conf_reacq ||
       cfg.identity.per_label_freshness ||
       cfg.identity.release_stale_on_challenger ||
       cfg.identity.revoke_unverified_reacq ||
       cfg.identity.filter_unconfirmable_confirmed_when_stale ||
       cfg.identity.revoke_on_out_of_roster_conflict ||
+      cfg.identity.reacq_conflict_guard ||
       cfg.armor_roi.priority_reacq_budget > 0 ||
       cfg.vehicle_tracker.low_conf_position_keep_max_cost > 0.0 ||
       cfg.vehicle_color.compact_pair_window_enabled) {
@@ -124,6 +126,7 @@ RadarVisionPipeline::RadarVisionPipeline(const RadarConfig& cfg)
               << " per_label=" << cfg.identity.per_label_freshness
               << " challenger=" << cfg.identity.release_stale_on_challenger
               << " revoke_reacq=" << cfg.identity.revoke_unverified_reacq
+              << " reacq_conflict=" << cfg.identity.reacq_conflict_guard
               << " filter_stale=" << cfg.identity.filter_unconfirmable_confirmed_when_stale
               << " reset_sw=" << cfg.identity.reset_filter_on_track_switch
               << " prio_budget=" << cfg.armor_roi.priority_reacq_budget
@@ -278,6 +281,7 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
     const bool regular_query =
         refresh_interval <= 1 ||
         !identity_->has_confirmed_identity(tr->track_id) ||
+        (cfg_.identity.reacq_conflict_guard && identity_->was_conflict_paused(tr->track_id)) ||
         ((frame_index_ + tr->track_id) % refresh_interval == 0);
     const bool prio_query = !regular_query && tr->reacq_unverified && prio_used < prio_budget;
     if (regular_query || prio_query) {
@@ -363,6 +367,8 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
   int armors_in_roster = 0;
   int armors_color_committed = 0;
   int armors_identity_voted = 0;
+  int armors_identity_accepted = 0;
+  std::map<std::string, int> armors_identity_rejected;
   int armors_used_for_projection = 0;
   int out_of_roster_armors = 0;
   std::map<std::string, int> out_of_roster_labels;
@@ -461,8 +467,13 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
       ev.light_kind = lev.kind;
       ev.light_bars = std::max(lev.red_bars, lev.blue_bars);
       ev.color_committed = committed;
-      identity_->add_evidence(ev, frame_index_, timestamp);
+      const auto add_res = identity_->add_evidence(ev, frame_index_, timestamp);
       ++armors_identity_voted;
+      if (add_res.accepted) {
+        ++armors_identity_accepted;
+      } else {
+        armors_identity_rejected[add_res.reject_reason] += 1;
+      }
 
       if (!top_armor || ad.confidence > top_armor->confidence) {
         top_armor = &ad;
@@ -736,6 +747,8 @@ AlgorithmFrameResult RadarVisionPipeline::process_with_cars(
   out.diagnostics.armors_in_roster = armors_in_roster;
   out.diagnostics.armors_color_committed = armors_color_committed;
   out.diagnostics.armors_identity_voted = armors_identity_voted;
+  out.diagnostics.armors_identity_accepted = armors_identity_accepted;
+  out.diagnostics.armors_identity_rejected = std::move(armors_identity_rejected);
   out.diagnostics.armors_used_for_projection = armors_used_for_projection;
   out.diagnostics.out_of_roster_armors = out_of_roster_armors;
   out.diagnostics.out_of_roster_labels = std::move(out_of_roster_labels);

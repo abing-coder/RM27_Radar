@@ -207,6 +207,8 @@ struct FrameDiagnostics {
   int armors_in_roster = 0;
   int armors_color_committed = 0;
   int armors_identity_voted = 0;
+  int armors_identity_accepted = 0;
+  std::map<std::string, int> armors_identity_rejected;
   int armors_used_for_projection = 0;
   int out_of_roster_armors = 0;
   std::map<std::string, int> out_of_roster_labels;

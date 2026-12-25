@@ -26,7 +26,7 @@ bash scripts/start_launcher.sh
 
 实车默认关闭可选的车板关联策略（`projection.occlusion_aware: false`），可通过 `--occlusion-aware` 试用并用 `--no-occlusion-aware` 回退。[单目遮挡实验报告](docs/MONOCULAR_OCCLUSION_REPORT.md)
 
-车辆重新出现后，车框可能先恢复，编号仍沿用旧值。排查位置突跳时，请同时核对车号、装甲识别结果和实测状态。
+车辆重新出现后，车框可能先恢复，编号仍沿用旧值。排查位置突跳时，请同时核对车号、装甲识别结果和实测状态。默认关闭可选的身份冲突门控（`algorithm.identity.reacq_conflict_guard: false`），设回 `false` 即可回退。[身份恢复与对照报告](docs/MONOCULAR_REACQUISITION_REPORT.md)
 
 ## 致谢
 

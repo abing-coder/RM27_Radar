@@ -20,6 +20,7 @@
     "docs/SETUP.md",
     "docs/OPENVINO_SCHEDULING_REPORT.md",
     "docs/MONOCULAR_OCCLUSION_REPORT.md",
+    "docs/MONOCULAR_REACQUISITION_REPORT.md",
     "README.offline.md",
     "docs/GEMINI_OPENVINO_PLAN.md",
     "docs/GEMINI_MONOCULAR_OCCLUSION.md",
@@ -83,6 +84,7 @@
     "cpp/tests/test_u0_identity_recovery_cpp.cpp",
     "cpp/tests/test_u3_color_and_reacq_cpp.cpp",
     "cpp/tests/test_h0_identity_handoff_cpp.cpp",
+    "cpp/tests/test_reacq_conflict_guard_cpp.cpp",
     "cpp/tests/test_monocular_occlusion_cpp.cpp",
     "python/calibration_solver.py",
     "python/launch_policy.py",
@@ -105,6 +107,7 @@
     "tests/test_r2_calibration_and_geometry.py",
     "tests/test_r3_ablation_and_sensitivity.py",
     "tests/test_t0_identity_reacquisition.py",
+    "tests/test_reacq_conflict_config.py",
     "tests/test_openvino_scheduling_selection.py",
     "tests/test_monocular_occlusion.py",
     "tests/test_high_fidelity_sim_only.py"

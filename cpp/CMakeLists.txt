@@ -484,3 +484,23 @@ if(TARGET nlohmann_json::nlohmann_json)
   )
   add_test(NAME monocular_occlusion_legacy COMMAND test_monocular_occlusion_cpp --mode legacy)
 endif()
+
+add_executable(test_reacq_conflict_guard_cpp
+  tests/test_reacq_conflict_guard_cpp.cpp
+  src/tracker.cpp
+  src/kalman.cpp
+  src/blind_zone.cpp
+)
+target_include_directories(test_reacq_conflict_guard_cpp PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${OpenCV_INCLUDE_DIRS}
+)
+target_link_libraries(test_reacq_conflict_guard_cpp PRIVATE
+  ${OpenCV_LIBS}
+  Eigen3::Eigen
+)
+target_compile_options(test_reacq_conflict_guard_cpp PRIVATE
+  -Wall -Wextra -Wno-unused-parameter
+  $<$<CONFIG:Release>:-O3>
+)
+add_test(NAME reacq_conflict_guard COMMAND test_reacq_conflict_guard_cpp --mode guard)

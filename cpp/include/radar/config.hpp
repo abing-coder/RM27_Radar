@@ -87,6 +87,8 @@ struct RadarConfig {
     bool revoke_on_out_of_roster_conflict = false;
     int out_of_roster_conflict_min_frames = 5;
     double out_of_roster_holder_stale_s = 1.5;
+    // Opt-in conflict-gated reacquisition guard (default OFF)
+    bool reacq_conflict_guard = false;
   } identity;
 
   struct {
