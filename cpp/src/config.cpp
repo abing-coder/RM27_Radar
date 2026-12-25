@@ -402,7 +402,14 @@ std::vector<std::string> validate_startup_config(const RadarConfig& cfg,
     if (cfg.referee_transport != "disabled") {
       errors.push_back("demo profile requires referee.transport='disabled'");
     }
-    if (cfg.test_img.empty() || !fs::is_regular_file(cfg.test_img)) {
+    if (!cfg.test_video_path.empty()) {
+      std::error_code ec;
+      if (!fs::is_regular_file(cfg.test_video_path, ec) || ec) {
+        errors.push_back("demo profile requires an existing regular global.test.video_path: " + cfg.test_video_path);
+      } else if (fs::file_size(cfg.test_video_path, ec) == 0 || ec) {
+        errors.push_back("demo profile rejects empty global.test.video_path: " + cfg.test_video_path);
+      }
+    } else if (cfg.test_img.empty() || !fs::is_regular_file(cfg.test_img)) {
       errors.push_back("demo profile requires an existing paths.test_img");
     }
   }
