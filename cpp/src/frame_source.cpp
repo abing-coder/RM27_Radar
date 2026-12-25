@@ -4,6 +4,7 @@
 #include <opencv2/imgproc.hpp>
 
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <filesystem>
@@ -316,8 +317,15 @@ bool FrameSource::reset_stream() {
     return seek_frame(cfg_.test_start_frame);
   }
   ++non_video_generation_;
+  static_image_frame_idx_ = 0;
   has_last_frame_ = false;
   return true;
+}
+
+void FrameSource::set_static_image_deterministic(bool enabled, double fps) {
+  static_image_deterministic_ = enabled;
+  const double eff_fps = (std::isfinite(fps) && fps > 0.0) ? fps : 25.0;
+  static_image_step_ns_ = std::max<int64_t>(1, static_cast<int64_t>(std::llround(1e9 / eff_fps)));
 }
 
 void FrameSource::set_playback_speed(double speed) {
@@ -351,7 +359,27 @@ bool FrameSource::next_frame(cv::Mat& out_frame, FrameMeta* out_meta) {
 
   if (use_static_image_) {
     out_frame = static_image_.clone();
-    fill_fallback(out_meta);
+    if (out_meta) {
+      if (static_image_deterministic_) {
+        out_meta->rx_seq = ++fallback_rx_seq_;
+        out_meta->proc_seq = ++proc_seq_;
+        out_meta->image_stamp_ns = static_image_frame_idx_++ * static_image_step_ns_;
+        out_meta->has_image_stamp = true;
+        out_meta->rx_mono_sec = steady_now();
+        out_meta->frame_id.clear();
+        out_meta->source_frame_idx = -1;
+        out_meta->stream_generation = non_video_generation_;
+        out_meta->reset_required = false;
+        out_meta->clock_domain = "offline_deterministic_image";
+        out_meta->media_time_source = "synthetic_fixed_fps";
+        out_meta->media_time_fallback_reason = "static_image_deterministic_clock";
+      } else {
+        fill_fallback(out_meta);
+        out_meta->clock_domain = "steady_mono";
+        out_meta->media_time_source = "steady_clock";
+        out_meta->media_time_fallback_reason = "static_image_steady_clock";
+      }
+    }
     return true;
   }
 #ifdef RADAR_HAS_HIK_MVS

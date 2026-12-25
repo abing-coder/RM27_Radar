@@ -115,7 +115,8 @@
     "tests/test_monocular_occlusion.py",
     "tests/test_high_fidelity_sim_only.py",
     "tests/test_p0_cli_and_input_validation.py",
-    "tests/test_p1_calibration_and_matching.py"
+    "tests/test_p1_calibration_and_matching.py",
+    "tests/test_p2_runtime_controls_and_alignment.py"
   ],
   "hybrid_files": [
     "cpp/CMakeLists.txt",
@@ -150,6 +151,8 @@
       "configs/competition.yaml",
       "configs/demo.yaml",
       "cpp/tests/test_main_contract_cpp.cpp",
+      "cpp/tests/test_hik_mvs_mock_cpp.cpp",
+      "cpp/tests/mock_mvs/MvCameraControl.h",
       "tests/test_launch_policy.py",
       "tests/test_rmuc2027_protocol.py"
     ],
