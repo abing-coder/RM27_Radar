@@ -39,8 +39,8 @@ flowchart TD
 
     subgraph S2["2. 两级 OpenVINO 推理与调度"]
         B1["整车检测器<br/>640×640 · OpenVINO"]
-        B2["RoiScheduler<br/>ROI 裁剪 · 缩放至 1280×1280"]
-        B3["装甲板异步请求池<br/>最高 16 槽并发"]
+        B2["RoiScheduler<br/>ROI 裁剪 · reshape 为 320×320"]
+        B3["装甲板异步请求池<br/>自动 1–16 槽并发"]
         B4["调度策略<br/>serial 默认 / pipeline 跨帧重叠"]
         B1 --> B2 --> B3
         B4 -.-> B1
@@ -86,7 +86,7 @@ flowchart TD
    - 离线视频通过 `VideoMediaClock` 提取单调媒体时间戳（PTS 不可用时锁定回退至 `source_frame_idx / effective_fps`）；发生跳转、循环或断流重连时递增 `stream_generation`，自动清空轨迹与滤波历史，杜绝跨段状态污染。
 2. **两级 OpenVINO 检测与推理调度**
    - 第一级整车检测器输入 `640×640`，支持低阈值保留用于二阶段关联。
-   - 第二级 `RoiScheduler` 按确认轨迹与置信度调度车框 ROI（默认 `320×320` 裁剪后放大至 `1280×1280` 画布），提交至 `OpenVinoArmorAsyncDetector` 异步请求池（`pool_size` 范围 1–16，默认自动匹配设备建议值）。
+   - 第二级 `RoiScheduler` 按确认轨迹与置信度裁剪车框 ROI，每个 ROI 独立静态 reshape 为 `1×3×320×320`（`algorithm.armor_roi.size: 320`；`inference.armor_img_size: [1280, 1280]` 仅保留给传统 Python 拼图路径），提交至 `OpenVinoArmorAsyncDetector` 异步请求池（自动模式按设备建议值钳制 `1–16`）。
    - 调度支持默认 **`serial`**（逐帧顺序执行，帧内多装甲异步并发，延迟可预测）和可选 **`pipeline`**（`AsyncPipelineRunner` 将下一帧无状态整车检测与当前帧有状态跟踪写回重叠，并严格按帧序提交状态）。
 3. **轨迹维护与全局身份分配**
    - `VehicleTracker` 采用 `BoxKalman` 维护图像平面运动状态，通过高置信度（默认 `0.30`）与低置信度（默认 `0.10`）两级匈牙利算法（`hungarian.hpp`）进行跨帧匹配。
@@ -121,6 +121,39 @@ flowchart TD
 | [python/preflight_check.py](python/preflight_check.py) | 只读配置、输入媒体、标定元数据与模型完整性预检 |
 | [python/protocol_selftest.py](python/protocol_selftest.py) · [session_report.py](python/session_report.py) | 2027 通信协议纯内存回环自检与会话日志报告/比对 |
 | [tools/nuc_benchmark.py](tools/nuc_benchmark.py) · [offline_acceptance.py](tools/offline_acceptance.py) | 异构设备配对基准评估与一键离线回归验收 |
+
+### OpenVINO 异构推理与调度策略
+
+两个检测模型共享同一个 `ov::Core`，但各自独立编译、独立指派执行设备并分别配置性能模式，从而在 Core Ultra 等异构主机上同时跑满 `GPU` 与 `NPU`：
+
+```mermaid
+flowchart LR
+    CORE["共享 ov::Core"]
+    CORE --> CAR["整车检测 · OpenVinoCarDetector<br/>640×640 · 比赛请求 GPU<br/>PerformanceMode::LATENCY · 2 槽"]
+    CORE --> ARM["装甲异步池 · OpenVinoArmorAsyncDetector<br/>每 ROI 320×320 · 比赛请求 NPU<br/>PerformanceMode::THROUGHPUT · 自动 1–16 槽"]
+    CAR --> PRE1["图内 PrePostProcessor<br/>BGR u8 NHWC → RGB f32 NCHW / 255"]
+    ARM --> PRE2["图内 PrePostProcessor<br/>BGR u8 NHWC → RGB f32 NCHW / 255"]
+    PRE1 --> SCH["调度模式"]
+    PRE2 --> SCH
+    SCH --> S["serial（默认）<br/>逐帧顺序 + 帧内多装甲异步并发"]
+    SCH --> P["pipeline（可选）<br/>第 n+1 帧检车与第 n 帧有状态处理重叠<br/>按采集顺序与 stream_generation 写回"]
+```
+
+- **模型级异构分工**（见 [cpp/src/openvino_detector.cpp](cpp/src/openvino_detector.cpp) 与 [cpp/src/ov_runtime.cpp](cpp/src/ov_runtime.cpp)）：
+  - **整车检测器**（`car_openvino_device` / `--car-device`，比赛模板请求 `GPU`）：单帧全图推理，使用 `PerformanceMode::LATENCY` 压低单帧延迟（回退至 `CPU` 时优先尝试 `SchedulingCoreType::PCORE_ONLY` 绑定性能核），固定分配 **2 个推理槽位**（`kCarSlots = 2`），支撑跨帧流水预取。
+  - **装甲板异步检测器**（`armor_openvino_device` / `--armor-device`，比赛模板请求 `NPU`）：按轨迹逐 ROI 静态 reshape 为 `1×3×320×320`，使用 `PerformanceMode::THROUGHPUT` 优先吞吐；`armor_pool_size` 设为 `0` 时读取设备 `optimal_number_of_infer_requests` 并钳制到 `1–16`（显式指定时钳制到 `1–32`），帧内按波次调用 `start_async()` / `wait()` 并发处理所有待查轨迹。
+  - **图内预处理融合**：两个模型均通过 OpenVINO `PrePostProcessor` 将 `BGR u8 NHWC → RGB f32 NCHW / 255.0` 融合进编译图，CPU 侧仅做一次 letterbox 填充，降低内存拷贝与前处理开销。
+- **调度策略（`serial` vs `pipeline`）**：
+  - 默认 **`serial`**：每帧依次完成整车检测、跟踪、帧内多装甲异步推理与投影。当两个模型回退到同一设备（日志标记 `same_device_contention=true`，如开发机 `CPU+CPU`）或相机出帧间隔大于推理耗时时，`serial` 可避免线程争用并保持延迟更稳定。
+  - 可选 **`pipeline`**（`--schedule pipeline`，见 [cpp/src/async_pipeline.cpp](cpp/src/async_pipeline.cpp)）：通过双线程有界队列（默认 `max_inflight_frames=2`、`prefetch_car_frames=1`）让第 `n+1` 帧无状态整车检测与第 `n` 帧有状态跟踪/装甲异步推理/投影并行执行，并严格按采集顺序与当前 `stream_generation` 写回状态，回调函数不直接修改共享跟踪状态。
+- **设备回退链、严格模式与隔离编译缓存**：
+  - 默认自动回退链：`NPU → GPU → CPU`、`GPU → CPU`、`AUTO`/`HETERO → CPU`；追加 `--strict-device` 后禁止回退，设备不可用时直接报 `device_unavailable`。
+  - 编译缓存默认位于 `inference.openvino_cache_dir`（`.runtime/ov_cache`），按 `model_tag + shape + precision + device + openvino_version` 分目录隔离保存，缩短 `GPU`/`NPU` 二次启动耗时并防止跨设备、跨版本缓存污染。
+- **异构选型与一键回退**：在目标主机上先用 `--probe-devices` 确认可用设备，再用 `tools/nuc_benchmark.py --mode paired` 交替对比 `CPU+CPU`、`GPU+CPU`、`GPU+NPU` 与 `serial`/`pipeline`；若目标设备故障或收益不稳定，可直接回退：
+  ```bash
+  ./cpp/build/radar_vision_cpp --config configs/offline_video_template.yaml \
+    --schedule serial --car-device CPU --armor-device CPU
+  ```
 
 ### 仓库目录结构
 
@@ -220,8 +253,8 @@ cmake --build cpp/build --target radar_vision_cpp -j4
 
 | 类别 | 参数键 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| 推理输入 | `inference.car_img_size` / `armor_img_size` | `[640, 640]` / `[1280, 1280]` | 整车与放大后装甲板模型输入分辨率 |
-| 推理设备 | `car_openvino_device` / `armor_openvino_device` | 离线 `CPU`+`CPU`；比赛模板请求 `GPU`+`NPU` | 目标设备不可用时按 `NPU → GPU → CPU` 自动降级 |
+| 推理输入 | `car_img_size` / `algorithm.armor_roi.size` | `[640, 640]` / `320` | C++ 整车与单 ROI 静态 reshape 尺寸（`armor_img_size: [1280, 1280]` 仅保留给传统 Python 拼图路径） |
+| 推理设备 | `car_openvino_device` / `armor_openvino_device` | 离线 `CPU`+`CPU`；比赛模板请求 `GPU`+`NPU` | 整车 `LATENCY`（2 槽）/ 装甲 `THROUGHPUT`（自动 `1–16` 槽），不可用按 `NPU → GPU → CPU` 自动降级 |
 | 检测与跟踪 | `high_confidence` / `low_confidence` | `0.30` / `0.10` | 两级匈牙利关联置信度阈值 |
 | 装甲确认 | `armor_conf_threshold` / `allowed_numbers` | `0.32` / `[1, 3, 4, 7]` | 2027 有效标记角色集合（其余类别不进入正式输出） |
 | 身份平滑 | `identity.decay` / `min_confidence` | `0.85` / `0.60` | 指数衰减与确认置信度门槛 |
@@ -241,7 +274,8 @@ cmake --build cpp/build --target radar_vision_cpp -j4
 --schedule MODE        推理调度：serial（默认）| pipeline
 --car-device DEV       覆盖整车推理设备：CPU | GPU | NPU | AUTO
 --armor-device DEV     覆盖装甲异步池设备：CPU | GPU | NPU | AUTO
---armor-pool-size N    装甲板异步请求池大小（1–16，0 为自动）
+--armor-pool-size N    装甲板异步请求池大小（0 自动钳制 1–16，显式钳制 1–32）
+--strict-device        禁用自动设备回退，不可用时报错 device_unavailable
 --probe-devices        枚举可用 OpenVINO 设备后退出
 --diag-jsonl PATH      导出逐帧结构化诊断日志（默认关闭）
 ```
